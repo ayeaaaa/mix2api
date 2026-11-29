@@ -7,6 +7,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/logs"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/notify"
 	panelplatform "github.com/ayeaaaa/mix2api-v2/internal/platform/panel"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/pricing"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/probes"
@@ -34,6 +35,7 @@ type PlatformServices struct {
 	Media                 *media.Service
 	Agents                *agents.Service
 	Probes                *probes.Service
+	Notifications         *notify.Service
 	Updates               *update.Checker
 	// UpdateRequests is the validated install/rollback request bridge.
 	UpdateRequests *update.RequestManager
@@ -93,6 +95,9 @@ func (s *Server) mergePlatform(platform *PlatformServices) {
 	}
 	if s.opts.Probes == nil {
 		s.opts.Probes = platform.Probes
+	}
+	if s.opts.Notifications == nil {
+		s.opts.Notifications = platform.Notifications
 	}
 	if s.opts.Updates == nil {
 		s.opts.Updates = platform.Updates

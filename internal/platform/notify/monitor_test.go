@@ -1,0 +1,598 @@
+package notify
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
+)
+
+// monitorProviderStub is a provider that contributes only account snapshots.
+type monitorProviderStub struct {
+	id       string
+	realm    string
+	accounts []providers.NotificationAccount
+	calls    int
+}
+
+var _ providers.NotificationAccountProvider = (*monitorProviderStub)(nil)
+
+func (p *monitorProviderStub) ID() string    { return p.id }
+func (p *monitorProviderStub) Realm() string { return p.realm }
+func (p *monitorProviderStub) Overview(context.Context, bool) (any, error) {
+	return nil, nil
+}
+func (p *monitorProviderStub) Health(context.Context, bool) (providers.Health, error) {
+	return providers.Health{"ok": true}, nil
+}
+func (p *monitorProviderStub) Models(context.Context, bool) ([]providers.Model, error) {
+	return nil, nil
+}
+func (p *monitorProviderStub) OpenChat(context.Context, providers.ChatRequest) (providers.ChatStream, error) {
+	return nil, errors.New("not implemented")
+}
+func (p *monitorProviderStub) Routes() []providers.Route { return nil }
+func (p *monitorProviderStub) Jobs() []scheduler.Job     { return nil }
+
+func (p *monitorProviderStub) NotificationAccounts(ctx context.Context) ([]providers.NotificationAccount, error) {
+	p.calls++
+	return append([]providers.NotificationAccount(nil), p.accounts...), nil
+}
+
+// monitorJobStub returns err from every Run unless success is true.
+type monitorJobStub struct {
+	name    string
+	err     error
+	success bool
+	runs    int
+}
+
+func (j *monitorJobStub) Name() string {
+	return j.name
+}
+
+func (j *monitorJobStub) Run(ctx context.Context) error {
+	j.runs++
+	if j.success {
+		return nil
+	}
+	return j.err
+}
+
+type fakeUsageAnalytics struct {
+	mu      sync.Mutex
+	calls   []usage.AnalyticsOptions
+	payload map[string]any
+	err     error
+}
+
+func (f *fakeUsageAnalytics) Analytics(ctx context.Context, opts usage.AnalyticsOptions) (map[string]any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, opts)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.payload, nil
+}
+
+func (f *fakeUsageAnalytics) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func enableMonitorNotifications(t *testing.T, svc *Service, extra map[string]any) {
+	t.Helper()
+	patch := map[string]any{"enabled": true}
+	for key, value := range extra {
+		patch[key] = value
+	}
+	if _, err := svc.Save(context.Background(), patch); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+}
+
+func drainMonitorEvents(t *testing.T, svc *Service) []Event {
+	t.Helper()
+	var events []Event
+	for {
+		select {
+		case item := <-svc.queue:
+			events = append(events, item.event)
+		default:
+			return events
+		}
+	}
+}
+
+func monitorStateKeys(t *testing.T, svc *Service) map[string]int64 {
+	t.Helper()
+	svc.stateMu.Lock()
+	defer svc.stateMu.Unlock()
+	state := svc.stateLocked()
+	out := make(map[string]int64, len(state.LastSent))
+	for key, value := range state.LastSent {
+		out[key] = value
+	}
+	return out
+}
+
+func hasStateKeyPrefix(keys map[string]int64, prefix string) bool {
+	for key := range keys {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func eventOfType(events []Event, eventType string) *Event {
+	for i := range events {
+		if events[i].Type == eventType {
+			return &events[i]
+		}
+	}
+	return nil
+}
+
+func TestMonitorAccountsBatchAndRecovery(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{
+			{UID: "offline-a", Nickname: "alice", Realm: "intl", Disabled: true, Reason: "auth_failed"},
+			{UID: "offline-b", Nickname: "bob", Realm: "intl", TokenExpired: true, HasRefreshToken: false},
+			{UID: "manual-c", Nickname: "carol", Realm: "intl", Disabled: true, ManualDisabled: true},
+			{UID: "abnormal-d", Nickname: "dave", Realm: "intl", Cooling: true, ConsecutiveErrors: 4, LastError: "rate limited"},
+		},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	svc.CheckAccounts(context.Background())
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want one offline batch and one abnormal batch: %#v", len(events), events)
+	}
+	offline := eventOfType(events, EventAccountOffline)
+	if offline == nil {
+		t.Fatalf("offline event missing: %#v", events)
+	}
+	if got := intField(offline.Data["count"]); got != 2 {
+		t.Fatalf("offline count = %v, want 2 (manual disable ignored)", offline.Data["count"])
+	}
+	if !strings.Contains(offline.Body, "offline-a") || !strings.Contains(offline.Body, "offline-b") {
+		t.Fatalf("offline body does not list both accounts: %q", offline.Body)
+	}
+	if strings.Contains(offline.Body, "manual-c") {
+		t.Fatalf("offline body includes a manual disable: %q", offline.Body)
+	}
+	abnormal := eventOfType(events, EventAccountAbnormal)
+	if abnormal == nil {
+		t.Fatalf("abnormal event missing: %#v", events)
+	}
+	if got := intField(abnormal.Data["count"]); got != 1 {
+		t.Fatalf("abnormal count = %v, want 1", abnormal.Data["count"])
+	}
+	if offline.DedupeKey != "" || abnormal.DedupeKey != "" {
+		// Monitor dedupe is claimed before the asynchronous queue; delivery
+		// must not re-check the same key or the first batch would be dropped.
+		t.Fatalf("monitor events must not set Delivery DedupeKey: %q %q", offline.DedupeKey, abnormal.DedupeKey)
+	}
+
+	keys := monitorStateKeys(t, svc)
+	for _, prefix := range []string{"account_offline:offline-a:", "account_offline:offline-b:", "account_abnormal:abnormal-d:"} {
+		if !hasStateKeyPrefix(keys, prefix) {
+			t.Fatalf("dedupe key %q missing: %#v", prefix, keys)
+		}
+	}
+
+	// Recovery clears the per-account keys so a later failure alerts again.
+	provider.accounts = []providers.NotificationAccount{
+		{UID: "offline-a", Realm: "intl"},
+		{UID: "offline-b", Realm: "intl", HasRefreshToken: true},
+		{UID: "manual-c", Realm: "intl", ManualDisabled: true},
+		{UID: "abnormal-d", Realm: "intl"},
+	}
+	svc.CheckAccounts(context.Background())
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("healthy scan emitted events: %#v", events)
+	}
+	keys = monitorStateKeys(t, svc)
+	for _, prefix := range []string{"account_offline:offline-a:", "account_offline:offline-b:", "account_abnormal:abnormal-d:"} {
+		if hasStateKeyPrefix(keys, prefix) {
+			t.Fatalf("dedupe key %q survived recovery: %#v", prefix, keys)
+		}
+	}
+
+	provider.accounts = []providers.NotificationAccount{{UID: "offline-a", Realm: "intl", Disabled: true}}
+	svc.CheckAccounts(context.Background())
+	events = drainMonitorEvents(t, svc)
+	if offline := eventOfType(events, EventAccountOffline); offline == nil || intField(offline.Data["count"]) != 1 {
+		t.Fatalf("post-recovery failure did not alert: %#v", events)
+	}
+}
+
+func TestMonitorLowCreditsUsesRemainRatio(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	provider := &monitorProviderStub{
+		id: "codearts", realm: "cn",
+		accounts: []providers.NotificationAccount{
+			{UID: "low-a", Realm: "cn", CreditsRemain: 2, CreditsTotal: 100},
+			{UID: "empty-b", Realm: "cn", CreditsRemain: 0, CreditsTotal: 100},
+			{UID: "edge-c", Realm: "cn", CreditsRemain: 20, CreditsTotal: 200},
+			{UID: "unknown-d", Realm: "cn", CreditsRemain: 0, CreditsTotal: 0},
+			{UID: "low-e", Realm: "intl", CreditsRemain: 5, CreditsTotal: 100},
+		},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	svc.CheckAccounts(context.Background())
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want low and exhausted batches: %#v", len(events), events)
+	}
+	var low, exhausted *Event
+	for i := range events {
+		if events[i].Type != EventLowCredits {
+			t.Fatalf("unexpected event type %q", events[i].Type)
+		}
+		switch events[i].Data["level"] {
+		case "low":
+			low = &events[i]
+		case "exhausted":
+			exhausted = &events[i]
+		}
+	}
+	if low == nil || intField(low.Data["count"]) != 2 {
+		t.Fatalf("low credits event = %#v", low)
+	}
+	if exhausted == nil || intField(exhausted.Data["count"]) != 1 {
+		t.Fatalf("exhausted credits event = %#v", exhausted)
+	}
+	if !strings.Contains(low.Body, "low-a") || !strings.Contains(low.Body, "low-e") {
+		t.Fatalf("low body missing accounts: %q", low.Body)
+	}
+	if strings.Contains(low.Body, "edge-c") || strings.Contains(low.Body, "unknown-d") {
+		t.Fatalf("low body includes threshold edge or unknown total: %q", low.Body)
+	}
+
+	keys := monitorStateKeys(t, svc)
+	for _, prefix := range []string{"low_credits:low-a:", "low_credits:low-e:", "low_credits:empty-b:"} {
+		if !hasStateKeyPrefix(keys, prefix) {
+			t.Fatalf("low credits dedupe %q missing: %#v", prefix, keys)
+		}
+	}
+
+	// Raising one account above the threshold clears only that account.
+	provider.accounts[0].CreditsRemain = 50
+	svc.CheckAccounts(context.Background())
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("still-deduped low credits emitted: %#v", events)
+	}
+	keys = monitorStateKeys(t, svc)
+	if hasStateKeyPrefix(keys, "low_credits:low-a:") {
+		t.Fatalf("recovered low credit key survived: %#v", keys)
+	}
+	if !hasStateKeyPrefix(keys, "low_credits:low-e:") {
+		t.Fatalf("unrelated low credit key was cleared: %#v", keys)
+	}
+}
+
+func TestMonitorJobErrorsIgnoreCancellationAndBusy(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	job := &monitorJobStub{name: "codearts-checkin"}
+	wrapped := svc.WrapJob("codearts", "intl", job)
+	if wrapped == nil || wrapped.Name() != job.Name() {
+		t.Fatalf("wrapped job = %#v", wrapped)
+	}
+
+	for _, ignored := range []error{
+		context.Canceled,
+		context.DeadlineExceeded,
+		errors.New("workbuddy: scheduler cycle already running"),
+	} {
+		job.err = ignored
+		if err := wrapped.Run(context.Background()); !errors.Is(err, ignored) && err.Error() != ignored.Error() {
+			t.Fatalf("Run error = %v, want %v", err, ignored)
+		}
+		if events := drainMonitorEvents(t, svc); len(events) != 0 {
+			t.Fatalf("ignored error %v emitted %#v", ignored, events)
+		}
+	}
+
+	job.err = errors.New("check-in failed for acct-a")
+	if err := wrapped.Run(context.Background()); err == nil {
+		t.Fatal("failure was swallowed")
+	}
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("failure events = %d, want 1", len(events))
+	}
+	event := events[0]
+	if event.Type != EventJobFailed {
+		t.Fatalf("event type = %q", event.Type)
+	}
+	if event.Data["provider"] != "codearts" || event.Data["realm"] != "intl" || event.Data["job"] != "codearts-checkin" {
+		t.Fatalf("event data = %#v", event.Data)
+	}
+	if !strings.Contains(event.Body, "codearts") || !strings.Contains(event.Body, "codearts-checkin") || !strings.Contains(event.Body, "check-in failed") {
+		t.Fatalf("event body = %q", event.Body)
+	}
+
+	// Repeated failures stay deduped; a success clears the key.
+	_ = wrapped.Run(context.Background())
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("deduped failure emitted %#v", events)
+	}
+	job.success = true
+	if err := wrapped.Run(context.Background()); err != nil {
+		t.Fatalf("successful run returned %v", err)
+	}
+	if keys := monitorStateKeys(t, svc); hasStateKeyPrefix(keys, "job_failed:codearts:intl:codearts-checkin") {
+		t.Fatalf("job dedupe survived recovery: %#v", keys)
+	}
+	job.success = false
+	_ = wrapped.Run(context.Background())
+	if events := drainMonitorEvents(t, svc); len(events) != 1 {
+		t.Fatalf("post-recovery failure events = %d, want 1", len(events))
+	}
+}
+
+func TestMonitorErrorWindowCountsOnlyServerFailures(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"thresholds": map[string]any{
+			"min_requests":       4,
+			"error_rate_percent": 50,
+			"window_minutes":     5,
+		},
+	})
+
+	observe := func(outcome string, err bool) {
+		svc.ObserveUsage(usage.RecordInput{Outcome: outcome, Error: err})
+	}
+	observe("completed", false)
+	observe("failed", true)
+	observe("upstream_aborted", true)
+	observe("client_aborted", false)
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("event before minimum request count: %#v", events)
+	}
+	observe("completed", false)
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want one error-rate event", len(events))
+	}
+	event := events[0]
+	if event.Type != EventRequestErrors {
+		t.Fatalf("event type = %q", event.Type)
+	}
+	if got := intField(event.Data["total"]); got != 4 {
+		t.Fatalf("total = %v, want 4 (client_aborted excluded)", event.Data["total"])
+	}
+	if got := intField(event.Data["failed"]); got != 2 {
+		t.Fatalf("failed = %v, want 2", event.Data["failed"])
+	}
+
+	// Already inside the 15-minute dedupe window.
+	observe("failed", true)
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("deduped error-rate event emitted: %#v", events)
+	}
+
+	now = now.Add(16 * time.Minute)
+	for _, outcome := range []string{"failed", "completed", "completed", "completed", "failed"} {
+		observe(outcome, outcome == "failed")
+	}
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("event before 50%% of fresh window: %#v", events)
+	}
+	observe("failed", true)
+	events = drainMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("events after cooldown = %d, want 1", len(events))
+	}
+	if got := intField(events[0].Data["total"]); got != 6 {
+		t.Fatalf("fresh window total = %v, want 6", events[0].Data["total"])
+	}
+	if got := intField(events[0].Data["failed"]); got != 3 {
+		t.Fatalf("fresh window failed = %v, want 3", events[0].Data["failed"])
+	}
+}
+
+func TestMonitorSummaryPeriodsArePreviousLocalPeriods(t *testing.T) {
+	local := func(year int, month time.Month, day, hour, minute int) time.Time {
+		return time.Date(year, month, day, hour, minute, 0, 0, time.Local)
+	}
+
+	daily, due := summaryPeriod("daily", local(2026, 11, 29, 10, 0), SummaryConfig{Enabled: true, Time: "09:00"})
+	if !due {
+		t.Fatal("daily summary is not due after 09:00")
+	}
+	if want := local(2026, 11, 28, 0, 0); !daily.Start.Equal(want) {
+		t.Fatalf("daily start = %v, want %v", daily.Start, want)
+	}
+	if want := local(2026, 11, 29, 0, 0); !daily.End.Equal(want) {
+		t.Fatalf("daily end = %v, want %v", daily.End, want)
+	}
+	if daily.Key != "2026-11-28" {
+		t.Fatalf("daily key = %q", daily.Key)
+	}
+	if daily.Start.Location() != time.Local {
+		t.Fatalf("daily window location = %v", daily.Start.Location())
+	}
+	if _, due := summaryPeriod("daily", local(2026, 11, 29, 8, 59), SummaryConfig{Enabled: true, Time: "09:00"}); due {
+		t.Fatal("daily summary is due before its clock")
+	}
+
+	weekly, due := summaryPeriod("weekly", local(2026, 12, 2, 10, 0), SummaryConfig{Enabled: true, Time: "09:00"})
+	if !due {
+		t.Fatal("weekly summary is not due on Wednesday")
+	}
+	if want := local(2026, 11, 23, 0, 0); !weekly.Start.Equal(want) {
+		t.Fatalf("weekly start = %v, want previous Monday %v", weekly.Start, want)
+	}
+	if want := local(2026, 11, 30, 0, 0); !weekly.End.Equal(want) {
+		t.Fatalf("weekly end = %v, want current Monday %v", weekly.End, want)
+	}
+	if weekly.Key != "2026-11-23" {
+		t.Fatalf("weekly key = %q", weekly.Key)
+	}
+	if _, due := summaryPeriod("weekly", local(2026, 11, 30, 8, 0), SummaryConfig{Enabled: true, Time: "09:00"}); due {
+		t.Fatal("weekly summary is due before Monday 09:00")
+	}
+	if _, due := summaryPeriod("weekly", local(2026, 11, 30, 9, 0), SummaryConfig{Enabled: true, Time: "09:00"}); !due {
+		t.Fatal("weekly summary is not due at Monday 09:00")
+	}
+
+	monthly, due := summaryPeriod("monthly", local(2026, 11, 29, 10, 0), SummaryConfig{Enabled: true, Time: "09:00"})
+	if !due {
+		t.Fatal("monthly summary is not due after the first")
+	}
+	if want := local(2026, 10, 1, 0, 0); !monthly.Start.Equal(want) {
+		t.Fatalf("monthly start = %v, want %v", monthly.Start, want)
+	}
+	if want := local(2026, 11, 1, 0, 0); !monthly.End.Equal(want) {
+		t.Fatalf("monthly end = %v, want %v", monthly.End, want)
+	}
+	if monthly.Key != "2026-10" {
+		t.Fatalf("monthly key = %q", monthly.Key)
+	}
+	if _, due := summaryPeriod("monthly", local(2026, 11, 1, 8, 0), SummaryConfig{Enabled: true, Time: "09:00"}); due {
+		t.Fatal("monthly summary is due before 09:00 on the first")
+	}
+	if _, due := summaryPeriod("monthly", local(2026, 11, 1, 9, 0), SummaryConfig{Enabled: true, Time: "09:00"}); !due {
+		t.Fatal("monthly summary is not due at 09:00 on the first")
+	}
+}
+
+func TestMonitorSummariesSendLatestDuePeriodOnly(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	analytics := &fakeUsageAnalytics{payload: map[string]any{
+		"summary": map[string]any{
+			"window": map[string]any{
+				"requests": int64(3), "errors": int64(1), "total_tokens": int64(1234),
+				"credit": 2.5, "cost_cny": 0.75,
+			},
+		},
+	}}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Usage:       analytics,
+		QueueSize:   16,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	svc.CheckSummaries(context.Background())
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want daily weekly monthly: %#v", len(events), events)
+	}
+	periods := map[string]string{}
+	for _, event := range events {
+		if event.Type != EventUsageSummary {
+			t.Fatalf("event type = %q", event.Type)
+		}
+		kind, _ := event.Data["kind"].(string)
+		period, _ := event.Data["period"].(string)
+		periods[kind] = period
+		if got := intField(event.Data["requests"]); got != 4 {
+			t.Fatalf("%s requests = %v, want 4", kind, event.Data["requests"])
+		}
+		if got := intField(event.Data["failed"]); got != 1 {
+			t.Fatalf("%s failed = %v, want 1", kind, event.Data["failed"])
+		}
+		if got := intField(event.Data["succeeded"]); got != 3 {
+			t.Fatalf("%s succeeded = %v, want 3", kind, event.Data["succeeded"])
+		}
+	}
+	wantPeriods := map[string]string{"daily": "2026-11-28", "weekly": "2026-11-16", "monthly": "2026-10"}
+	for kind, want := range wantPeriods {
+		if periods[kind] != want {
+			t.Fatalf("%s period = %q, want %q (periods=%#v)", kind, periods[kind], want, periods)
+		}
+	}
+	if got := svc.LastSummary("daily"); got != "2026-11-28" {
+		t.Fatalf("daily last summary = %q", got)
+	}
+	if got := svc.LastSummary("weekly"); got != "2026-11-16" {
+		t.Fatalf("weekly last summary = %q", got)
+	}
+	if got := svc.LastSummary("monthly"); got != "2026-10" {
+		t.Fatalf("monthly last summary = %q", got)
+	}
+	if got := analytics.callCount(); got != 3 {
+		t.Fatalf("analytics calls = %d, want 3", got)
+	}
+
+	// The same tick must not resend the already-marked periods.
+	svc.CheckSummaries(context.Background())
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("marked summaries resent: %#v", events)
+	}
+
+	// A missed month must catch up with only the latest completed period.
+	now = time.Date(2026, 12, 1, 10, 0, 0, 0, time.Local)
+	svc.CheckSummaries(context.Background())
+	events = drainMonitorEvents(t, svc)
+	periods = map[string]string{}
+	for _, event := range events {
+		kind, _ := event.Data["kind"].(string)
+		period, _ := event.Data["period"].(string)
+		periods[kind] = period
+	}
+	wantPeriods = map[string]string{"daily": "2026-11-30", "weekly": "2026-11-23", "monthly": "2026-11"}
+	for kind, want := range wantPeriods {
+		if periods[kind] != want {
+			t.Fatalf("advanced %s period = %q, want %q (periods=%#v)", kind, periods[kind], want, periods)
+		}
+	}
+	if got := svc.LastSummary("monthly"); got != "2026-11" {
+		t.Fatalf("advanced monthly last summary = %q", got)
+	}
+}
+
+func intField(value any) int {
+	switch typed := value.(type) {
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	default:
+		return -1
+	}
+}

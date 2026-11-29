@@ -19,6 +19,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/limits"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/logs"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/notify"
 	panelplatform "github.com/ayeaaaa/mix2api-v2/internal/platform/panel"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/pricing"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/probes"
@@ -85,6 +86,8 @@ type Platform struct {
 	Agents   *agents.Service
 	Probes   *probes.Service
 	WebTools *webtools.Service
+
+	Notifications *notify.Service
 
 	Updates        *update.Checker
 	UpdateRequests *update.RequestManager
@@ -237,9 +240,6 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 	guard := limits.NewGuard(setup.Store, providerList, usagePaths.Log)
 	guard.Now = opts.Now
 	guard.Logger = opts.Logger
-	recorder.AfterRecord = func(ctx context.Context, _ usage.RecordInput) {
-		guard.Apply(ctx, false)
-	}
 
 	usageService := usage.NewService(usageStore, pricingSnapshot, usageCache)
 	usageService.Rollup = usage.NewRollup(usagePaths.Dir, pricingSnapshot)
@@ -264,6 +264,20 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 		return id
 	}
 
+	notifications := notify.NewService(notify.Options{
+		AccountsDir: paths.AccountsDir,
+		ConfigPath:  filepath.Join(paths.AccountsDir, "notifications.json"),
+		StatePath:   filepath.Join(paths.AccountsDir, "notifications-state.json"),
+		Providers:   providerList,
+		Usage:       usageService,
+		Now:         opts.Now,
+		Logger:      opts.Logger,
+	})
+	recorder.AfterRecord = func(ctx context.Context, in usage.RecordInput) {
+		guard.Apply(ctx, false)
+		notifications.ObserveUsage(in)
+	}
+
 	platform := &Platform{
 		Paths:          paths,
 		Store:          setup.Store,
@@ -285,12 +299,13 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 		Agents:         agentsService,
 		Probes:         probesService,
 		WebTools:       webTools,
+		Notifications:  notifications,
 		Updates:        updateChecker,
 		UpdateRequests: requestManager,
 		Limits:         guard,
 		stopProbe:      make(chan struct{}),
 	}
-	platform.Scheduler = scheduler.NewRunner(providerJobs(providerList), scheduler.DefaultInterval, opts.Logger)
+	platform.Scheduler = scheduler.NewRunner(providerJobs(providerList, notifications.WrapJob), scheduler.DefaultInterval, opts.Logger)
 	platform.Refresher = pricing.NewRefresher(pricing.RefresherOptions{
 		Snapshot: pricingSnapshot,
 		Interval: func() float64 {
@@ -344,6 +359,7 @@ func (p *Platform) HTTPServices() *api.PlatformServices {
 		Media:                  p.Media,
 		Agents:                 p.Agents,
 		Probes:                 p.Probes,
+		Notifications:          p.Notifications,
 		Updates:                p.Updates,
 		UpdateRequests:         p.UpdateRequests,
 		WebTools:               p.WebTools,
@@ -451,6 +467,9 @@ func (p *Platform) Start(ctx context.Context) {
 	if p.Scheduler != nil {
 		start(func() { p.Scheduler.Run(runCtx) })
 	}
+	if p.Notifications != nil {
+		start(func() { p.Notifications.Run(runCtx) })
+	}
 	if p.Probes != nil {
 		start(func() { p.runProbes(runCtx) })
 	}
@@ -532,10 +551,19 @@ type platformError string
 
 func (e platformError) Error() string { return string(e) }
 
-func providerJobs(list []providers.Provider) []scheduler.Job {
+func providerJobs(list []providers.Provider, wrap func(providerID, realm string, job scheduler.Job) scheduler.Job) []scheduler.Job {
 	out := make([]scheduler.Job, 0)
 	for _, provider := range list {
-		out = append(out, provider.Jobs()...)
+		jobs := provider.Jobs()
+		for _, job := range jobs {
+			if job == nil {
+				continue
+			}
+			if wrap != nil {
+				job = wrap(provider.ID(), provider.Realm(), job)
+			}
+			out = append(out, job)
+		}
 	}
 	return out
 }

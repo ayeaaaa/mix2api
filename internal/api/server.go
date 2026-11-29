@@ -18,6 +18,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/logs"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/notify"
 	panelplatform "github.com/ayeaaaa/mix2api-v2/internal/platform/panel"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/pricing"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/probes"
@@ -99,6 +100,11 @@ type ServerOptions struct {
 
 	// Probes mounts the panel quota-scan trigger.
 	Probes *probes.Service
+
+	// Notifications mounts the notification center settings, save, test and
+	// status routes. Nil keeps the routes absent; the panel prefix remains
+	// gated so unknown paths still fail closed.
+	Notifications *notify.Service
 
 	// Updates and UpdateRequests mount the read-only update status plus the
 	// validated install/rollback request bridge.
@@ -451,6 +457,9 @@ func (s *Server) mountPlatformRoutes() {
 	if s.opts.Probes != nil {
 		NewQuotaHandlers(s.opts.Probes, s.panelGate()).Register(s.mux)
 	}
+	if s.opts.Notifications != nil {
+		NewNotificationHandlers(s.opts.Notifications, s.panelGate()).Register(s.mux)
+	}
 	if s.opts.Updates != nil || s.opts.UpdateRequests != nil {
 		updates := NewUpdateHandlers(s.opts.Updates, s.opts.UpdateRequests, s.opts.Version, s.panelGate())
 		updates.Addr = s.opts.Addr
@@ -503,7 +512,7 @@ func (s *Server) mountDashboard() {
 var platformPanelPrefixes = []string{
 	"/accounts", "/usage", "/v1/usage", "/activity", "/tasks", "/scheduler",
 	"/settings", "/updates", "/logs", "/console", "/pricing", "/agents",
-	"/codearts", "/raccoon",
+	"/codearts", "/raccoon", "/notifications",
 }
 
 func (s *Server) panelGate() func(http.Handler) http.Handler {

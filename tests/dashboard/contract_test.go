@@ -112,6 +112,37 @@ func TestDashboardContract(t *testing.T) {
 	}
 }
 
+// TestDashboardNotificationRoutesGated pins the new notification panel
+// surface before the dashboard UI consumes it: every /notifications route is
+// panel-gated and fails closed with the standard v1 error envelope.
+func TestDashboardNotificationRoutesGated(t *testing.T) {
+	fixture := newDashboardFixture(t)
+	paths := []string{
+		"/notifications/settings",
+		"/notifications/save",
+		"/notifications/test",
+		"/notifications/status",
+	}
+	for _, path := range paths {
+		reply := fixture.do(http.MethodPatch, path, "", "")
+		assertAuthError(t, reply, http.MethodPatch+" "+path)
+	}
+
+	// Authenticated method-mismatch probes separate "route exists" (405) from
+	// the panel subtree's unknown-path 404 without executing handlers.
+	token := fixture.login("admin")
+	for _, path := range paths {
+		reply := fixture.do(http.MethodPatch, path, "", token)
+		if reply.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("PATCH %s = %d body=%s", path, reply.Status, reply.RawText)
+		}
+	}
+	unknown := fixture.get("/notifications/unknown", token)
+	if unknown.Status != http.StatusNotFound {
+		t.Fatalf("unknown notification path = %d body=%s", unknown.Status, unknown.RawText)
+	}
+}
+
 func TestDashboardStaticContract(t *testing.T) {
 	fixture := newDashboardFixture(t)
 	for _, path := range []string{"/", "/dashboard.html", "/dashboard", "/ui", "/classic", "/classic/"} {

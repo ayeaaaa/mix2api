@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 const (
@@ -56,6 +58,14 @@ type Options struct {
 	SMTPSend   SMTPSend
 	RetryDelay time.Duration
 
+	// Providers supply side-effect-free account snapshots to the account
+	// monitor. Providers that do not implement
+	// providers.NotificationAccountProvider are ignored.
+	Providers []providers.Provider
+	// Usage supplies the previous local day/week/month windows for usage
+	// summaries. Nil disables summaries.
+	Usage UsageAnalytics
+
 	// TelegramBaseURL and PushPlusURL are test seams; empty values use the
 	// production endpoints.
 	TelegramBaseURL string
@@ -75,10 +85,18 @@ type Service struct {
 	lastDeliveries []DeliveryRecord
 
 	configMu sync.Mutex
+	// configCache avoids a file read on every usage record. Save refreshes it;
+	// panel edits are the only supported mutation path.
+	configCache atomic.Pointer[Config]
+
+	monitorMu    sync.Mutex
+	errorMu      sync.Mutex
+	errorSamples []errorSample
 
 	runMu         sync.Mutex
 	runCtx        context.Context
 	workerStarted bool
+	monitorStart  bool
 }
 
 // NewService returns a notification service. Configuration is loaded lazily so
@@ -130,11 +148,15 @@ func (s *Service) logf(format string, args ...any) {
 // It is unexported because it contains raw credentials; panel callers must use
 // View(), which masks every secret.
 func (s *Service) currentConfig() Config {
+	if cached := s.configCache.Load(); cached != nil {
+		return *cached
+	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
 		return DefaultConfig()
 	}
+	s.configCache.Store(&cfg)
 	return cfg
 }
 
@@ -167,6 +189,7 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 	if err := saveConfig(s.configPath, &cfg); err != nil {
 		return nil, err
 	}
+	s.configCache.Store(&cfg)
 	view := cfg.View()
 	s.maybeStartWorker()
 	return view, nil
@@ -235,25 +258,33 @@ func (s *Service) Test(ctx context.Context, channel string) error {
 // Notify enqueues an event without blocking. Events are dropped when the
 // service is disabled, the event class is disabled, or the queue is full.
 func (s *Service) Notify(event Event) {
+	_ = s.enqueue(event)
+}
+
+// enqueue is the shared enqueue primitive. Monitors use its boolean result to
+// decide whether to claim their persistent dedupe key.
+func (s *Service) enqueue(event Event) bool {
 	if s == nil || strings.TrimSpace(event.Type) == "" {
-		return
+		return false
 	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
-		return
+		return false
 	}
 	if !cfg.Enabled {
-		return
+		return false
 	}
 	rule, ok := cfg.Events.For(event.Type)
 	if !ok || !rule.Enabled {
-		return
+		return false
 	}
 	select {
 	case s.queue <- queuedEvent{event: event}:
+		return true
 	default:
 		s.logf("notify: event queue full, dropping %s", event.Type)
+		return false
 	}
 }
 
@@ -273,6 +304,7 @@ func (s *Service) Run(ctx context.Context) {
 	if s.currentConfig().Enabled {
 		s.startWorker(ctx)
 	}
+	s.startMonitors(ctx)
 	<-ctx.Done()
 }
 
@@ -587,13 +619,26 @@ func (s *Service) ClearDedupe(key string) {
 	}
 	s.stateMu.Lock()
 	state := s.stateLocked()
-	prefix := key + "\x00"
+	prefixes := []string{key + "\x00", key + ":"}
+	removed := false
 	for stored := range state.LastSent {
-		if stored == key || strings.HasPrefix(stored, prefix) {
+		if stored == key {
 			delete(state.LastSent, stored)
+			removed = true
+			continue
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(stored, prefix) {
+				delete(state.LastSent, stored)
+				removed = true
+				break
+			}
 		}
 	}
-	err := saveState(s.statePath, *state)
+	var err error
+	if removed {
+		err = saveState(s.statePath, *state)
+	}
 	s.stateMu.Unlock()
 	if err != nil {
 		s.logf("notify: save state: %v", err)
