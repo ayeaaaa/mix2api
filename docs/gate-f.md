@@ -405,6 +405,16 @@ the 21/21 dashboard JS harness pass. Published as `v2.9.3` at `6b7f5f0`;
 evidence: `docs/smoke/2026-11-27-release-2.9.3.md`. No media or Windows SCM gate
 changed.
 
+**v2.10.0 addendum:** adds the notification center with Telegram, SMTP,
+Webhook, and PushPlus channels; account offline/re-login, job failure, low
+credit/quota, request-error-rate, account-abnormal, and daily/weekly/monthly
+usage-summary monitors; a panel Notifications group; masked persisted secrets;
+and 0600 config/state files. Monitors skip when no channel is enabled and use a
+persistent 15-minute attempt backoff after failed deliveries. `make check`,
+`make race`, and the 22/22 dashboard JS harness pass. Published as `v2.10.0` at
+`092ddf4`; evidence: `docs/smoke/2026-11-29-release-2.10.0.md`. No media or
+Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
