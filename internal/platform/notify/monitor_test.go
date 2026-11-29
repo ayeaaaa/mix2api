@@ -93,7 +93,15 @@ func (f *fakeUsageAnalytics) callCount() int {
 
 func enableMonitorNotifications(t *testing.T, svc *Service, extra map[string]any) {
 	t.Helper()
-	patch := map[string]any{"enabled": true}
+	// Monitor tests enqueue and acknowledge events without starting a worker.
+	// A configured webhook keeps HasEnabledChannel true; tests that exercise
+	// delivery override the channel with their own receiver.
+	patch := map[string]any{
+		"enabled": true,
+		"channels": map[string]any{
+			"webhook": map[string]any{"enabled": true, "url": "https://example.invalid/notify"},
+		},
+	}
 	for key, value := range extra {
 		patch[key] = value
 	}
@@ -759,6 +767,7 @@ func TestMonitorDeliveryFailureRetriesNextCheck(t *testing.T) {
 	}
 
 	healthy.Store(true)
+	now = now.Add(16 * time.Minute)
 	svc.CheckAccounts(context.Background())
 	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 10 })
 	waitFor(t, 2*time.Second, func() bool {
@@ -777,6 +786,7 @@ func TestMonitorRunWaitsForMonitorLoops(t *testing.T) {
 		Providers:   []providers.Provider{provider},
 		Now:         func() time.Time { return time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local) },
 	})
+	enableMonitorNotifications(t, svc, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -872,6 +882,7 @@ func TestMonitorSummaryMarkerWaitsForDelivery(t *testing.T) {
 	}
 
 	healthy.Store(true)
+	now = now.Add(16 * time.Minute)
 	svc.CheckSummaries(context.Background())
 	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 10 })
 	waitFor(t, 2*time.Second, func() bool { return svc.LastSummary("daily") == "2026-11-28" })
@@ -1009,6 +1020,7 @@ func TestMonitorPartialChannelFailureRetriesLaterTick(t *testing.T) {
 	}
 
 	telegramHealthy.Store(true)
+	now = now.Add(16 * time.Minute)
 	svc.CheckAccounts(context.Background())
 	waitFor(t, 3*time.Second, func() bool { return telegramSuccess.Load() >= 1 })
 	waitFor(t, 2*time.Second, func() bool { return monitorStateKeys(t, svc)[key] != 0 })
@@ -1165,5 +1177,89 @@ func intField(value any) int {
 		return int(typed)
 	default:
 		return -1
+	}
+}
+
+func TestMonitorSkipsSummaryAnalyticsWhenNoChannel(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "acct-a", Realm: "intl", Disabled: true}},
+	}
+	analytics := &fakeUsageAnalytics{payload: map[string]any{
+		"summary": map[string]any{"window": map[string]any{"requests": int64(1)}},
+	}}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		Usage:       analytics,
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	if _, err := svc.Save(context.Background(), map[string]any{"enabled": true}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	svc.CheckSummaries(context.Background())
+	svc.CheckAccounts(context.Background())
+	svc.ObserveUsage(usage.RecordInput{Outcome: "failed", Error: true, At: now})
+	if got := analytics.callCount(); got != 0 {
+		t.Fatalf("analytics calls = %d, want 0 with no enabled channel", got)
+	}
+	if got := provider.calls; got != 0 {
+		t.Fatalf("provider snapshot calls = %d, want 0 with no enabled channel", got)
+	}
+	if total, failed := svc.errorWindowCounts(); total != 0 || failed != 0 {
+		t.Fatalf("error window = %d/%d, want 0/0 with no enabled channel", failed, total)
+	}
+	if events := drainQueuedMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("queued events = %d, want 0", len(events))
+	}
+}
+
+func TestMonitorAttemptBackoffPreventsTickStorm(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	analytics := &fakeUsageAnalytics{payload: map[string]any{
+		"summary": map[string]any{"window": map[string]any{"requests": int64(1)}},
+	}}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Usage:       analytics,
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"summaries": map[string]any{
+			"weekly":  map[string]any{"enabled": false},
+			"monthly": map[string]any{"enabled": false},
+		},
+	})
+
+	svc.CheckSummaries(context.Background())
+	if got := analytics.callCount(); got != 1 {
+		t.Fatalf("first analytics calls = %d, want 1", got)
+	}
+	events := drainQueuedMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("queued events = %d, want 1", len(events))
+	}
+	// Simulate a failed delivery: the claim is released, but the attempt marker
+	// must keep the next tick from scanning analytics again.
+	for _, event := range events {
+		svc.releaseMonitorClaim(event.claim)
+	}
+
+	now = now.Add(time.Minute)
+	svc.CheckSummaries(context.Background())
+	if got := analytics.callCount(); got != 1 {
+		t.Fatalf("analytics calls after one minute = %d, want 1 (backoff)", got)
+	}
+	if events := drainQueuedMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("queued events during backoff = %d, want 0", len(events))
+	}
+
+	now = now.Add(16 * time.Minute)
+	svc.CheckSummaries(context.Background())
+	if got := analytics.callCount(); got != 2 {
+		t.Fatalf("analytics calls after backoff = %d, want 2", got)
 	}
 }

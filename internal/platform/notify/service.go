@@ -367,7 +367,8 @@ func (s *Service) maybeStartWorker() {
 	ctx := s.runCtx
 	started := s.workerStarted
 	s.runMu.Unlock()
-	if ctx != nil && !started && s.currentConfig().Enabled {
+	cfg := s.currentConfig()
+	if ctx != nil && !started && cfg.Enabled && cfg.HasEnabledChannel() {
 		s.startWorker(ctx)
 	}
 }
@@ -691,6 +692,18 @@ func (c Config) channelEnabled(name string) bool {
 	}
 }
 
+// HasEnabledChannel reports whether at least one delivery channel is enabled.
+// Monitors use it to avoid analytics scans and queue churn when no channel can
+// possibly receive an event.
+func (c Config) HasEnabledChannel() bool {
+	for _, name := range channelOrder {
+		if c.channelEnabled(name) {
+			return true
+		}
+	}
+	return false
+}
+
 func redactConfigError(cfg Config, err error) string {
 	if err == nil {
 		return ""
@@ -766,6 +779,20 @@ func (s *Service) ClearDedupe(key string) {
 		for _, prefix := range prefixes {
 			if strings.HasPrefix(stored, prefix) {
 				delete(state.MonitorDelivered, stored)
+				removed = true
+				break
+			}
+		}
+	}
+	for stored := range state.MonitorAttempted {
+		if stored == key {
+			delete(state.MonitorAttempted, stored)
+			removed = true
+			continue
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(stored, prefix) {
+				delete(state.MonitorAttempted, stored)
 				removed = true
 				break
 			}

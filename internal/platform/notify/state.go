@@ -29,6 +29,7 @@ type DeliveryRecord struct {
 type persistedState struct {
 	LastSent         map[string]int64  `json:"last_sent,omitempty"`
 	MonitorDelivered map[string]int64  `json:"monitor_delivered,omitempty"`
+	MonitorAttempted map[string]int64  `json:"monitor_attempted,omitempty"`
 	Summaries        map[string]string `json:"summaries,omitempty"`
 }
 
@@ -36,6 +37,7 @@ func newPersistedState() persistedState {
 	return persistedState{
 		LastSent:         map[string]int64{},
 		MonitorDelivered: map[string]int64{},
+		MonitorAttempted: map[string]int64{},
 		Summaries:        map[string]string{},
 	}
 }
@@ -60,6 +62,9 @@ func loadState(path string) (persistedState, error) {
 	}
 	if state.MonitorDelivered == nil {
 		state.MonitorDelivered = map[string]int64{}
+	}
+	if state.MonitorAttempted == nil {
+		state.MonitorAttempted = map[string]int64{}
 	}
 	if state.Summaries == nil {
 		state.Summaries = map[string]string{}

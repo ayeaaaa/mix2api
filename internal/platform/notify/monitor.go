@@ -157,6 +157,9 @@ func (s *Service) CheckAccounts(ctx context.Context) {
 		return
 	}
 	cfg := s.currentConfig()
+	if !cfg.Enabled || !cfg.HasEnabledChannel() {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -248,7 +251,7 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 		return
 	}
 	cfg := s.currentConfig()
-	if !cfg.Enabled || !cfg.Events.UsageSummary.Enabled {
+	if !cfg.Enabled || !cfg.Events.UsageSummary.Enabled || !cfg.HasEnabledChannel() {
 		return
 	}
 	if s.opts.Usage == nil {
@@ -331,7 +334,7 @@ func (s *Service) ObserveUsage(in usage.RecordInput) {
 		return
 	}
 	cfg := s.currentConfig()
-	if !cfg.Enabled || !cfg.Events.RequestErrors.Enabled {
+	if !cfg.Enabled || !cfg.Events.RequestErrors.Enabled || !cfg.HasEnabledChannel() {
 		return
 	}
 	outcome := usageRecordOutcome(in)
@@ -437,7 +440,7 @@ func (j *watchedJob) Run(ctx context.Context) error {
 		return err
 	}
 	cfg := j.service.currentConfig()
-	if !cfg.Enabled || !cfg.Events.JobFailed.Enabled {
+	if !cfg.Enabled || !cfg.Events.JobFailed.Enabled || !cfg.HasEnabledChannel() {
 		return err
 	}
 	name := j.Name()
@@ -788,7 +791,9 @@ func (s *Service) queueMonitorClaimLocked(event Event, claim *monitorClaim, now 
 		return false
 	}
 	s.claimInflight(claim)
+	s.markMonitorAttempt(claim.guardKeys(), now)
 	if !s.enqueueClaimed(event, claim) {
+		s.clearMonitorAttempt(claim.guardKeys())
 		s.releaseMonitorClaim(claim)
 		return false
 	}
@@ -811,7 +816,76 @@ func (s *Service) monitorClaimBlocked(claim *monitorClaim, now time.Time, cooldo
 		}
 	}
 	s.inflightMu.Unlock()
+	if s.monitorAttemptFresh(claim.guardKeys(), now) {
+		return true
+	}
 	return len(claim.keys) > 0 && cooldown > 0 && s.dedupeKeysFresh(claim.keys, now, cooldown)
+}
+
+// monitorAttemptFresh reports whether a monitor claim was attempted recently.
+// The marker is written before enqueue and cleared only after a successful
+// delivery, so a permanently failing channel cannot cause a tick-by-tick
+// analytics scan or outbound retry storm.
+func (s *Service) monitorAttemptFresh(keys []string, now time.Time) bool {
+	if s == nil || len(keys) == 0 {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	state := s.stateLocked()
+	for _, key := range keys {
+		if lastUnix, ok := state.MonitorAttempted[key]; ok && freshDedupe(lastUnix, now, monitorRetryCooldown) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) markMonitorAttempt(keys []string, now time.Time) {
+	if s == nil || len(keys) == 0 {
+		return
+	}
+	s.stateMu.Lock()
+	state := s.stateLocked()
+	for _, key := range keys {
+		if strings.TrimSpace(key) != "" {
+			state.MonitorAttempted[key] = now.Unix()
+		}
+	}
+	// Keep the map bounded; attempt markers older than a few cooldowns carry
+	// no useful suppression information.
+	cutoff := now.Add(-4 * monitorRetryCooldown)
+	for key, lastUnix := range state.MonitorAttempted {
+		if time.Unix(lastUnix, 0).Before(cutoff) {
+			delete(state.MonitorAttempted, key)
+		}
+	}
+	err := saveState(s.statePath, *state)
+	s.stateMu.Unlock()
+	if err != nil {
+		s.logf("notify: save monitor attempt: %v", err)
+	}
+}
+
+func (s *Service) clearMonitorAttempt(keys []string) {
+	if s == nil || len(keys) == 0 {
+		return
+	}
+	s.stateMu.Lock()
+	state := s.stateLocked()
+	removed := false
+	for _, key := range keys {
+		if _, ok := state.MonitorAttempted[key]; ok {
+			delete(state.MonitorAttempted, key)
+			removed = true
+		}
+	}
+	if removed {
+		if err := saveState(s.statePath, *state); err != nil {
+			s.logf("notify: save monitor attempt clear: %v", err)
+		}
+	}
+	s.stateMu.Unlock()
 }
 
 func (s *Service) claimInflight(claim *monitorClaim) {
@@ -857,6 +931,9 @@ func (s *Service) ackMonitorClaim(claim *monitorClaim) {
 				break
 			}
 		}
+	}
+	for _, key := range guardKeys {
+		delete(state.MonitorAttempted, key)
 	}
 	for _, key := range claim.keys {
 		if strings.TrimSpace(key) != "" {
