@@ -409,12 +409,18 @@ func loadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("notify: decode config: %w", err)
 	}
+	if looksLikeWorkBuddyAccount(data) {
+		return cfg, fmt.Errorf("notify: config path %s is a WorkBuddy account file", filepath.Base(path))
+	}
 	normalizeConfig(&cfg)
 	return cfg, nil
 }
 
 // saveConfig normalizes, validates and atomically writes the config at 0600.
 func saveConfig(path string, cfg *Config) error {
+	if err := ensureNotWorkBuddyAccount(path); err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
 	normalizeConfig(cfg)
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("notify: %w", err)

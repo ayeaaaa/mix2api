@@ -42,10 +42,12 @@ var unsafeAuthUID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 // target these names; matching is case-insensitive because Windows and macOS
 // filesystems commonly are.
 var reservedAccountFiles = map[string]struct{}{
-	"settings.json":      {},
-	"active_realm.json":  {},
-	"model_windows.json": {},
-	"quota_scan.json":    {},
+	"settings.json":            {},
+	"active_realm.json":        {},
+	"model_windows.json":       {},
+	"quota_scan.json":          {},
+	"notifications.json":       {},
+	"notifications-state.json": {},
 }
 
 func isReservedAccountFile(name string) bool {

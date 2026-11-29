@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
+	"github.com/ayeaaaa/mix2api-v2/internal/core/secrets"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
@@ -39,6 +41,52 @@ type UsageAnalytics interface {
 type errorSample struct {
 	at     time.Time
 	failed bool
+}
+
+// errorWindow is a ring buffer with running totals. Appends are O(1) and each
+// expired sample is evicted once, so the per-request cost is amortized O(1)
+// instead of rescanning every record in the window on every request.
+type errorWindow struct {
+	samples []errorSample
+	head    int
+	total   int
+	failed  int
+}
+
+func (w *errorWindow) add(sample errorSample, cutoff time.Time) (int, int) {
+	for w.total > 0 {
+		oldest := w.samples[w.head]
+		if !oldest.at.Before(cutoff) {
+			break
+		}
+		if oldest.failed {
+			w.failed--
+		}
+		w.total--
+		w.head = (w.head + 1) % len(w.samples)
+	}
+	if w.total == len(w.samples) {
+		capacity := len(w.samples) * 2
+		if capacity < 16 {
+			capacity = 16
+		}
+		next := make([]errorSample, capacity)
+		for i := 0; i < w.total; i++ {
+			next[i] = w.samples[(w.head+i)%len(w.samples)]
+		}
+		w.samples = next
+		w.head = 0
+	}
+	w.samples[(w.head+w.total)%len(w.samples)] = sample
+	w.total++
+	if sample.failed {
+		w.failed++
+	}
+	return w.total, w.failed
+}
+
+func (w *errorWindow) counts() (int, int) {
+	return w.total, w.failed
 }
 
 // accountFinding is one account and the reasons it belongs to an event batch.
@@ -304,20 +352,7 @@ func (s *Service) ObserveUsage(in usage.RecordInput) {
 		return
 	}
 	s.errorMu.Lock()
-	samples := s.errorSamples[:0]
-	for _, sample := range s.errorSamples {
-		if !sample.at.Before(cutoff) {
-			samples = append(samples, sample)
-		}
-	}
-	samples = append(samples, errorSample{at: at, failed: outcome == "failed" || outcome == "upstream_aborted"})
-	s.errorSamples = samples
-	total, failed := len(samples), 0
-	for _, sample := range samples {
-		if sample.failed {
-			failed++
-		}
-	}
+	total, failed := s.errorWindow.add(errorSample{at: at, failed: outcome == "failed" || outcome == "upstream_aborted"}, cutoff)
 	s.errorMu.Unlock()
 
 	if total == 0 || total < cfg.Thresholds.MinRequests || failed == 0 {
@@ -342,6 +377,17 @@ func (s *Service) ObserveUsage(in usage.RecordInput) {
 	}
 	cooldown := time.Duration(cfg.Events.RequestErrors.DedupeMinutes) * time.Minute
 	s.queueMonitorEvent(event, &monitorClaim{keys: []string{EventRequestErrors}}, now, cooldown)
+}
+
+// errorWindowCounts returns the current request window totals. Tests use it to
+// verify eviction and counting semantics without waiting for an event.
+func (s *Service) errorWindowCounts() (int, int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.errorMu.Lock()
+	defer s.errorMu.Unlock()
+	return s.errorWindow.counts()
 }
 
 // WrapJob wraps a provider job so failures become notifications. Job identity
@@ -398,8 +444,9 @@ func (j *watchedJob) Run(ctx context.Context) error {
 	if strings.TrimSpace(name) == "" {
 		name = "<unnamed>"
 	}
+	message := truncateText(sanitizeJobError(j.service, err.Error()), 300)
 	body := fmt.Sprintf("Scheduled job %s (provider %s, realm %s) failed: %s",
-		name, j.provider, j.realm, truncateText(err.Error(), 300))
+		name, j.provider, j.realm, message)
 	event := Event{
 		Type:     EventJobFailed,
 		Severity: "error",
@@ -409,7 +456,7 @@ func (j *watchedJob) Run(ctx context.Context) error {
 			"provider": j.provider,
 			"realm":    j.realm,
 			"job":      name,
-			"error":    truncateText(err.Error(), 300),
+			"error":    message,
 		},
 	}
 	cooldown := time.Duration(cfg.Events.JobFailed.DedupeMinutes) * time.Minute
@@ -454,14 +501,26 @@ func ignoreJobError(ctx context.Context, err error) bool {
 			return true
 		}
 	}
-	if message == "busy" {
-		return true
-	}
-	if strings.Contains(message, "busy") &&
-		(strings.Contains(message, "scheduler") || strings.Contains(message, "job") || strings.Contains(message, "cycle")) {
-		return true
-	}
 	return false
+}
+
+var (
+	jobURLPattern        = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>]+`)
+	jobBearerPattern     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{4,}`)
+	jobCredentialPattern = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)\s*[:=]\s*[^\s,;]+`)
+)
+
+// sanitizeJobError removes URLs, bearer credentials and key=value secrets from
+// provider/scheduler error text before it reaches a notification body or the
+// status API. Options.RedactError can add provider-specific values.
+func sanitizeJobError(service *Service, text string) string {
+	if service != nil && service.opts.RedactError != nil {
+		text = service.opts.RedactError(text)
+	}
+	text = jobURLPattern.ReplaceAllString(text, "<redacted-url>")
+	text = secrets.Redact(text)
+	text = jobBearerPattern.ReplaceAllString(text, "${1}<redacted>")
+	return jobCredentialPattern.ReplaceAllString(text, "$1=<redacted>")
 }
 
 func offlineReasons(account providers.NotificationAccount) []string {
@@ -719,17 +778,20 @@ func (s *Service) queueMonitorEvent(event Event, claim *monitorClaim, now time.T
 	return s.queueMonitorClaimLocked(event, claim, now, cooldown)
 }
 
-// queueMonitorClaimLocked assumes monitorMu is held. The claim is registered as
-// inflight only after the queue accepted the event; the worker acknowledges it
-// after at least one channel succeeds.
+// queueMonitorClaimLocked assumes monitorMu is held. The claim is registered
+// as inflight before the queue accepts the event, so a fast worker cannot
+// dequeue, acknowledge and release it between the enqueue and the claim. If
+// the queue rejects the event the provisional claim is released again; the
+// worker acknowledges a successful claim after every enabled channel accepts.
 func (s *Service) queueMonitorClaimLocked(event Event, claim *monitorClaim, now time.Time, cooldown time.Duration) bool {
 	if s.monitorClaimBlocked(claim, now, cooldown) {
 		return false
 	}
+	s.claimInflight(claim)
 	if !s.enqueueClaimed(event, claim) {
+		s.releaseMonitorClaim(claim)
 		return false
 	}
-	s.claimInflight(claim)
 	return true
 }
 
@@ -778,23 +840,43 @@ func (s *Service) releaseMonitorClaim(claim *monitorClaim) {
 }
 
 // ackMonitorClaim persists the monitor keys and summary marker only after the
-// worker observed at least one successful channel delivery.
+// worker observed a successful delivery to every enabled channel. Per-channel
+// retry markers are no longer needed once the global cooldown key is durable.
 func (s *Service) ackMonitorClaim(claim *monitorClaim) {
 	if s == nil || claim == nil {
 		return
 	}
-	if len(claim.keys) > 0 {
-		s.markDedupeKeys(claim.keys, s.now())
+	now := s.now()
+	guardKeys := claim.guardKeys()
+	s.stateMu.Lock()
+	state := s.stateLocked()
+	for stored := range state.MonitorDelivered {
+		for _, key := range guardKeys {
+			if strings.HasPrefix(stored, key+"\x00") {
+				delete(state.MonitorDelivered, stored)
+				break
+			}
+		}
+	}
+	for _, key := range claim.keys {
+		if strings.TrimSpace(key) != "" {
+			state.LastSent[key] = now.Unix()
+		}
 	}
 	if claim.summaryKind != "" {
-		s.MarkSummary(claim.summaryKind, claim.summaryPeriod)
+		state.Summaries[claim.summaryKind] = claim.summaryPeriod
+	}
+	err := saveState(s.statePath, *state)
+	s.stateMu.Unlock()
+	if err != nil {
+		s.logf("notify: save state: %v", err)
 	}
 	s.releaseMonitorClaim(claim)
 }
 
 // dedupeKeysFresh reports whether any monitor key was claimed within cooldown.
-// Per-channel markers written by the delivery worker also count so a manual
-// service restart cannot immediately resend the same event.
+// Exact keys and per-channel markers written by ordinary event delivery count,
+// so a manual service restart cannot immediately resend the same event.
 func (s *Service) dedupeKeysFresh(keys []string, now time.Time, cooldown time.Duration) bool {
 	if s == nil || cooldown <= 0 || len(keys) == 0 {
 		return false

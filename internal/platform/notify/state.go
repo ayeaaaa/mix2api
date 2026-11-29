@@ -27,14 +27,16 @@ type DeliveryRecord struct {
 }
 
 type persistedState struct {
-	LastSent  map[string]int64  `json:"last_sent,omitempty"`
-	Summaries map[string]string `json:"summaries,omitempty"`
+	LastSent         map[string]int64  `json:"last_sent,omitempty"`
+	MonitorDelivered map[string]int64  `json:"monitor_delivered,omitempty"`
+	Summaries        map[string]string `json:"summaries,omitempty"`
 }
 
 func newPersistedState() persistedState {
 	return persistedState{
-		LastSent:  map[string]int64{},
-		Summaries: map[string]string{},
+		LastSent:         map[string]int64{},
+		MonitorDelivered: map[string]int64{},
+		Summaries:        map[string]string{},
 	}
 }
 
@@ -47,11 +49,17 @@ func loadState(path string) (persistedState, error) {
 		}
 		return state, fmt.Errorf("notify: read state: %w", err)
 	}
+	if looksLikeWorkBuddyAccount(data) {
+		return state, fmt.Errorf("notify: state path %s is a WorkBuddy account file", filepath.Base(path))
+	}
 	if err := json.Unmarshal(data, &state); err != nil {
 		return newPersistedState(), fmt.Errorf("notify: decode state: %w", err)
 	}
 	if state.LastSent == nil {
 		state.LastSent = map[string]int64{}
+	}
+	if state.MonitorDelivered == nil {
+		state.MonitorDelivered = map[string]int64{}
 	}
 	if state.Summaries == nil {
 		state.Summaries = map[string]string{}
@@ -60,6 +68,9 @@ func loadState(path string) (persistedState, error) {
 }
 
 func saveState(path string, state persistedState) error {
+	if err := ensureNotWorkBuddyAccount(path); err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("notify: encode state: %w", err)

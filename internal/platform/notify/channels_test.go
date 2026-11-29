@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -393,6 +394,71 @@ func TestEmailChannelRequiresSTARTTLSSupport(t *testing.T) {
 	}
 	if got != "starttls" {
 		t.Fatalf("TLS = %q, want starttls default", got)
+	}
+}
+
+func TestDefaultSMTPSendAcceptsMessageWhenQUITFails(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		writer := bufio.NewWriter(conn)
+		send := func(line string) {
+			_, _ = writer.WriteString(line + "\r\n")
+			_ = writer.Flush()
+		}
+		send("220 localhost ESMTP")
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			command := strings.ToUpper(strings.TrimSpace(line))
+			switch {
+			case strings.HasPrefix(command, "EHLO"), strings.HasPrefix(command, "HELO"):
+				send("250-localhost")
+				send("250 OK")
+			case strings.HasPrefix(command, "MAIL FROM:"), strings.HasPrefix(command, "RCPT TO:"):
+				send("250 OK")
+			case command == "DATA":
+				send("354 End data with <CR><LF>.<CR><LF>")
+				for {
+					dataLine, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.TrimRight(dataLine, "\r\n") == "." {
+						break
+					}
+				}
+				send("250 OK")
+			case command == "QUIT":
+				send("500 QUIT failed")
+				return
+			default:
+				send("250 OK")
+			}
+		}
+	}()
+
+	err = defaultSMTPSend(context.Background(), SMTPRequest{
+		Addr: listener.Addr().String(),
+		Host: "127.0.0.1",
+		TLS:  "none",
+		From: "from@example.com",
+		To:   []string{"to@example.com"},
+		Data: []byte("Subject: test\r\n\r\nhello\r\n"),
+	})
+	if err != nil {
+		t.Fatalf("defaultSMTPSend() = %v after message accepted, want nil", err)
 	}
 }
 

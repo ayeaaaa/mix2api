@@ -1112,7 +1112,7 @@ func TestImportCockpitSourceAndNonObjectRowAborts(t *testing.T) {
 
 func TestReservedAndArbitraryFilesCannotBeOverwrittenOrDeleted(t *testing.T) {
 	dir := t.TempDir()
-	reserved := []string{"settings", "active_realm", "model_windows", "quota_scan"}
+	reserved := []string{"settings", "active_realm", "model_windows", "quota_scan", "notifications", "notifications-state"}
 	sentinel := []byte(`{"sentinel":"keep","upstream":{"device_token":"keep"}}`)
 	for _, base := range reserved {
 		if err := os.WriteFile(filepath.Join(dir, base+".json"), sentinel, 0600); err != nil {
@@ -1273,6 +1273,20 @@ func TestReservedAndArbitraryFilesCannotBeOverwrittenOrDeleted(t *testing.T) {
 	got, _ = os.ReadFile(filepath.Join(dir, "settings.json"))
 	if !bytes.Equal(got, sentinel) {
 		t.Fatalf("account operations modified settings.json: %s", got)
+	}
+}
+
+func TestAccountPathRejectsNotificationReservedNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, uid := range []string{"notifications", "notifications-state", "Notifications", "NOTIFICATIONS-STATE"} {
+		if path, err := AccountPath(dir, uid); err == nil {
+			t.Fatalf("AccountPath(%q) = %q, want reserved-name error", uid, path)
+		}
+	}
+	// The reserved check uses the sanitized filename, so punctuation variants
+	// that collapse to the same name must also be rejected.
+	if path, err := AccountPath(dir, "notifications!"); err == nil {
+		t.Fatalf("AccountPath(notifications!) = %q, want reserved-name error", path)
 	}
 }
 

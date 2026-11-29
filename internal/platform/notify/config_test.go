@@ -459,6 +459,38 @@ func TestServiceSaveViewRoundTripPreservesSecrets(t *testing.T) {
 	}
 }
 
+func TestNotifyRefusesToUseWorkBuddyAccountFile(t *testing.T) {
+	dir := t.TempDir()
+	account := []byte(`{"uid":"notifications","accessToken":"account-secret","refreshToken":"refresh-secret"}`)
+	configPath := filepath.Join(dir, "notifications.json")
+	if err := os.WriteFile(configPath, account, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(configPath); err == nil {
+		t.Fatal("loadConfig accepted a WorkBuddy account file")
+	}
+	if err := saveConfig(configPath, &Config{}); err == nil {
+		t.Fatal("saveConfig overwrote a WorkBuddy account file")
+	}
+	if got, _ := os.ReadFile(configPath); !bytes.Equal(got, account) {
+		t.Fatalf("config save modified account file: %s", got)
+	}
+
+	statePath := filepath.Join(dir, "notifications-state.json")
+	if err := os.WriteFile(statePath, account, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadState(statePath); err == nil {
+		t.Fatal("loadState accepted a WorkBuddy account file")
+	}
+	if err := saveState(statePath, newPersistedState()); err == nil {
+		t.Fatal("saveState overwrote a WorkBuddy account file")
+	}
+	if got, _ := os.ReadFile(statePath); !bytes.Equal(got, account) {
+		t.Fatalf("state save modified account file: %s", got)
+	}
+}
+
 func TestServiceConcurrentSavesAreSerialized(t *testing.T) {
 	dir := t.TempDir()
 	svc := NewService(Options{AccountsDir: dir})

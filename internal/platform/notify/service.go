@@ -18,6 +18,10 @@ import (
 const (
 	defaultQueueSize    = 128
 	maxDeliveryAttempts = 3
+	// A monitor event whose rule disables dedupe still keeps per-channel
+	// success markers long enough for a later tick to skip channels that
+	// already received it.
+	monitorRetryCooldown = 15 * time.Minute
 )
 
 var channelOrder = []string{ChannelTelegram, ChannelEmail, ChannelWebhook, ChannelPushPlus}
@@ -34,9 +38,10 @@ type queuedEvent struct {
 }
 
 // monitorClaim is the delivery acknowledgement contract for monitor-originated
-// events. Dedupe keys and the summary period are persisted only after at least
-// one channel accepts the message; total failure releases the claim so the next
-// monitor tick retries.
+// events. Dedupe keys and the summary period are persisted only after every
+// enabled channel accepts the message; a permanent failure releases the claim
+// so the next monitor tick retries, with per-channel success markers preventing
+// duplicate sends to channels that already received it.
 type monitorClaim struct {
 	keys          []string
 	summaryKind   string
@@ -80,6 +85,10 @@ type Options struct {
 	Client     *http.Client
 	SMTPSend   SMTPSend
 	RetryDelay time.Duration
+	// RedactError optionally sanitizes scheduler job error text before it is
+	// placed in a notification. Nil uses the built-in URL/bearer/credential
+	// redactor.
+	RedactError func(string) string
 
 	// Providers supply side-effect-free account snapshots to the account
 	// monitor. Providers that do not implement
@@ -112,12 +121,16 @@ type Service struct {
 	// panel edits are the only supported mutation path.
 	configCache atomic.Pointer[Config]
 
-	monitorMu    sync.Mutex
-	errorMu      sync.Mutex
-	errorSamples []errorSample
+	monitorMu   sync.Mutex
+	errorMu     sync.Mutex
+	errorWindow errorWindow
 
 	inflightMu sync.Mutex
 	inflight   map[string]bool
+
+	// afterEnqueue is a test seam for the monitor claim handoff. Production
+	// services leave it nil.
+	afterEnqueue func()
 
 	monitorWG sync.WaitGroup
 
@@ -270,13 +283,15 @@ func (s *Service) Test(ctx context.Context, channel string) error {
 		Data:     map[string]any{"channel": name},
 	}
 	var failures []error
+	testCtx, cancel := context.WithTimeout(ctx, testSendTimeout)
+	defer cancel()
 	for _, target := range names {
-		sender := s.senderFor(cfg, target)
+		sender := s.senderForAttempts(cfg, target, 1)
 		if sender == nil {
 			failures = append(failures, fmt.Errorf("notify: channel %s is not configured", target))
 			continue
 		}
-		if err := sender.Send(ctx, message); err != nil {
+		if err := sender.Send(testCtx, message); err != nil {
 			failures = append(failures, fmt.Errorf("notify: %s test failed: %s", target, redactConfigError(cfg, err)))
 		}
 	}
@@ -313,6 +328,9 @@ func (s *Service) enqueueClaimed(event Event, claim *monitorClaim) bool {
 	}
 	select {
 	case s.queue <- queuedEvent{event: event, claim: claim}:
+		if s.afterEnqueue != nil {
+			s.afterEnqueue()
+		}
 		return true
 	default:
 		s.logf("notify: event queue full, dropping %s", event.Type)
@@ -380,25 +398,21 @@ func (s *Service) startWorker(ctx context.Context) {
 // processJob delivers one event and schedules up to maxDeliveryAttempts
 // bounded retries when any channel failed. Successful channels are marked
 // deduped per channel, so retries only reach channels that have not succeeded.
-// A monitor claim is acknowledged after at least one channel accepted the
-// message and released when every attempt failed.
+// A monitor claim is acknowledged only after every enabled channel accepted
+// the message and released when every attempt failed.
 func (s *Service) processJob(ctx context.Context, job queuedEvent) {
-	failed, failedChannels, delivered := s.deliverChannels(ctx, job.event, job.channels)
-	if delivered {
+	outcome := s.deliverChannels(ctx, job.event, job.channels, job.event.DedupeKey, job.claim)
+	if outcome.complete {
 		s.ackMonitorClaim(job.claim)
-	} else if !failed || job.attempt+1 >= maxDeliveryAttempts {
+	} else if !outcome.failed || job.attempt+1 >= maxDeliveryAttempts {
 		s.releaseMonitorClaim(job.claim)
 	}
-	if !failed || job.attempt+1 >= maxDeliveryAttempts {
+	if !outcome.failed || job.attempt+1 >= maxDeliveryAttempts {
 		return
 	}
-	retryChannels := make(map[string]bool, len(failedChannels))
-	for _, name := range failedChannels {
+	retryChannels := make(map[string]bool, len(outcome.failedChannels))
+	for _, name := range outcome.failedChannels {
 		retryChannels[name] = true
-	}
-	retryClaim := job.claim
-	if delivered {
-		retryClaim = nil
 	}
 	delay := time.Duration(job.attempt+1) * s.opts.RetryDelay
 	go func() {
@@ -410,7 +424,7 @@ func (s *Service) processJob(ctx context.Context, job queuedEvent) {
 			return
 		case <-timer.C:
 		}
-		retry := queuedEvent{event: job.event, attempt: job.attempt + 1, channels: retryChannels, claim: retryClaim}
+		retry := queuedEvent{event: job.event, attempt: job.attempt + 1, channels: retryChannels, claim: job.claim}
 		select {
 		case s.queue <- retry:
 		default:
@@ -420,48 +434,69 @@ func (s *Service) processJob(ctx context.Context, job queuedEvent) {
 	}()
 }
 
+// deliveryOutcome separates "at least one channel accepted" from "every enabled
+// channel is satisfied". Monitor claims are acknowledged only for the latter;
+// successful channels are marked per channel so a later retry does not send
+// duplicates to them.
+type deliveryOutcome struct {
+	failed         bool
+	failedChannels []string
+	complete       bool
+}
+
 // deliver sends one event to every enabled channel that is not already inside
 // its own dedupe window.
 func (s *Service) deliver(ctx context.Context, event Event) bool {
-	failed, _, _ := s.deliverChannels(ctx, event, nil)
-	return failed
+	return s.deliverChannels(ctx, event, nil, event.DedupeKey, nil).failed
 }
 
 // deliverChannels is the internal delivery primitive. A non-nil only map
-// limits this attempt to the named channels (used by retries); it returns the
-// failed channels so the worker can retry exactly those, and whether at least
-// one channel accepted the message.
-func (s *Service) deliverChannels(ctx context.Context, event Event, only map[string]bool) (bool, []string, bool) {
+// limits this attempt to the named channels (used by retries); a non-nil claim
+// also persists per-channel success so a later monitor tick retries only the
+// channels that have not received the event.
+func (s *Service) deliverChannels(ctx context.Context, event Event, only map[string]bool, dedupeKey string, claim *monitorClaim) deliveryOutcome {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
-		return false, nil, false
+		return deliveryOutcome{}
 	}
 	if !cfg.Enabled {
-		return false, nil, false
+		return deliveryOutcome{}
 	}
 	rule, ok := cfg.Events.For(event.Type)
 	if !ok {
 		s.logf("notify: unknown event type %q", event.Type)
-		return false, nil, false
+		return deliveryOutcome{}
 	}
 	if !rule.Enabled {
-		return false, nil, false
+		return deliveryOutcome{}
 	}
 	now := s.opts.Now()
 	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
-	var lastSent map[string]int64
-	if event.DedupeKey != "" && cooldown > 0 {
+	var lastSent, monitorDelivered map[string]int64
+	if (dedupeKey != "" && cooldown > 0) || claim != nil {
 		s.stateMu.Lock()
 		state := s.stateLocked()
-		lastSent = make(map[string]int64, len(state.LastSent))
-		for key, value := range state.LastSent {
-			lastSent[key] = value
+		if dedupeKey != "" && cooldown > 0 {
+			lastSent = make(map[string]int64, len(state.LastSent))
+			for key, value := range state.LastSent {
+				lastSent[key] = value
+			}
+		}
+		if claim != nil {
+			monitorDelivered = make(map[string]int64, len(state.MonitorDelivered))
+			for key, value := range state.MonitorDelivered {
+				monitorDelivered[key] = value
+			}
 		}
 		s.stateMu.Unlock()
+	}
+	monitorCooldown := cooldown
+	if claim != nil && monitorCooldown <= 0 {
+		monitorCooldown = monitorRetryCooldown
 	}
 
 	names := make([]string, 0, len(channelOrder))
@@ -475,7 +510,7 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 	}
 	if len(names) == 0 {
 		s.logf("notify: no enabled channels for %s", event.Type)
-		return false, nil, false
+		return deliveryOutcome{}
 	}
 	severity := event.Severity
 	if severity == "" {
@@ -499,7 +534,10 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 	sentChannels := make([]string, 0, len(names))
 	failedChannels := make([]string, 0, len(names))
 	for _, name := range names {
-		if dedupeFresh(lastSent, event.DedupeKey, name, now, cooldown) {
+		if dedupeFresh(lastSent, dedupeKey, name, now, cooldown) {
+			continue
+		}
+		if claim != nil && monitorChannelFresh(monitorDelivered, claim.guardKeys(), name, now, monitorCooldown) {
 			continue
 		}
 		sender := s.senderFor(cfg, name)
@@ -535,10 +573,19 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 		s.lastDeliveries = append([]DeliveryRecord(nil), s.lastDeliveries[len(s.lastDeliveries)-maxLastDeliveries:]...)
 	}
 	var saveErr error
-	if event.DedupeKey != "" && cooldown > 0 && len(sentChannels) > 0 {
+	if len(sentChannels) > 0 && ((dedupeKey != "" && cooldown > 0) || claim != nil) {
 		state := s.stateLocked()
-		for _, name := range sentChannels {
-			state.LastSent[channelDedupeKey(event.DedupeKey, name)] = now.Unix()
+		if dedupeKey != "" && cooldown > 0 {
+			for _, name := range sentChannels {
+				state.LastSent[channelDedupeKey(dedupeKey, name)] = now.Unix()
+			}
+		}
+		if claim != nil {
+			for _, key := range claim.guardKeys() {
+				for _, name := range sentChannels {
+					state.MonitorDelivered[monitorDeliveredKey(key, name)] = now.Unix()
+				}
+			}
 		}
 		saveErr = saveState(s.statePath, *state)
 	}
@@ -546,7 +593,11 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 	if saveErr != nil {
 		s.logf("notify: save state: %v", saveErr)
 	}
-	return len(failedChannels) > 0, failedChannels, len(sentChannels) > 0
+	return deliveryOutcome{
+		failed:         len(failedChannels) > 0,
+		failedChannels: failedChannels,
+		complete:       len(failedChannels) == 0,
+	}
 }
 
 // dedupeFresh reports whether the event was already delivered to channel
@@ -563,6 +614,26 @@ func dedupeFresh(lastSent map[string]int64, eventKey, channel string, now time.T
 	return found && freshDedupe(lastUnix, now, cooldown)
 }
 
+func monitorDeliveredKey(claimKey, channel string) string {
+	return claimKey + "\x00" + channel
+}
+
+// monitorChannelFresh reports whether channel already received a monitor event
+// covering every supplied claim key. A batch must be complete for the channel
+// before it is skipped on a later tick.
+func monitorChannelFresh(delivered map[string]int64, keys []string, channel string, now time.Time, cooldown time.Duration) bool {
+	if len(keys) == 0 || cooldown <= 0 {
+		return false
+	}
+	for _, key := range keys {
+		lastUnix, found := delivered[monitorDeliveredKey(key, channel)]
+		if !found || !freshDedupe(lastUnix, now, cooldown) {
+			return false
+		}
+	}
+	return true
+}
+
 func freshDedupe(lastUnix int64, now time.Time, cooldown time.Duration) bool {
 	last := time.Unix(lastUnix, 0)
 	return now.Before(last) || now.Sub(last) < cooldown
@@ -573,11 +644,18 @@ func channelDedupeKey(eventKey, channel string) string {
 }
 
 func (s *Service) senderFor(cfg Config, name string) channelSender {
+	return s.senderForAttempts(cfg, name, 0)
+}
+
+// senderForAttempts builds a channel sender. attempts <= 0 uses the channel's
+// production retry policy; panel test sends pass 1 for a single attempt.
+func (s *Service) senderForAttempts(cfg Config, name string, attempts int) channelSender {
 	switch name {
 	case ChannelTelegram:
 		return &telegramSender{
 			token: cfg.Channels.Telegram.Token, chatID: cfg.Channels.Telegram.ChatID,
 			endpoint: s.opts.TelegramBaseURL, client: s.opts.Client, retryDelay: s.opts.RetryDelay,
+			attempts: attempts,
 		}
 	case ChannelEmail:
 		return newEmailSender(cfg.Channels.Email, s.opts.SMTPSend)
@@ -585,11 +663,13 @@ func (s *Service) senderFor(cfg Config, name string) channelSender {
 		return &webhookSender{
 			url: cfg.Channels.Webhook.URL, secret: cfg.Channels.Webhook.Secret,
 			client: s.opts.Client, now: s.opts.Now, retryDelay: s.opts.RetryDelay,
+			attempts: attempts,
 		}
 	case ChannelPushPlus:
 		return &pushplusSender{
 			token: cfg.Channels.PushPlus.Token, topic: cfg.Channels.PushPlus.Topic,
 			url: s.opts.PushPlusURL, client: s.opts.Client, retryDelay: s.opts.RetryDelay,
+			attempts: attempts,
 		}
 	default:
 		return nil
@@ -677,6 +757,15 @@ func (s *Service) ClearDedupe(key string) {
 		for _, prefix := range prefixes {
 			if strings.HasPrefix(stored, prefix) {
 				delete(state.LastSent, stored)
+				removed = true
+				break
+			}
+		}
+	}
+	for stored := range state.MonitorDelivered {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(stored, prefix) {
+				delete(state.MonitorDelivered, stored)
 				removed = true
 				break
 			}

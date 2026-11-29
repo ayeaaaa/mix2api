@@ -36,6 +36,11 @@ const (
 // without waiting 20 seconds.
 var smtpDefaultTimeout = defaultHTTPTimeout
 
+// testSendTimeout bounds a panel test-send across every targeted channel. It is
+// intentionally shorter than a production delivery budget: a misconfigured or
+// blackholed endpoint must not hold the HTTP request open for minutes.
+var testSendTimeout = 15 * time.Second
+
 // Message is the channel-neutral payload rendered by every adapter.
 type Message struct {
 	ID       string
@@ -131,7 +136,7 @@ func formatMessageText(msg Message) string {
 // postJSONBody POSTs a JSON body with retries for 429/5xx and transient
 // transport errors. Errors never include response bodies and every supplied
 // secret is redacted from transport error text.
-func postJSONBody(ctx context.Context, client *http.Client, endpoint string, body []byte, headers map[string]string, name string, retryDelay time.Duration, redactions ...string) ([]byte, error) {
+func postJSONBody(ctx context.Context, client *http.Client, endpoint string, body []byte, headers map[string]string, name string, retryDelay time.Duration, attempts int, redactions ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -141,8 +146,11 @@ func postJSONBody(ctx context.Context, client *http.Client, endpoint string, bod
 	if retryDelay <= 0 {
 		retryDelay = defaultRetryDelay
 	}
+	if attempts <= 0 {
+		attempts = maxSendAttempts
+	}
 	var lastErr error
-	for attempt := 1; attempt <= maxSendAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -167,7 +175,7 @@ func postJSONBody(ctx context.Context, client *http.Client, endpoint string, bod
 				return nil, lastErr
 			}
 		}
-		if attempt == maxSendAttempts {
+		if attempt == attempts {
 			break
 		}
 		timer := time.NewTimer(time.Duration(attempt) * retryDelay)
@@ -187,6 +195,7 @@ type telegramSender struct {
 	endpoint   string
 	client     *http.Client
 	retryDelay time.Duration
+	attempts   int
 }
 
 func (s *telegramSender) Send(ctx context.Context, msg Message) error {
@@ -204,7 +213,7 @@ func (s *telegramSender) Send(ctx context.Context, msg Message) error {
 	if err != nil {
 		return fmt.Errorf("telegram: encode request: %w", err)
 	}
-	response, err := postJSONBody(ctx, s.client, requestURL, body, map[string]string{"Content-Type": "application/json"}, "telegram", s.retryDelay, s.token)
+	response, err := postJSONBody(ctx, s.client, requestURL, body, map[string]string{"Content-Type": "application/json"}, "telegram", s.retryDelay, s.attempts, s.token)
 	if err != nil {
 		return err
 	}
@@ -235,6 +244,7 @@ type webhookSender struct {
 	client     *http.Client
 	now        func() time.Time
 	retryDelay time.Duration
+	attempts   int
 }
 
 func (s *webhookSender) Send(ctx context.Context, msg Message) error {
@@ -270,7 +280,7 @@ func (s *webhookSender) Send(ctx context.Context, msg Message) error {
 		headers["X-Mix2API-Timestamp"] = timestamp
 		headers["X-Mix2API-Signature"] = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	}
-	_, err = postJSONBody(ctx, noRedirectClient(s.client), s.url, body, headers, "webhook", s.retryDelay, s.url, s.secret)
+	_, err = postJSONBody(ctx, noRedirectClient(s.client), s.url, body, headers, "webhook", s.retryDelay, s.attempts, s.url, s.secret)
 	return err
 }
 
@@ -288,6 +298,7 @@ type pushplusSender struct {
 	url        string
 	client     *http.Client
 	retryDelay time.Duration
+	attempts   int
 }
 
 func (s *pushplusSender) Send(ctx context.Context, msg Message) error {
@@ -309,7 +320,7 @@ func (s *pushplusSender) Send(ctx context.Context, msg Message) error {
 	if err != nil {
 		return fmt.Errorf("pushplus: encode request: %w", err)
 	}
-	response, err := postJSONBody(ctx, s.client, endpoint, body, map[string]string{"Content-Type": "application/json"}, "pushplus", s.retryDelay, s.token)
+	response, err := postJSONBody(ctx, s.client, endpoint, body, map[string]string{"Content-Type": "application/json"}, "pushplus", s.retryDelay, s.attempts, s.token)
 	if err != nil {
 		return err
 	}
@@ -497,5 +508,10 @@ func defaultSMTPSend(ctx context.Context, req SMTPRequest) error {
 	if err := writer.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// The message has been accepted once the DATA terminator is acknowledged.
+	// A failure during QUIT tears down an otherwise successful transaction and
+	// must not be reported as a delivery failure; the deferred Close still
+	// releases the connection.
+	_ = client.Quit()
+	return nil
 }

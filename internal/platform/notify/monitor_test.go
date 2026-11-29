@@ -155,6 +155,13 @@ func monitorStateKeys(t *testing.T, svc *Service) map[string]int64 {
 	return out
 }
 
+func monitorDeliveredCount(t *testing.T, svc *Service) int {
+	t.Helper()
+	svc.stateMu.Lock()
+	defer svc.stateMu.Unlock()
+	return len(svc.stateLocked().MonitorDelivered)
+}
+
 func hasStateKeyPrefix(keys map[string]int64, prefix string) bool {
 	for key := range keys {
 		if strings.HasPrefix(key, prefix) {
@@ -922,6 +929,229 @@ func TestMonitorAccountIdentityIncludesProviderAndRealm(t *testing.T) {
 	if !keys["account_offline:workbuddy:intl:shared:auto_disabled"] ||
 		!keys["account_offline:codearts:cn:shared:auto_disabled"] {
 		t.Fatalf("claim keys do not separate providers: %#v", events[0].claim.keys)
+	}
+}
+
+func TestMonitorClaimRegisteredBeforeEnqueueFastAck(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	svc := NewService(Options{AccountsDir: t.TempDir(), QueueSize: 1, Now: func() time.Time { return now }})
+	enableMonitorNotifications(t, svc, nil)
+	svc.queue = make(chan queuedEvent, 1)
+	acked := make(chan struct{})
+	svc.afterEnqueue = func() { <-acked }
+	go func() {
+		item := <-svc.queue
+		svc.ackMonitorClaim(item.claim)
+		close(acked)
+	}()
+
+	claim := &monitorClaim{keys: []string{"monitor:fast-ack"}}
+	event := Event{Type: EventAccountOffline, Severity: "warning", Title: "offline", Body: "fast ack"}
+	if !svc.queueMonitorClaimLocked(event, claim, now, 0) {
+		t.Fatal("queueMonitorClaimLocked returned false")
+	}
+	if monitorInflightHas(svc, "monitor:fast-ack") {
+		t.Fatal("fast worker acknowledgement left a permanently inflight claim")
+	}
+}
+
+func TestMonitorPartialChannelFailureRetriesLaterTick(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	var telegramAttempts, telegramSuccess, webhookHits atomic.Int32
+	var telegramHealthy atomic.Bool
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telegramAttempts.Add(1)
+		if !telegramHealthy.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		telegramSuccess.Add(1)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer telegram.Close()
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "acct-a", Realm: "intl", Disabled: true}},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(), Providers: []providers.Provider{provider},
+		QueueSize: 8, RetryDelay: time.Millisecond, TelegramBaseURL: telegram.URL,
+		Now: func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"channels": map[string]any{
+			"telegram": map[string]any{"enabled": true, "token": "tg-token", "chat_id": "chat"},
+			"webhook":  map[string]any{"enabled": true, "url": webhook.URL},
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.startWorker(ctx)
+
+	key := "account_offline:workbuddy:intl:acct-a:auto_disabled"
+	svc.CheckAccounts(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return telegramAttempts.Load() >= int32(maxDeliveryAttempts*maxSendAttempts) })
+	waitFor(t, 2*time.Second, func() bool { return !monitorInflightHas(svc, key) })
+	if got := webhookHits.Load(); got != 1 {
+		t.Fatalf("webhook hits = %d, want 1 successful delivery", got)
+	}
+	if keys := monitorStateKeys(t, svc); keys[key] != 0 {
+		t.Fatalf("partial delivery persisted the global claim key: %#v", keys)
+	}
+	if got := monitorDeliveredCount(t, svc); got != 1 {
+		t.Fatalf("per-channel monitor markers = %d, want one for the successful webhook", got)
+	}
+
+	telegramHealthy.Store(true)
+	svc.CheckAccounts(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return telegramSuccess.Load() >= 1 })
+	waitFor(t, 2*time.Second, func() bool { return monitorStateKeys(t, svc)[key] != 0 })
+	if got := webhookHits.Load(); got != 1 {
+		t.Fatalf("webhook hits after retry = %d, want 1 (already successful)", got)
+	}
+	if got := monitorDeliveredCount(t, svc); got != 0 {
+		t.Fatalf("per-channel monitor markers after full acknowledgement = %d, want 0", got)
+	}
+}
+
+func TestMonitorClearDedupeRemovesPerChannelMarkers(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	svc := NewService(Options{AccountsDir: t.TempDir(), Now: func() time.Time { return now }})
+	key := "job_failed:workbuddy:intl:checkin"
+	svc.stateMu.Lock()
+	state := svc.stateLocked()
+	state.LastSent[key] = now.Unix()
+	state.MonitorDelivered[monitorDeliveredKey(key, ChannelWebhook)] = now.Unix()
+	state.MonitorDelivered[monitorDeliveredKey("other:key", ChannelWebhook)] = now.Unix()
+	svc.stateMu.Unlock()
+
+	svc.ClearDedupe(key)
+	if got := monitorDeliveredCount(t, svc); got != 1 {
+		t.Fatalf("monitor markers after ClearDedupe = %d, want only the unrelated key", got)
+	}
+	if keys := monitorStateKeys(t, svc); keys[key] != 0 {
+		t.Fatalf("global dedupe key survived ClearDedupe: %#v", keys)
+	}
+}
+
+func TestMonitorJobErrorRedactsSecrets(t *testing.T) {
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(), QueueSize: 4,
+		Now: func() time.Time { return time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local) },
+	})
+	enableMonitorNotifications(t, svc, nil)
+	job := &monitorJobStub{
+		name: "checkin",
+		err:  errors.New("POST https://alice:hunter2@example.com/hook/secret-path?token=query-secret failed: Bearer bearer-secret-123456"),
+	}
+	if err := svc.WrapJob("workbuddy", "intl", job).Run(context.Background()); err == nil {
+		t.Fatal("job error was swallowed")
+	}
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want one job failure", len(events))
+	}
+	texts := []string{events[0].Body}
+	if value, ok := events[0].Data["error"].(string); ok {
+		texts = append(texts, value)
+	}
+	for _, text := range texts {
+		for _, leaked := range []string{"hunter2", "secret-path", "query-secret", "bearer-secret-123456"} {
+			if strings.Contains(text, leaked) {
+				t.Fatalf("job error leaked %q: %s", leaked, text)
+			}
+		}
+	}
+}
+
+func TestMonitorJobUpstreamBusyStillNotifies(t *testing.T) {
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(), QueueSize: 4,
+		Now: func() time.Time { return time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local) },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	busy := svc.WrapJob("codearts", "intl", &monitorJobStub{
+		name: "checkin-busy", err: errors.New("job codearts checkin failed: upstream busy"),
+	})
+	if err := busy.Run(context.Background()); err == nil {
+		t.Fatal("busy job error was swallowed")
+	}
+	events := drainMonitorEvents(t, svc)
+	if len(events) != 1 || !strings.Contains(events[0].Body, "upstream busy") {
+		t.Fatalf("upstream busy job did not notify: %#v", events)
+	}
+
+	routine := svc.WrapJob("codearts", "intl", &monitorJobStub{
+		name: "scheduler-routine", err: errors.New("scheduler cycle already running"),
+	})
+	if err := routine.Run(context.Background()); err == nil {
+		t.Fatal("scheduler routine error was swallowed")
+	}
+	if events := drainMonitorEvents(t, svc); len(events) != 0 {
+		t.Fatalf("scheduler routine error emitted notifications: %#v", events)
+	}
+}
+
+func TestMonitorErrorWindowEvictsExpiredBuckets(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(), QueueSize: 8,
+		Now: func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"thresholds": map[string]any{
+			"min_requests":       1_000_000,
+			"error_rate_percent": 1,
+			"window_minutes":     5,
+		},
+	})
+	for i := 0; i < 3; i++ {
+		svc.ObserveUsage(usage.RecordInput{Outcome: "completed", At: now})
+	}
+	for i := 0; i < 2; i++ {
+		svc.ObserveUsage(usage.RecordInput{Outcome: "failed", Error: true, At: now})
+	}
+	if total, failed := svc.errorWindowCounts(); total != 5 || failed != 2 {
+		t.Fatalf("window counts = %d/%d, want 5/2", total, failed)
+	}
+	now = now.Add(5*time.Minute + time.Nanosecond)
+	svc.ObserveUsage(usage.RecordInput{Outcome: "completed", At: now})
+	if total, failed := svc.errorWindowCounts(); total != 1 || failed != 0 {
+		t.Fatalf("expired window counts = %d/%d, want 1/0", total, failed)
+	}
+}
+
+func BenchmarkObserveUsageSlidingWindow(b *testing.B) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	current := now
+	svc := NewService(Options{
+		AccountsDir: b.TempDir(), QueueSize: 8, Now: func() time.Time { return current },
+	})
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"enabled": true,
+		"events": map[string]any{
+			"request_errors": map[string]any{"enabled": true, "dedupe_minutes": 15},
+		},
+		"thresholds": map[string]any{
+			"min_requests":       1_000_000_000,
+			"error_rate_percent": 1,
+			"window_minutes":     5,
+		},
+	}); err != nil {
+		b.Fatalf("Save: %v", err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		current = now.Add(time.Duration(i) * time.Millisecond)
+		svc.ObserveUsage(usage.RecordInput{Outcome: "completed", At: current})
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
@@ -504,6 +506,97 @@ func TestServiceTestErrorRedactsToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret-test-token") {
 		t.Fatalf("error leaked token: %v", err)
+	}
+}
+
+func TestServiceDefaultConfigProducesNoOutboundTraffic(t *testing.T) {
+	var httpHits, smtpHits atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "offline-a", Realm: "intl", Disabled: true}},
+	}
+	analytics := &fakeUsageAnalytics{payload: map[string]any{"summary": map[string]any{"window": map[string]any{}}}}
+	dir := t.TempDir()
+	svc := NewService(Options{
+		AccountsDir:     dir,
+		Providers:       []providers.Provider{provider},
+		Usage:           analytics,
+		TelegramBaseURL: receiver.URL,
+		PushPlusURL:     receiver.URL,
+		SMTPSend: func(context.Context, SMTPRequest) error {
+			smtpHits.Add(1)
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.Run(ctx)
+	svc.CheckAccounts(context.Background())
+	svc.CheckSummaries(context.Background())
+
+	if got := httpHits.Load(); got != 0 {
+		t.Fatalf("default config made %d HTTP requests", got)
+	}
+	if got := smtpHits.Load(); got != 0 {
+		t.Fatalf("default config made %d SMTP sends", got)
+	}
+	if got := analytics.callCount(); got != 0 {
+		t.Fatalf("default config made %d analytics calls", got)
+	}
+	if got := svc.Status()["queue_len"]; got != 0 {
+		t.Fatalf("default config queue_len = %#v, want 0", got)
+	}
+	for _, name := range []string{"notifications.json", "notifications-state.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("default config wrote %s (err=%v)", name, err)
+		}
+	}
+}
+
+func TestServiceTestSendUsesSingleAttempt(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	svc := NewService(Options{AccountsDir: t.TempDir(), RetryDelay: time.Millisecond})
+	saveWebhookConfig(t, svc, server.URL)
+	if err := svc.Test(context.Background(), ChannelWebhook); err == nil {
+		t.Fatal("Test() = nil, want error")
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("test send attempts = %d, want 1", got)
+	}
+}
+
+func TestServiceTestSendHonorsShortDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+	}))
+	defer server.Close()
+	svc := NewService(Options{AccountsDir: t.TempDir(), RetryDelay: time.Millisecond})
+	saveWebhookConfig(t, svc, server.URL)
+
+	old := testSendTimeout
+	testSendTimeout = 100 * time.Millisecond
+	defer func() { testSendTimeout = old }()
+	start := time.Now()
+	err := svc.Test(context.Background(), ChannelWebhook)
+	if err == nil {
+		t.Fatal("Test() = nil, want deadline error")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Test() blocked for %v, want prompt deadline", elapsed)
 	}
 }
 
