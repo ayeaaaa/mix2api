@@ -422,6 +422,14 @@ synchronized digest/oracle cover it. `make check`, `make race`, and the 22/22
 dashboard JS harness pass. Published as `v2.10.1` at `a0ca166`; evidence:
 `docs/smoke/2026-11-29-release-2.10.1.md`. No media or Windows SCM gate changed.
 
+**v2.10.2 addendum:** notification titles, bodies, email subjects and test
+messages now follow the instance panel language (Chinese / Traditional Chinese /
+English), with complete Traditional Chinese copy for account, credit, job,
+request-error and usage-summary events; webhook `event`, `severity` and `data`
+field names remain English. `make check`, `make race`, and the 22/22 dashboard
+JS harness pass. Published as `v2.10.2` at `6e87627`; evidence:
+`docs/smoke/2026-11-29-release-2.10.2.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
