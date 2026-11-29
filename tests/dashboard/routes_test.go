@@ -164,6 +164,10 @@ func dashboardRoutes() []dashboardRoute {
 
 		get("/logs", false),
 		post("/logs/clear"),
+		get("/notifications/settings", false),
+		post("/notifications/save"),
+		post("/notifications/test"),
+		get("/notifications/status", false),
 		post("/pricing/mapping"),
 		post("/pricing/refresh"),
 		get("/pricing", false),

@@ -50,6 +50,11 @@ func TestDashboardContract(t *testing.T) {
 		"doubaoAccountsSection",
 		"setDoubaoState",
 		"/doubao/overview",
+		"sectionNotifications",
+		"loadNotificationSettings",
+		"saveNotificationSettings",
+		"testNotificationChannel",
+		"resetNotificationSettings",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("embedded dashboard is missing marker %q", marker)
@@ -96,6 +101,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_expiring_credits.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_analytics_realm_scope.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_settings_load.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_notifications.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_site_icon.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_daily_chat_pending.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_buddy_checkin_status.js"),
