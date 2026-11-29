@@ -193,7 +193,7 @@ func TestServiceSaveMasksSecretsAndFileMode(t *testing.T) {
 				"username": "mailer", "password": "smtp-secret-password",
 				"from": "from@example.com", "to": "to@example.com", "tls": "ssl",
 			},
-			"webhook":  map[string]any{"enabled": true, "url": "https://example.com/hook", "secret": "webhook-secret-value"},
+			"webhook":  map[string]any{"enabled": true, "url": "https://hooks.example.com/services/T000/B000/secret-url-token", "secret": "webhook-secret-value"},
 			"pushplus": map[string]any{"enabled": true, "token": "push-secret-token", "topic": "ops"},
 		},
 	})
@@ -204,7 +204,7 @@ func TestServiceSaveMasksSecretsAndFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"tg-secret-token", "smtp-secret-password", "webhook-secret-value", "push-secret-token"} {
+	for _, secret := range []string{"tg-secret-token", "smtp-secret-password", "webhook-secret-value", "push-secret-token", "secret-url-token"} {
 		if bytes.Contains(rawView, []byte(secret)) {
 			t.Fatalf("View leaked secret %q: %s", secret, rawView)
 		}
@@ -233,6 +233,12 @@ func TestServiceSaveMasksSecretsAndFileMode(t *testing.T) {
 	if webhook["secret_set"] != true || webhook["secret_hint"] == "" {
 		t.Fatalf("webhook secret mask = %#v", webhook)
 	}
+	if webhook["url_set"] != true {
+		t.Fatalf("webhook url_set = %#v", webhook["url_set"])
+	}
+	if hint, _ := webhook["url_hint"].(string); hint == "" || strings.Contains(hint, "secret-url-token") {
+		t.Fatalf("webhook url_hint = %q", hint)
+	}
 	pushplus := channels["pushplus"].(map[string]any)
 	if pushplus["token_set"] != true || pushplus["token_hint"] == "" {
 		t.Fatalf("pushplus token mask = %#v", pushplus)
@@ -245,6 +251,37 @@ func TestServiceSaveMasksSecretsAndFileMode(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestServiceViewMasksWebhookURLSecrets(t *testing.T) {
+	dir := t.TempDir()
+	svc := NewService(Options{AccountsDir: dir})
+	rawURL := "https://user:pass@hooks.slack.com/services/T000/B000/SECRETPATH?token=querysecret"
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"channels": map[string]any{
+			"webhook": map[string]any{"enabled": true, "url": rawURL},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	view := svc.View()
+	rawView, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{"SECRETPATH", "querysecret", "user:pass", rawURL} {
+		if bytes.Contains(rawView, []byte(leaked)) {
+			t.Fatalf("View leaked webhook URL fragment %q: %s", leaked, rawView)
+		}
+	}
+	webhook := view["channels"].(map[string]any)["webhook"].(map[string]any)
+	if webhook["url_set"] != true {
+		t.Fatalf("url_set = %#v", webhook["url_set"])
+	}
+	hint, _ := webhook["url_hint"].(string)
+	if !strings.Contains(hint, "hooks.slack.com") {
+		t.Fatalf("url_hint = %q, want host hint", hint)
 	}
 }
 
@@ -362,7 +399,7 @@ func TestServiceSavePreservesUnrelatedConfig(t *testing.T) {
 		t.Fatalf("unrelated save lost config: %#v", view)
 	}
 	webhook := view["channels"].(map[string]any)["webhook"].(map[string]any)
-	if webhook["url"] != "https://example.com/hook" || webhook["secret_set"] != true {
+	if webhook["url_set"] != true || webhook["secret_set"] != true {
 		t.Fatalf("unrelated save lost webhook: %#v", webhook)
 	}
 }
@@ -403,6 +440,7 @@ func TestServiceSaveViewRoundTripPreservesSecrets(t *testing.T) {
 				"username": "mailer", "password": "roundtrip-password",
 				"from": "from@example.com", "to": "to@example.com", "tls": "starttls",
 			},
+			"webhook": map[string]any{"enabled": false, "url": "https://hooks.example.com/services/roundtrip-url-token"},
 		},
 	})
 	if err != nil {
@@ -415,8 +453,9 @@ func TestServiceSaveViewRoundTripPreservesSecrets(t *testing.T) {
 	view = svc.View()
 	telegram := view["channels"].(map[string]any)["telegram"].(map[string]any)
 	email := view["channels"].(map[string]any)["email"].(map[string]any)
-	if telegram["token_set"] != true || email["password_set"] != true {
-		t.Fatalf("round-trip lost secrets: telegram=%#v email=%#v", telegram, email)
+	webhook := view["channels"].(map[string]any)["webhook"].(map[string]any)
+	if telegram["token_set"] != true || email["password_set"] != true || webhook["url_set"] != true {
+		t.Fatalf("round-trip lost secrets: telegram=%#v email=%#v webhook=%#v", telegram, email, webhook)
 	}
 }
 

@@ -31,6 +31,11 @@ const (
 	maxResponseBody         = 1 << 20
 )
 
+// smtpDefaultTimeout bounds every SMTP connection even when the caller's
+// context has no deadline. It is a variable so the timeout path can be tested
+// without waiting 20 seconds.
+var smtpDefaultTimeout = defaultHTTPTimeout
+
 // Message is the channel-neutral payload rendered by every adapter.
 type Message struct {
 	ID       string
@@ -265,7 +270,7 @@ func (s *webhookSender) Send(ctx context.Context, msg Message) error {
 		headers["X-Mix2API-Timestamp"] = timestamp
 		headers["X-Mix2API-Signature"] = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	}
-	_, err = postJSONBody(ctx, noRedirectClient(s.client), s.url, body, headers, "webhook", s.retryDelay, s.secret)
+	_, err = postJSONBody(ctx, noRedirectClient(s.client), s.url, body, headers, "webhook", s.retryDelay, s.url, s.secret)
 	return err
 }
 
@@ -399,6 +404,16 @@ func headerSafe(value string) string {
 	return strings.TrimSpace(value)
 }
 
+// smtpDeadline bounds every SMTP socket operation, preferring an earlier
+// caller deadline when one is present.
+func smtpDeadline(ctx context.Context, timeout time.Duration) time.Time {
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		return ctxDeadline
+	}
+	return deadline
+}
+
 // defaultSMTPSend implements the three supported TLS modes:
 //   - starttls: plaintext connection upgraded with STARTTLS before auth.
 //   - ssl: implicit TLS from the first byte.
@@ -410,23 +425,38 @@ func defaultSMTPSend(ctx context.Context, req SMTPRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dialer := &net.Dialer{Timeout: defaultHTTPTimeout}
+	timeout := smtpDefaultTimeout
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	dialer := &net.Dialer{Timeout: timeout}
 	var conn net.Conn
 	var err error
 	switch strings.ToLower(req.TLS) {
 	case "ssl":
-		conn, err = tls.DialWithDialer(dialer, "tcp", req.Addr, &tls.Config{
+		rawConn, dialErr := dialer.DialContext(ctx, "tcp", req.Addr)
+		if dialErr != nil {
+			return dialErr
+		}
+		_ = rawConn.SetDeadline(smtpDeadline(ctx, timeout))
+		tlsConn := tls.Client(rawConn, &tls.Config{
 			ServerName: req.Host,
 			MinVersion: tls.VersionTLS12,
 		})
+		if handshakeErr := tlsConn.HandshakeContext(ctx); handshakeErr != nil {
+			_ = rawConn.Close()
+			return handshakeErr
+		}
+		conn = tlsConn
 	default:
 		conn, err = dialer.DialContext(ctx, "tcp", req.Addr)
+		if err != nil {
+			return err
+		}
+		_ = conn.SetDeadline(smtpDeadline(ctx, timeout))
 	}
 	if err != nil {
 		return err
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
 	}
 	client, err := smtp.NewClient(conn, req.Host)
 	if err != nil {

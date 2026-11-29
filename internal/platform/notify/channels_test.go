@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -392,5 +393,45 @@ func TestEmailChannelRequiresSTARTTLSSupport(t *testing.T) {
 	}
 	if got != "starttls" {
 		t.Fatalf("TLS = %q, want starttls default", got)
+	}
+}
+
+func TestDefaultSMTPSendAlwaysUsesDeadline(t *testing.T) {
+	oldTimeout := smtpDefaultTimeout
+	smtpDefaultTimeout = 150 * time.Millisecond
+	defer func() { smtpDefaultTimeout = oldTimeout }()
+
+	for _, mode := range []string{"none", "ssl"} {
+		t.Run(mode, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				// Stall long enough that only a finite socket deadline can
+				// unblock the SMTP client in this test.
+				time.Sleep(2 * time.Second)
+			}()
+
+			start := time.Now()
+			err = defaultSMTPSend(context.Background(), SMTPRequest{
+				Addr: listener.Addr().String(),
+				Host: "127.0.0.1",
+				TLS:  mode,
+			})
+			elapsed := time.Since(start)
+			if err == nil {
+				t.Fatal("defaultSMTPSend() = nil, want timeout error")
+			}
+			if elapsed > time.Second {
+				t.Fatalf("defaultSMTPSend blocked for %v, want deadline under 1s", elapsed)
+			}
+		})
 	}
 }

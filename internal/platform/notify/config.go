@@ -300,7 +300,8 @@ func (c Config) View() map[string]any {
 			},
 			"webhook": map[string]any{
 				"enabled":     c.Channels.Webhook.Enabled,
-				"url":         c.Channels.Webhook.URL,
+				"url_set":     c.Channels.Webhook.URL != "",
+				"url_hint":    webhookURLHint(c.Channels.Webhook.URL),
 				"secret_set":  c.Channels.Webhook.Secret != "",
 				"secret_hint": secretHint(c.Channels.Webhook.Secret),
 			},
@@ -342,6 +343,25 @@ func secretHint(secret string) string {
 		return ""
 	}
 	return "********"
+}
+
+// webhookURLHint exposes only the scheme and host of a webhook URL. Paths,
+// queries and userinfo are commonly bearer tokens (Slack/Discord-style), so
+// they never leave the panel view.
+func webhookURLHint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return "********"
+	}
+	scheme := parsed.Scheme
+	if scheme == "" {
+		scheme = "https"
+	}
+	return scheme + "://" + parsed.Host + "/..."
 }
 
 func parseRecipients(raw string) []string {
@@ -641,12 +661,8 @@ func applyWebhookPatch(dst *WebhookChannel, patch map[string]any) error {
 		}
 		dst.Enabled = value
 	}
-	if raw, ok := patch["url"]; ok {
-		value, ok := raw.(string)
-		if !ok {
-			return errors.New("webhook.url must be a string")
-		}
-		dst.URL = strings.TrimSpace(value)
+	if err := applySecretPatch(patch, "url", "clear_url", &dst.URL, true); err != nil {
+		return err
 	}
 	return applySecretPatch(patch, "secret", "clear_secret", &dst.Secret, true)
 }

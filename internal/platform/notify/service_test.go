@@ -181,6 +181,164 @@ func TestServiceClearDedupeAllowsNextSend(t *testing.T) {
 	}
 }
 
+func TestServicePartialFailureRetriesOnlyFailedChannelOnNextEvent(t *testing.T) {
+	var telegramAttempts, telegramSuccess, webhookHits atomic.Int32
+	var telegramReady atomic.Bool
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telegramAttempts.Add(1)
+		if !telegramReady.Load() {
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+			return
+		}
+		telegramSuccess.Add(1)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer telegram.Close()
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	dir := t.TempDir()
+	svc := NewService(Options{AccountsDir: dir, TelegramBaseURL: telegram.URL, RetryDelay: time.Millisecond})
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"enabled": true,
+		"channels": map[string]any{
+			"telegram": map[string]any{"enabled": true, "token": "tg-token", "chat_id": "chat"},
+			"webhook":  map[string]any{"enabled": true, "url": webhook.URL},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	event := Event{Type: EventAccountOffline, Severity: "warning", Title: "offline", Body: "account a", DedupeKey: "account:a:offline"}
+
+	svc.deliver(context.Background(), event)
+	if webhookHits.Load() != 1 {
+		t.Fatalf("webhook hits after first event = %d, want 1", webhookHits.Load())
+	}
+	if telegramAttempts.Load() != int32(maxSendAttempts) {
+		t.Fatalf("telegram attempts after first event = %d, want %d", telegramAttempts.Load(), maxSendAttempts)
+	}
+
+	telegramReady.Store(true)
+	svc.deliver(context.Background(), event)
+	if webhookHits.Load() != 1 {
+		t.Fatalf("webhook hits after second event = %d, want 1 (deduped)", webhookHits.Load())
+	}
+	if telegramSuccess.Load() != 1 {
+		t.Fatalf("telegram successes after second event = %d, want 1 (failed channel retried)", telegramSuccess.Load())
+	}
+}
+
+func TestServiceRetriesFailedEventAtServiceLevel(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		http.Error(w, "still down", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	svc := NewService(Options{AccountsDir: dir, RetryDelay: time.Millisecond})
+	saveWebhookConfig(t, svc, server.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go svc.Run(ctx)
+	svc.Notify(Event{Type: EventRequestErrors, Severity: "error", Title: "error rate", Body: "20%"})
+
+	// Three bounded service attempts, each with the channel's three HTTP
+	// attempts. Hard-coded so the test fails loudly if retry policy changes.
+	const wantAttempts = int32(9)
+	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= wantAttempts })
+	time.Sleep(50 * time.Millisecond)
+	if got := attempts.Load(); got != wantAttempts {
+		t.Fatalf("attempts = %d, want bounded %d", got, wantAttempts)
+	}
+}
+
+func TestServiceRetryWithoutDedupeKeyOnlyRetriesFailedChannel(t *testing.T) {
+	var telegramAttempts, webhookHits atomic.Int32
+	telegram := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		telegramAttempts.Add(1)
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer telegram.Close()
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		webhookHits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	dir := t.TempDir()
+	svc := NewService(Options{AccountsDir: dir, TelegramBaseURL: telegram.URL, RetryDelay: time.Millisecond})
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"enabled": true,
+		"channels": map[string]any{
+			"telegram": map[string]any{"enabled": true, "token": "tg-token", "chat_id": "chat"},
+			"webhook":  map[string]any{"enabled": true, "url": webhook.URL},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go svc.Run(ctx)
+	svc.Notify(Event{Type: EventRequestErrors, Severity: "error", Title: "error rate", Body: "20%"})
+
+	waitFor(t, 3*time.Second, func() bool { return telegramAttempts.Load() >= int32(3*maxSendAttempts) })
+	if got := webhookHits.Load(); got != 1 {
+		t.Fatalf("webhook hits = %d, want 1 (successful channel not retried)", got)
+	}
+}
+
+func TestServiceWebhookTransportErrorRedactsURLSecrets(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	endpoint := server.URL + "/services/secret-path-token?token=secret-query-token"
+	server.Close()
+
+	var logsMu sync.Mutex
+	var logs []string
+	dir := t.TempDir()
+	svc := NewService(Options{
+		AccountsDir: dir, RetryDelay: time.Millisecond,
+		Logger: func(message string) {
+			logsMu.Lock()
+			logs = append(logs, message)
+			logsMu.Unlock()
+		},
+	})
+	_, err := svc.Save(context.Background(), map[string]any{
+		"enabled": true,
+		"channels": map[string]any{
+			"webhook": map[string]any{"enabled": true, "url": endpoint},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	svc.deliver(context.Background(), Event{Type: EventRequestErrors, Title: "error rate", Body: "20%"})
+
+	deliveries, _ := svc.Status()["last_deliveries"].([]map[string]any)
+	if len(deliveries) == 0 {
+		t.Fatal("no delivery records")
+	}
+	errorText, _ := deliveries[0]["error"].(string)
+	logsMu.Lock()
+	joinedLogs := strings.Join(logs, "\n")
+	logsMu.Unlock()
+	for _, leaked := range []string{"secret-path-token", "secret-query-token", endpoint} {
+		if strings.Contains(errorText, leaked) {
+			t.Fatalf("Status error leaked %q: %s", leaked, errorText)
+		}
+		if strings.Contains(joinedLogs, leaked) {
+			t.Fatalf("log leaked %q:\n%s", leaked, joinedLogs)
+		}
+	}
+}
+
 func TestServiceOneChannelFailureDoesNotBlockAnother(t *testing.T) {
 	var webhookHits atomic.Int32
 	var logsMu sync.Mutex

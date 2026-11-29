@@ -13,9 +13,21 @@ import (
 	"time"
 )
 
-const defaultQueueSize = 128
+const (
+	defaultQueueSize    = 128
+	maxDeliveryAttempts = 3
+)
 
 var channelOrder = []string{ChannelTelegram, ChannelEmail, ChannelWebhook, ChannelPushPlus}
+
+// queuedEvent carries a notification, its bounded service-level retry attempt,
+// and the channel subset a retry should target. A nil channels map means every
+// enabled channel.
+type queuedEvent struct {
+	event    Event
+	attempt  int
+	channels map[string]bool
+}
 
 // Event is one notification request. DedupeKey is required for cooldown
 // enforcement; an empty key always delivers.
@@ -55,7 +67,7 @@ type Service struct {
 	opts       Options
 	configPath string
 	statePath  string
-	queue      chan Event
+	queue      chan queuedEvent
 
 	stateMu        sync.Mutex
 	state          persistedState
@@ -103,7 +115,7 @@ func NewService(opts Options) *Service {
 		opts:       opts,
 		configPath: configPath,
 		statePath:  statePath,
-		queue:      make(chan Event, opts.QueueSize),
+		queue:      make(chan queuedEvent, opts.QueueSize),
 	}
 }
 
@@ -114,8 +126,10 @@ func (s *Service) logf(format string, args ...any) {
 	s.opts.Logger(fmt.Sprintf(format, args...))
 }
 
-// CurrentConfig returns the persisted configuration with defaults applied.
-func (s *Service) CurrentConfig() Config {
+// currentConfig returns the persisted configuration with defaults applied.
+// It is unexported because it contains raw credentials; panel callers must use
+// View(), which masks every secret.
+func (s *Service) currentConfig() Config {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
@@ -126,7 +140,7 @@ func (s *Service) CurrentConfig() Config {
 
 // View returns the masked panel view.
 func (s *Service) View() map[string]any {
-	return s.CurrentConfig().View()
+	return s.currentConfig().View()
 }
 
 // Save merges a panel patch into the persisted config and returns the masked
@@ -237,7 +251,7 @@ func (s *Service) Notify(event Event) {
 		return
 	}
 	select {
-	case s.queue <- event:
+	case s.queue <- queuedEvent{event: event}:
 	default:
 		s.logf("notify: event queue full, dropping %s", event.Type)
 	}
@@ -256,7 +270,7 @@ func (s *Service) Run(ctx context.Context) {
 	s.runMu.Lock()
 	s.runCtx = ctx
 	s.runMu.Unlock()
-	if s.CurrentConfig().Enabled {
+	if s.currentConfig().Enabled {
 		s.startWorker(ctx)
 	}
 	<-ctx.Done()
@@ -270,7 +284,7 @@ func (s *Service) maybeStartWorker() {
 	ctx := s.runCtx
 	started := s.workerStarted
 	s.runMu.Unlock()
-	if ctx != nil && !started && s.CurrentConfig().Enabled {
+	if ctx != nil && !started && s.currentConfig().Enabled {
 		s.startWorker(ctx)
 	}
 }
@@ -291,59 +305,98 @@ func (s *Service) startWorker(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case event := <-s.queue:
-				s.deliver(ctx, event)
+			case job := <-s.queue:
+				s.processJob(ctx, job)
 			}
 		}
 	}()
 }
 
-// deliver sends one event to every enabled channel. Channel failures are
-// recorded and never block the remaining channels.
-func (s *Service) deliver(ctx context.Context, event Event) {
+// processJob delivers one event and schedules up to maxDeliveryAttempts
+// bounded retries when any channel failed. Successful channels are marked
+// deduped per channel, so retries only reach channels that have not succeeded.
+func (s *Service) processJob(ctx context.Context, job queuedEvent) {
+	failed, failedChannels := s.deliverChannels(ctx, job.event, job.channels)
+	if !failed || job.attempt+1 >= maxDeliveryAttempts {
+		return
+	}
+	retryChannels := make(map[string]bool, len(failedChannels))
+	for _, name := range failedChannels {
+		retryChannels[name] = true
+	}
+	delay := time.Duration(job.attempt+1) * s.opts.RetryDelay
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		retry := queuedEvent{event: job.event, attempt: job.attempt + 1, channels: retryChannels}
+		select {
+		case s.queue <- retry:
+		default:
+			s.logf("notify: retry queue full, dropping %s", job.event.Type)
+		}
+	}()
+}
+
+// deliver sends one event to every enabled channel that is not already inside
+// its own dedupe window.
+func (s *Service) deliver(ctx context.Context, event Event) bool {
+	failed, _ := s.deliverChannels(ctx, event, nil)
+	return failed
+}
+
+// deliverChannels is the internal delivery primitive. A non-nil only map
+// limits this attempt to the named channels (used by retries); it returns the
+// failed channels so the worker can retry exactly those.
+func (s *Service) deliverChannels(ctx context.Context, event Event, only map[string]bool) (bool, []string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
-		return
+		return false, nil
 	}
 	if !cfg.Enabled {
-		return
+		return false, nil
 	}
 	rule, ok := cfg.Events.For(event.Type)
 	if !ok {
 		s.logf("notify: unknown event type %q", event.Type)
-		return
+		return false, nil
 	}
 	if !rule.Enabled {
-		return
+		return false, nil
 	}
 	now := s.opts.Now()
 	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
+	var lastSent map[string]int64
 	if event.DedupeKey != "" && cooldown > 0 {
 		s.stateMu.Lock()
 		state := s.stateLocked()
-		lastUnix, found := state.LastSent[event.DedupeKey]
-		s.stateMu.Unlock()
-		if found {
-			last := time.Unix(lastUnix, 0)
-			if now.Before(last) || now.Sub(last) < cooldown {
-				return
-			}
+		lastSent = make(map[string]int64, len(state.LastSent))
+		for key, value := range state.LastSent {
+			lastSent[key] = value
 		}
+		s.stateMu.Unlock()
 	}
 
 	names := make([]string, 0, len(channelOrder))
 	for _, name := range channelOrder {
+		if only != nil && !only[name] {
+			continue
+		}
 		if cfg.channelEnabled(name) {
 			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
 		s.logf("notify: no enabled channels for %s", event.Type)
-		return
+		return false, nil
 	}
 	severity := event.Severity
 	if severity == "" {
@@ -364,8 +417,12 @@ func (s *Service) deliver(ctx context.Context, event Event) {
 		Data:     data,
 	}
 	records := make([]DeliveryRecord, 0, len(names))
-	delivered := false
+	sentChannels := make([]string, 0, len(names))
+	failedChannels := make([]string, 0, len(names))
 	for _, name := range names {
+		if dedupeFresh(lastSent, event.DedupeKey, name, now, cooldown) {
+			continue
+		}
 		sender := s.senderFor(cfg, name)
 		record := DeliveryRecord{
 			At:       now,
@@ -377,18 +434,20 @@ func (s *Service) deliver(ctx context.Context, event Event) {
 		if sender == nil {
 			record.Error = "channel is not configured"
 			records = append(records, record)
+			failedChannels = append(failedChannels, name)
 			s.logf("notify: channel %s is not configured", name)
 			continue
 		}
 		if err := sender.Send(ctx, message); err != nil {
 			record.Error = redactConfigError(cfg, err)
 			records = append(records, record)
+			failedChannels = append(failedChannels, name)
 			s.logf("notify: %s delivery failed for %s: %s", name, event.Type, record.Error)
 			continue
 		}
 		record.OK = true
 		records = append(records, record)
-		delivered = true
+		sentChannels = append(sentChannels, name)
 	}
 
 	s.stateMu.Lock()
@@ -397,15 +456,41 @@ func (s *Service) deliver(ctx context.Context, event Event) {
 		s.lastDeliveries = append([]DeliveryRecord(nil), s.lastDeliveries[len(s.lastDeliveries)-maxLastDeliveries:]...)
 	}
 	var saveErr error
-	if delivered && event.DedupeKey != "" && cooldown > 0 {
+	if event.DedupeKey != "" && cooldown > 0 && len(sentChannels) > 0 {
 		state := s.stateLocked()
-		state.LastSent[event.DedupeKey] = now.Unix()
+		for _, name := range sentChannels {
+			state.LastSent[channelDedupeKey(event.DedupeKey, name)] = now.Unix()
+		}
 		saveErr = saveState(s.statePath, *state)
 	}
 	s.stateMu.Unlock()
 	if saveErr != nil {
 		s.logf("notify: save state: %v", saveErr)
 	}
+	return len(failedChannels) > 0, failedChannels
+}
+
+// dedupeFresh reports whether the event was already delivered to channel
+// within cooldown. The exact event key is accepted as a legacy all-channel
+// marker; new writes use a per-channel key.
+func dedupeFresh(lastSent map[string]int64, eventKey, channel string, now time.Time, cooldown time.Duration) bool {
+	if eventKey == "" || cooldown <= 0 {
+		return false
+	}
+	if lastUnix, found := lastSent[eventKey]; found && freshDedupe(lastUnix, now, cooldown) {
+		return true
+	}
+	lastUnix, found := lastSent[channelDedupeKey(eventKey, channel)]
+	return found && freshDedupe(lastUnix, now, cooldown)
+}
+
+func freshDedupe(lastUnix int64, now time.Time, cooldown time.Duration) bool {
+	last := time.Unix(lastUnix, 0)
+	return now.Before(last) || now.Sub(last) < cooldown
+}
+
+func channelDedupeKey(eventKey, channel string) string {
+	return eventKey + "\x00" + channel
 }
 
 func (s *Service) senderFor(cfg Config, name string) channelSender {
@@ -454,6 +539,7 @@ func redactConfigError(cfg Config, err error) string {
 	return redactText(err.Error(),
 		cfg.Channels.Telegram.Token,
 		cfg.Channels.Email.Password,
+		cfg.Channels.Webhook.URL,
 		cfg.Channels.Webhook.Secret,
 		cfg.Channels.PushPlus.Token,
 	)
@@ -464,7 +550,7 @@ func (s *Service) Status() map[string]any {
 	if s == nil {
 		return map[string]any{"enabled": false, "queue_len": 0, "last_deliveries": []map[string]any{}}
 	}
-	cfg := s.CurrentConfig()
+	cfg := s.currentConfig()
 	s.stateMu.Lock()
 	deliveries := append([]DeliveryRecord(nil), s.lastDeliveries...)
 	s.stateMu.Unlock()
@@ -501,7 +587,12 @@ func (s *Service) ClearDedupe(key string) {
 	}
 	s.stateMu.Lock()
 	state := s.stateLocked()
-	delete(state.LastSent, key)
+	prefix := key + "\x00"
+	for stored := range state.LastSent {
+		if stored == key || strings.HasPrefix(stored, prefix) {
+			delete(state.LastSent, stored)
+		}
+	}
 	err := saveState(s.statePath, *state)
 	s.stateMu.Unlock()
 	if err != nil {
