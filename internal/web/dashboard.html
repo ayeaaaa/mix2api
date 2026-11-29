@@ -5263,6 +5263,9 @@ html[data-ui="next"] .next-settings-head p{margin:0;font-size:12px;color:var(--d
 html[data-ui="next"] #pageSettings section[hidden]{display:none!important}
 html[data-ui="next"] #pageSettings .page-sidebar{display:none!important}
 html[data-ui="next"] #pageSettings .page-nav-body{display:block!important}
+/* A settings group with a single visible section removes .page-nav-on in
+   initPageNav(); the content wrapper must stay visible in that state. */
+html[data-ui="next"] #pageSettings:not(.page-nav-on) > .page-nav-body{display:block!important}
 
 /* ---- 页面组件 ---- */
 html[data-ui="next"] main section,

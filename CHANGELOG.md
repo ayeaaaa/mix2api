@@ -3,6 +3,31 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 修复
+
+- 修复「通知」这类只有一个可见区块的设置分组点击后整页内容消失的问题；单区块
+  设置页现在保持 `.page-nav-body` 可见。
+
+#### 验证
+
+- `make check`、`make race` 通过；dashboard JS 22/22。
+
+### English
+
+#### Fixed
+
+- Fixed settings groups with only one visible section (such as Notifications)
+  collapsing the whole settings page; single-section settings pages now keep
+  the `.page-nav-body` visible.
+
+#### Verification
+
+- `make check` and `make race` pass; dashboard JS suites 22/22.
+
 ## [2.10.0] - 2026-11-29
 
 ### 中文
