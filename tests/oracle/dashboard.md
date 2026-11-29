@@ -16,10 +16,10 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `44d9f5d6162652ea0e06f61606c494f3703e19b11d4610e181c608eec86d7ed2` |
+| v2 SHA-256 | `70efcf8f9bcf43b3064e72bac6fce796cfe2e5124bbdd62a01c2cc677fbc0dd7` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,449,162 bytes |
-| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, and the built-in brand icon; otherwise identical to v1.6.5 |
+| v2 size | 1,489,233 bytes |
+| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
 
@@ -29,7 +29,8 @@ asset.
 served digest. The v1 hash is kept beside the v2 hash; the intentional
 deltas from v1.6.5 are the top-bar total-quota columns, Raccoon
 daily-activity controls, Doubao Work provider controls, panel branding
-controls, and the CodeArts international panel.
+controls, the CodeArts international panel, and the notification center
+settings section.
 
 ## Static contract
 
@@ -68,6 +69,7 @@ route. Groups:
 |---|---|
 | panel | `GET /panel/status`, `POST /panel/login`, `POST /panel/logout`, `POST /panel/password` |
 | settings | `GET /settings`, `POST /settings/save`, `GET /settings/reveal?id=`, `POST /settings/restriction/reset`, `GET/POST /realm` |
+| notifications | `GET /notifications/settings`, `POST /notifications/save`, `POST /notifications/test`, `GET /notifications/status` |
 | accounts (WorkBuddy) | `GET /accounts`, `GET /accounts/export`, `GET /accounts/login/poll`, `GET /accounts/credits/grants`; POST add-api-key, checkin, credits, credits/detail, daily-chat, daily-chat-web, delete, import, import/desktop, login/cancel, login/start, product, refresh, set, set-all, sync-profile, test |
 | activity/tasks | `GET /activity/history`, `GET /tasks`, `POST /tasks/claim`, `/tasks/run`, `/tasks/streak-bonus`, `/tasks/travel` |
 | scheduler | `GET /scheduler`, `POST /scheduler/toggle`, `/scheduler/trigger` |
@@ -107,8 +109,9 @@ file and runs `node tests/dashboard/node/run.js` with `DASHBOARD_HTML` pointing
 at it. Node is CI/development-only: the Go test skips cleanly when `node` is
 absent, and no production package imports it. Selected v1 suites cover page
 navigation, panel gate first paint, account realm switching, settings load,
-daily pending check-in, settings/update UI, and update rollback UI. The copied
-fixtures retain their upstream MIT attribution.
+daily pending check-in, settings/update UI, update rollback UI, and the
+notification settings panel. The copied fixtures retain their upstream MIT
+attribution.
 
 Run locally with:
 
@@ -119,9 +122,10 @@ DASHBOARD_HTML=$PWD/internal/web/dashboard.html node tests/dashboard/node/run.js
 ## Gate E checklist
 
 - [x] Dashboard SHA-256 matches the documented v2 digest
-      (`beaf91f7...`); the v2 asset adds the top-bar total-quota columns,
-      daily-activity and branding controls, and the CodeArts international
-      panel. HTML is embedded, not generated.
+      (`70efcf8f...`); the v2 asset adds the top-bar total-quota columns,
+      daily-activity and branding controls, the CodeArts international
+      panel, and the notification center settings section. HTML is embedded,
+      not generated.
 - [x] `/`, `/dashboard.html`, and the v1 aliases serve identical bytes with
       `text/html`, `no-cache`, strong `ETag`/`304`, and no CORS.
 - [x] Every dashboard `fetch`/`getJSON`/`postJSON` path has a registered route;

@@ -50,6 +50,12 @@ func TestDashboardContract(t *testing.T) {
 		"doubaoAccountsSection",
 		"setDoubaoState",
 		"/doubao/overview",
+		"sectionNotifications",
+		"setNotifyTestAll",
+		"loadNotificationSettings",
+		"saveNotificationSettings",
+		"testNotificationChannel",
+		"resetNotificationSettings",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("embedded dashboard is missing marker %q", marker)
@@ -96,6 +102,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_expiring_credits.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_analytics_realm_scope.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_settings_load.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_notifications.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_site_icon.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_daily_chat_pending.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_buddy_checkin_status.js"),
@@ -109,6 +116,37 @@ func TestDashboardContract(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("contract artifact missing: %v", err)
 		}
+	}
+}
+
+// TestDashboardNotificationRoutesGated pins the new notification panel
+// surface before the dashboard UI consumes it: every /notifications route is
+// panel-gated and fails closed with the standard v1 error envelope.
+func TestDashboardNotificationRoutesGated(t *testing.T) {
+	fixture := newDashboardFixture(t)
+	paths := []string{
+		"/notifications/settings",
+		"/notifications/save",
+		"/notifications/test",
+		"/notifications/status",
+	}
+	for _, path := range paths {
+		reply := fixture.do(http.MethodPatch, path, "", "")
+		assertAuthError(t, reply, http.MethodPatch+" "+path)
+	}
+
+	// Authenticated method-mismatch probes separate "route exists" (405) from
+	// the panel subtree's unknown-path 404 without executing handlers.
+	token := fixture.login("admin")
+	for _, path := range paths {
+		reply := fixture.do(http.MethodPatch, path, "", token)
+		if reply.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("PATCH %s = %d body=%s", path, reply.Status, reply.RawText)
+		}
+	}
+	unknown := fixture.get("/notifications/unknown", token)
+	if unknown.Status != http.StatusNotFound {
+		t.Fatalf("unknown notification path = %d body=%s", unknown.Status, unknown.RawText)
 	}
 }
 

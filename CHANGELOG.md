@@ -3,6 +3,49 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 新增
+
+- 新增通知中心：支持 Telegram、邮件、通用 Webhook 和 PushPlus 四个渠道，
+  可分别启用，并支持单渠道与全部渠道测试发送；所有启用的渠道都会收到所有已启用的事件。
+- 支持账号掉线/需要重新登录、定时任务失败、积分/额度快耗尽、网关请求大量失败、
+  CodeArts / WorkBuddy 账号异常，以及每日/每周/每月用量汇总；事件开关、阈值、
+  去重时间和汇总时间均可在设置页调整。
+- 设置页新增「通知」分组（位于「自动化」和「稳定性」之间），包含总开关、
+  节点名、渠道卡片、事件与阈值、汇总时间和最近发送结果。
+- 通知配置保存到 `accounts/notifications.json`（0600）；面板只返回掩码和
+  「已设置」状态，敏感输入留空表示保持原值，勾选清除才会删除。
+
+#### 验证
+
+- `make check`、`make race` 通过；dashboard JS 22/22。
+
+### English
+
+#### Added
+
+- Added the notification center with four channels — Telegram, email, generic
+  webhook and PushPlus — each independently enabled, with per-channel and
+  all-channel test sends; every enabled channel receives every enabled event.
+- Added events for account offline / re-login, scheduled job failures, low
+  credits / quota, high gateway request failure rates, CodeArts / WorkBuddy
+  account abnormalities, plus daily, weekly and monthly usage summaries.
+  Event switches, thresholds, dedupe windows and summary times are configurable
+  on the settings page.
+- Added a Notifications settings group between Automation and Stability with the
+  master switch, node name, channel cards, events and thresholds, summary
+  schedules and recent delivery results.
+- Notification configuration is stored in `accounts/notifications.json` (0600).
+  The panel only returns masked values and set/not-set flags; blank secret
+  inputs keep the existing value and an explicit clear removes it.
+
+#### Verification
+
+- `make check` and `make race` pass; dashboard JS suites 22/22.
+
 ## [2.9.3] - 2026-11-27
 
 ### 中文
