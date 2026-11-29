@@ -51,6 +51,9 @@ type Message struct {
 	Node     string
 	TS       time.Time
 	Data     map[string]any
+	// Language selects the human-readable labels. Empty keeps the legacy
+	// English rendering; "zh" and "zh-Hant" render Chinese labels.
+	Language string
 }
 
 type channelSender interface {
@@ -111,26 +114,86 @@ func redactText(text string, values ...string) string {
 }
 
 func formatMessageText(msg Message) string {
+	lang := notificationLanguage(msg.Language)
+	eventLabel, severityLabelText, nodeLabel, timeLabel := "Event", "Severity", "Node", "Time"
+	if lang != "en" {
+		eventLabel, severityLabelText, nodeLabel, timeLabel = "事件", "级别", "节点", "时间"
+		if lang == "zh-Hant" {
+			severityLabelText, nodeLabel, timeLabel = "級別", "節點", "時間"
+		}
+	}
 	lines := make([]string, 0, 6)
 	if msg.Title != "" {
 		lines = append(lines, msg.Title)
 	}
 	if msg.Event != "" {
-		lines = append(lines, "Event: "+msg.Event)
+		lines = append(lines, eventLabel+": "+msg.Event)
 	}
 	if msg.Severity != "" {
-		lines = append(lines, "Severity: "+msg.Severity)
+		lines = append(lines, severityLabelText+": "+localizedSeverity(lang, msg.Severity))
 	}
 	if msg.Body != "" {
 		lines = append(lines, msg.Body)
 	}
 	if msg.Node != "" {
-		lines = append(lines, "Node: "+msg.Node)
+		lines = append(lines, nodeLabel+": "+msg.Node)
 	}
 	if !msg.TS.IsZero() {
-		lines = append(lines, "Time: "+msg.TS.Format("2006-01-02 15:04:05"))
+		lines = append(lines, timeLabel+": "+msg.TS.Format("2006-01-02 15:04:05"))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// notificationLanguage normalizes a configured panel language for outbound
+// text. An empty value keeps the legacy English rendering used by direct
+// callers/tests.
+func notificationLanguage(language string) string {
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "zh", "zh-hant", "zh_hant":
+		if strings.Contains(strings.ToLower(language), "hant") {
+			return "zh-Hant"
+		}
+		return "zh"
+	case "en":
+		return "en"
+	default:
+		return "en"
+	}
+}
+
+// localizedText picks a human-readable string. The optional hant argument is
+// the Traditional Chinese variant; when omitted, zh-Hant falls back to zh.
+func localizedText(language, zh, en string, hant ...string) string {
+	switch language {
+	case "zh":
+		return zh
+	case "zh-Hant":
+		if len(hant) > 0 && strings.TrimSpace(hant[0]) != "" {
+			return hant[0]
+		}
+		return zh
+	default:
+		return en
+	}
+}
+
+func localizedSeverity(language, severity string) string {
+	if language != "zh" && language != "zh-Hant" {
+		return severity
+	}
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "info":
+		return "提示"
+	case "warning":
+		return "警告"
+	case "error":
+		if language == "zh-Hant" {
+			return "錯誤"
+		}
+		return "错误"
+	default:
+		return severity
+	}
 }
 
 // postJSONBody POSTs a JSON body with retries for 429/5xx and transient
@@ -382,7 +445,7 @@ func buildSMTPRequest(cfg EmailChannel, msg Message) (SMTPRequest, error) {
 	}
 	subject := msg.Title
 	if msg.Severity != "" {
-		subject = "[" + msg.Severity + "] " + msg.Title
+		subject = "[" + localizedSeverity(notificationLanguage(msg.Language), msg.Severity) + "] " + msg.Title
 	}
 	var builder strings.Builder
 	builder.WriteString("From: " + headerSafe(cfg.From) + "\r\n")

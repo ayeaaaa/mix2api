@@ -304,11 +304,12 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 			continue
 		}
 		totals := analyticsTotals(payload)
+		language := s.language()
 		event := Event{
 			Type:     EventUsageSummary,
 			Severity: "info",
-			Title:    summary.title,
-			Body:     summaryBody(summary.kind, period.Key, totals),
+			Title:    summaryTitle(summary.kind, language),
+			Body:     summaryBody(summary.kind, period.Key, totals, language),
 			Data: map[string]any{
 				"kind":         summary.kind,
 				"period":       period.Key,
@@ -365,11 +366,15 @@ func (s *Service) ObserveUsage(in usage.RecordInput) {
 	if rate < cfg.Thresholds.ErrorRatePercent {
 		return
 	}
+	language := s.language()
 	event := Event{
 		Type:     EventRequestErrors,
 		Severity: "error",
-		Title:    "Gateway request failures",
-		Body: fmt.Sprintf("Request failure rate is %.1f%% (%d/%d) within %d minutes.",
+		Title:    localizedText(language, "网关请求大量失败", "Gateway request failures", "閘道請求大量失敗"),
+		Body: fmt.Sprintf(localizedText(language,
+			"请求失败率 %.1f%%（%d/%d），窗口 %d 分钟。",
+			"Request failure rate is %.1f%% (%d/%d) within %d minutes.",
+			"請求失敗率 %.1f%%（%d/%d），視窗 %d 分鐘。"),
 			rate, failed, total, windowMinutes),
 		Data: map[string]any{
 			"total":          total,
@@ -448,12 +453,16 @@ func (j *watchedJob) Run(ctx context.Context) error {
 		name = "<unnamed>"
 	}
 	message := truncateText(sanitizeJobError(j.service, err.Error()), 300)
-	body := fmt.Sprintf("Scheduled job %s (provider %s, realm %s) failed: %s",
+	language := j.service.language()
+	body := fmt.Sprintf(localizedText(language,
+		"定时任务 %s（提供商 %s，区域 %s）失败：%s",
+		"Scheduled job %s (provider %s, realm %s) failed: %s",
+		"定時任務 %s（提供商 %s，區域 %s）失敗：%s"),
 		name, j.provider, j.realm, message)
 	event := Event{
 		Type:     EventJobFailed,
 		Severity: "error",
-		Title:    "Scheduled job failed",
+		Title:    localizedText(language, "定时任务失败", "Scheduled job failed", "定時任務失敗"),
 		Body:     body,
 		Data: map[string]any{
 			"provider": j.provider,
@@ -602,11 +611,12 @@ func (s *Service) notifyAccountBatch(cfg Config, eventType, severity string, fin
 		return
 	}
 	sort.SliceStable(fresh, func(i, k int) bool { return fresh[i].identity < fresh[k].identity })
-	label := "needs re-login or was disabled automatically"
-	title := "Account offline"
+	language := s.language()
+	label := localizedText(language, "需要重新登录或已被自动停用", "needs re-login or was disabled automatically", "需要重新登入或已被自動停用")
+	title := localizedText(language, "账号掉线", "Account offline", "帳號離線")
 	if eventType == EventAccountAbnormal {
-		label = "is cooling down or has consecutive errors"
-		title = "Account abnormal"
+		label = localizedText(language, "正在冷却或连续报错", "is cooling down or has consecutive errors", "正在冷卻或連續報錯")
+		title = localizedText(language, "账号异常", "Account abnormal", "帳號異常")
 	}
 	accounts := make([]map[string]any, 0, minInt(len(fresh), maxAccountEntries))
 	lines := make([]string, 0, minInt(len(fresh), maxAccountEntries))
@@ -632,12 +642,12 @@ func (s *Service) notifyAccountBatch(cfg Config, eventType, severity string, fin
 		}
 		accounts = append(accounts, entry)
 		lines = append(lines, fmt.Sprintf("- %s (%s/%s): %s", accountUID(finding), finding.provider,
-			finding.realm, strings.Join(finding.reasons, ", ")))
+			finding.realm, joinedReasons(finding.reasons, language)))
 	}
 	if extra := len(fresh) - len(lines); extra > 0 {
-		lines = append(lines, fmt.Sprintf("... and %d more accounts", extra))
+		lines = append(lines, fmt.Sprintf(localizedText(language, "... 另有 %d 个账号", "... and %d more accounts", "... 另有 %d 個帳號"), extra))
 	}
-	body := fmt.Sprintf("%d account(s) %s:\n%s", len(fresh), label, strings.Join(lines, "\n"))
+	body := fmt.Sprintf(localizedText(language, "%d 个账号%s：\n%s", "%d account(s) %s:\n%s", "%d 個帳號%s：\n%s"), len(fresh), label, strings.Join(lines, "\n"))
 	event := Event{
 		Type:     eventType,
 		Severity: severity,
@@ -721,13 +731,14 @@ func (s *Service) notifyCreditBatch(cfg Config, level string, findings []creditF
 		return
 	}
 	sort.SliceStable(fresh, func(i, k int) bool { return fresh[i].identity < fresh[k].identity })
+	language := s.language()
 	severity := "warning"
-	title := "Low account credits"
-	label := "low credits"
+	title := localizedText(language, "账号积分不足", "Low account credits", "帳號積分不足")
+	label := localizedText(language, "积分不足", "low credits", "積分不足")
 	if level == "exhausted" {
 		severity = "error"
-		title = "Account credits exhausted"
-		label = "exhausted credits"
+		title = localizedText(language, "账号积分已耗尽", "Account credits exhausted", "帳號積分已耗盡")
+		label = localizedText(language, "积分已耗尽", "exhausted credits", "積分已耗盡")
 	}
 	accounts := make([]map[string]any, 0, minInt(len(fresh), maxAccountEntries))
 	lines := make([]string, 0, minInt(len(fresh), maxAccountEntries))
@@ -746,9 +757,9 @@ func (s *Service) notifyCreditBatch(cfg Config, level string, findings []creditF
 			finding.provider, finding.realm, finding.remain, finding.total, finding.percent))
 	}
 	if extra := len(fresh) - len(lines); extra > 0 {
-		lines = append(lines, fmt.Sprintf("... and %d more accounts", extra))
+		lines = append(lines, fmt.Sprintf(localizedText(language, "... 另有 %d 个账号", "... and %d more accounts", "... 另有 %d 個帳號"), extra))
 	}
-	body := fmt.Sprintf("%d account(s) have %s:\n%s", len(fresh), label, strings.Join(lines, "\n"))
+	body := fmt.Sprintf(localizedText(language, "%d 个账号%s：\n%s", "%d account(s) have %s:\n%s", "%d 個帳號%s：\n%s"), len(fresh), label, strings.Join(lines, "\n"))
 	event := Event{
 		Type:     EventLowCredits,
 		Severity: severity,
@@ -1073,15 +1084,67 @@ func analyticsTotals(payload map[string]any) usageTotals {
 	return totals
 }
 
-func summaryBody(kind, period string, totals usageTotals) string {
-	requests := totals.Succeeded + totals.Failed
-	label := map[string]string{"daily": "Daily", "weekly": "Weekly", "monthly": "Monthly"}[kind]
-	if label == "" {
-		label = kind
+func summaryTitle(kind, language string) string {
+	en := map[string]string{"daily": "Daily usage summary", "weekly": "Weekly usage summary", "monthly": "Monthly usage summary"}
+	zh := map[string]string{"daily": "每日用量汇总", "weekly": "每周用量汇总", "monthly": "每月用量汇总"}
+	hant := map[string]string{"daily": "每日用量彙總", "weekly": "每週用量彙總", "monthly": "每月用量彙總"}
+	switch language {
+	case "zh":
+		if title := zh[kind]; title != "" {
+			return title
+		}
+		return kind + " 用量汇总"
+	case "zh-Hant":
+		if title := hant[kind]; title != "" {
+			return title
+		}
+		return kind + " 用量彙總"
 	}
-	return fmt.Sprintf("%s usage summary %s: %d requests (%d succeeded, %d failed), %d tokens, credit %.2f, cost CNY %.2f.",
-		label, period, requests, totals.Succeeded, totals.Failed,
-		totals.Tokens, totals.Credit, totals.Cost)
+	if title := en[kind]; title != "" {
+		return title
+	}
+	return kind + " usage summary"
+}
+
+func summaryBody(kind, period string, totals usageTotals, language string) string {
+	requests := totals.Succeeded + totals.Failed
+	label := summaryTitle(kind, language)
+	return fmt.Sprintf(localizedText(language,
+		"%s %s：%d 次请求（成功 %d，失败 %d），%d tokens，积分 %.2f，费用 ¥%.2f。",
+		"%s %s: %d requests (%d succeeded, %d failed), %d tokens, credit %.2f, cost CNY %.2f.",
+		"%s %s：%d 次請求（成功 %d，失敗 %d），%d tokens，積分 %.2f，費用 ¥%.2f。"),
+		label, period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+}
+
+func joinedReasons(reasons []string, language string) string {
+	zh := map[string]string{
+		"need_relogin":       "需要重新登录",
+		"auto_disabled":      "自动停用",
+		"cooling":            "冷却中",
+		"consecutive_errors": "连续错误",
+	}
+	hant := map[string]string{
+		"need_relogin":       "需要重新登入",
+		"auto_disabled":      "自動停用",
+		"cooling":            "冷卻中",
+		"consecutive_errors": "連續錯誤",
+	}
+	out := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		label := ""
+		switch language {
+		case "zh":
+			label = zh[reason]
+		case "zh-Hant":
+			label = hant[reason]
+		}
+		if label != "" {
+			out = append(out, label)
+		} else {
+			out = append(out, reason)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func usageRecordOutcome(in usage.RecordInput) string {

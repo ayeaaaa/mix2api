@@ -97,6 +97,9 @@ type Options struct {
 	// Usage supplies the previous local day/week/month windows for usage
 	// summaries. Nil disables summaries.
 	Usage UsageAnalytics
+	// Language returns the instance default panel language. Notifications use
+	// it for human-readable titles and bodies; machine fields stay unchanged.
+	Language func() string
 
 	// TelegramBaseURL and PushPlusURL are test seams; empty values use the
 	// production endpoints.
@@ -201,6 +204,19 @@ func (s *Service) currentConfig() Config {
 	return cfg
 }
 
+// language follows the instance's panel language. Per-browser overrides are
+// intentionally not used because one outbound message has one language.
+func (s *Service) language() string {
+	if s == nil || s.opts.Language == nil {
+		return "zh"
+	}
+	language := strings.TrimSpace(s.opts.Language())
+	if language == "" {
+		return "zh"
+	}
+	return notificationLanguage(language)
+}
+
 // View returns the masked panel view.
 func (s *Service) View() map[string]any {
 	return s.currentConfig().View()
@@ -272,15 +288,17 @@ func (s *Service) Test(ctx context.Context, channel string) error {
 		names = []string{name}
 	}
 	now := s.opts.Now()
+	language := s.language()
 	message := Message{
 		ID:       newMessageID(now),
 		Event:    "test",
 		Severity: "info",
-		Title:    "Test notification",
-		Body:     fmt.Sprintf("This is a test notification from %s.", cfg.NodeName),
+		Title:    localizedText(language, "通知测试", "Test notification", "通知測試"),
+		Body:     fmt.Sprintf(localizedText(language, "这是一条来自 %s 的测试通知。", "This is a test notification from %s.", "這是一則來自 %s 的測試通知。"), cfg.NodeName),
 		Node:     cfg.NodeName,
 		TS:       now,
 		Data:     map[string]any{"channel": name},
+		Language: language,
 	}
 	var failures []error
 	testCtx, cancel := context.WithTimeout(ctx, testSendTimeout)
@@ -530,6 +548,7 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 		Node:     cfg.NodeName,
 		TS:       now,
 		Data:     data,
+		Language: s.language(),
 	}
 	records := make([]DeliveryRecord, 0, len(names))
 	sentChannels := make([]string, 0, len(names))

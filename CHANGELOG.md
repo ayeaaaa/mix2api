@@ -3,6 +3,37 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 新增
+
+- 通知标题、正文、邮件主题和测试消息现在跟随面板实例默认语言（中文 /
+  繁體中文 / English）；Webhook 的 `event`、`severity` 和 `data` 字段名保持
+  英文兼容。
+- 补齐「繁體中文」通知文案：账号、积分、任务、请求错误率和用量汇总的标题与
+  正文均使用繁体中文，不再简繁混排。
+
+#### 验证
+
+- `make check`、`make race` 通过；dashboard JS 22/22。
+
+### English
+
+#### Added
+
+- Notification titles, bodies, email subjects and test messages now follow the
+  instance default panel language (Chinese / Traditional Chinese / English);
+  the webhook `event`, `severity` and `data` field names remain English for
+  compatibility.
+- Completed the Traditional Chinese notification copy for account, credit, job,
+  request-error and usage-summary titles and bodies; no mixed scripts.
+
+#### Verification
+
+- `make check` and `make race` pass; dashboard JS suites 22/22.
+
 ## [2.10.1] - 2026-11-29
 
 ### 中文
