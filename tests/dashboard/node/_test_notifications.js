@@ -40,6 +40,9 @@ assert.ok(/'automation',\s*'notifications',\s*'stability'/.test(script),
   'NEXT_SETTINGS_GROUP_ORDER must place notifications between automation and stability');
 assert.ok(/notifications:\s*\{[\s\S]{0,220}?items:\s*\['通知/.test(script),
   'NEXT_SETTINGS_GROUPS.notifications is missing its 通知 item');
+assert.ok(html.includes(
+  'html[data-ui="next"] #pageSettings:not(.page-nav-on) > .page-nav-body{display:block!important}'),
+  'single-section settings groups must keep the settings content visible');
 
 const testAllMatch = html.match(
   /<button[^>]*onclick="testNotificationChannel\('all', this\)"[^>]*>([^<]*)</);
