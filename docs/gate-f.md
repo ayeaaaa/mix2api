@@ -415,6 +415,13 @@ persistent 15-minute attempt backoff after failed deliveries. `make check`,
 `092ddf4`; evidence: `docs/smoke/2026-11-29-release-2.10.0.md`. No media or
 Windows SCM gate changed.
 
+**v2.10.1 addendum:** fixes settings groups with a single visible section (such
+as Notifications) collapsing the whole settings page; the content wrapper stays
+visible when `page-nav-on` is absent. A dashboard regression assertion and the
+synchronized digest/oracle cover it. `make check`, `make race`, and the 22/22
+dashboard JS harness pass. Published as `v2.10.1` at `a0ca166`; evidence:
+`docs/smoke/2026-11-29-release-2.10.1.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
