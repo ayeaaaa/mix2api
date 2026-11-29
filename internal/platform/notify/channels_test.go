@@ -501,3 +501,39 @@ func TestDefaultSMTPSendAlwaysUsesDeadline(t *testing.T) {
 		})
 	}
 }
+
+func TestNotificationTraditionalChineseCopy(t *testing.T) {
+	msg := testMessage()
+	msg.Language = "zh-Hant"
+	msg.Title = "帳號離線"
+	msg.Severity = "error"
+	text := formatMessageText(msg)
+	for _, want := range []string{
+		"事件: " + EventAccountOffline,
+		"級別: 錯誤",
+		"節點: node-a",
+		"時間: 2026-11-29 09:30:00",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("zh-Hant message = %q, want %q", text, want)
+		}
+	}
+	for _, unwanted := range []string{"级别", "错误", "节点", "时间"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("zh-Hant message contains simplified label %q: %q", unwanted, text)
+		}
+	}
+	if got := localizedSeverity("zh-Hant", "error"); got != "錯誤" {
+		t.Fatalf("zh-Hant severity = %q, want 錯誤", got)
+	}
+	if got := summaryTitle("daily", "zh-Hant"); got != "每日用量彙總" {
+		t.Fatalf("zh-Hant daily title = %q", got)
+	}
+	body := summaryBody("daily", "2026-11-28", usageTotals{Succeeded: 1, Failed: 2, Tokens: 3, Credit: 4.5, Cost: 6.7}, "zh-Hant")
+	if !strings.Contains(body, "次請求") || !strings.Contains(body, "失敗") || strings.Contains(body, "次请求") {
+		t.Fatalf("zh-Hant summary body = %q", body)
+	}
+	if got := joinedReasons([]string{"need_relogin", "auto_disabled", "cooling", "consecutive_errors"}, "zh-Hant"); got != "需要重新登入, 自動停用, 冷卻中, 連續錯誤" {
+		t.Fatalf("zh-Hant reasons = %q", got)
+	}
+}

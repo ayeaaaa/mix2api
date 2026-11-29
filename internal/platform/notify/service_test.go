@@ -733,3 +733,36 @@ func TestServiceStatusIsJSONSafe(t *testing.T) {
 		t.Fatalf("enabled = %#v", status["enabled"])
 	}
 }
+
+func TestServiceTestFollowsTraditionalChinese(t *testing.T) {
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	svc := NewService(Options{
+		AccountsDir:     t.TempDir(),
+		TelegramBaseURL: server.URL,
+		Language:        func() string { return "zh-Hant" },
+	})
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"channels": map[string]any{
+			"telegram": map[string]any{"enabled": true, "token": "test-token", "chat_id": "chat"},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := svc.Test(context.Background(), ChannelTelegram); err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{"通知測試", "事件: test", "這是一則來自"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("zh-Hant telegram test body = %s, want %q", text, want)
+		}
+	}
+	if strings.Contains(text, "通知测试") || strings.Contains(text, "这是一条来自") {
+		t.Fatalf("zh-Hant telegram test body contains simplified copy: %s", text)
+	}
+}

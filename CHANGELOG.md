@@ -12,6 +12,8 @@ Keep a Changelog and the project uses semantic versioning.
 - 通知标题、正文、邮件主题和测试消息现在跟随面板实例默认语言（中文 /
   繁體中文 / English）；Webhook 的 `event`、`severity` 和 `data` 字段名保持
   英文兼容。
+- 补齐「繁體中文」通知文案：账号、积分、任务、请求错误率和用量汇总的标题与
+  正文均使用繁体中文，不再简繁混排。
 
 #### 验证
 
@@ -25,6 +27,8 @@ Keep a Changelog and the project uses semantic versioning.
   instance default panel language (Chinese / Traditional Chinese / English);
   the webhook `event`, `severity` and `data` field names remain English for
   compatibility.
+- Completed the Traditional Chinese notification copy for account, credit, job,
+  request-error and usage-summary titles and bodies; no mixed scripts.
 
 #### Verification
 

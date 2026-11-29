@@ -119,7 +119,7 @@ func formatMessageText(msg Message) string {
 	if lang != "en" {
 		eventLabel, severityLabelText, nodeLabel, timeLabel = "事件", "级别", "节点", "时间"
 		if lang == "zh-Hant" {
-			severityLabelText, nodeLabel = "級別", "節點"
+			severityLabelText, nodeLabel, timeLabel = "級別", "節點", "時間"
 		}
 	}
 	lines := make([]string, 0, 6)
@@ -130,7 +130,7 @@ func formatMessageText(msg Message) string {
 		lines = append(lines, eventLabel+": "+msg.Event)
 	}
 	if msg.Severity != "" {
-		lines = append(lines, severityLabelText+": "+msg.Severity)
+		lines = append(lines, severityLabelText+": "+localizedSeverity(lang, msg.Severity))
 	}
 	if msg.Body != "" {
 		lines = append(lines, msg.Body)
@@ -161,11 +161,20 @@ func notificationLanguage(language string) string {
 	}
 }
 
-func localizedText(language, zh, en string) string {
-	if language == "zh" || language == "zh-Hant" {
+// localizedText picks a human-readable string. The optional hant argument is
+// the Traditional Chinese variant; when omitted, zh-Hant falls back to zh.
+func localizedText(language, zh, en string, hant ...string) string {
+	switch language {
+	case "zh":
 		return zh
+	case "zh-Hant":
+		if len(hant) > 0 && strings.TrimSpace(hant[0]) != "" {
+			return hant[0]
+		}
+		return zh
+	default:
+		return en
 	}
-	return en
 }
 
 func localizedSeverity(language, severity string) string {
@@ -178,6 +187,9 @@ func localizedSeverity(language, severity string) string {
 	case "warning":
 		return "警告"
 	case "error":
+		if language == "zh-Hant" {
+			return "錯誤"
+		}
 		return "错误"
 	default:
 		return severity
