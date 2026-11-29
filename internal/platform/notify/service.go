@@ -23,12 +23,35 @@ const (
 var channelOrder = []string{ChannelTelegram, ChannelEmail, ChannelWebhook, ChannelPushPlus}
 
 // queuedEvent carries a notification, its bounded service-level retry attempt,
-// and the channel subset a retry should target. A nil channels map means every
-// enabled channel.
+// the channel subset a retry should target, and an optional monitor claim. A
+// nil channels map means every enabled channel; a nil claim means an ordinary
+// Notify event.
 type queuedEvent struct {
 	event    Event
 	attempt  int
 	channels map[string]bool
+	claim    *monitorClaim
+}
+
+// monitorClaim is the delivery acknowledgement contract for monitor-originated
+// events. Dedupe keys and the summary period are persisted only after at least
+// one channel accepts the message; total failure releases the claim so the next
+// monitor tick retries.
+type monitorClaim struct {
+	keys          []string
+	summaryKind   string
+	summaryPeriod string
+}
+
+func (c *monitorClaim) guardKeys() []string {
+	if c == nil {
+		return nil
+	}
+	out := append([]string(nil), c.keys...)
+	if c.summaryKind != "" {
+		out = append(out, "summary:"+c.summaryKind+":"+c.summaryPeriod)
+	}
+	return out
 }
 
 // Event is one notification request. DedupeKey is required for cooldown
@@ -92,6 +115,11 @@ type Service struct {
 	monitorMu    sync.Mutex
 	errorMu      sync.Mutex
 	errorSamples []errorSample
+
+	inflightMu sync.Mutex
+	inflight   map[string]bool
+
+	monitorWG sync.WaitGroup
 
 	runMu         sync.Mutex
 	runCtx        context.Context
@@ -264,6 +292,10 @@ func (s *Service) Notify(event Event) {
 // enqueue is the shared enqueue primitive. Monitors use its boolean result to
 // decide whether to claim their persistent dedupe key.
 func (s *Service) enqueue(event Event) bool {
+	return s.enqueueClaimed(event, nil)
+}
+
+func (s *Service) enqueueClaimed(event Event, claim *monitorClaim) bool {
 	if s == nil || strings.TrimSpace(event.Type) == "" {
 		return false
 	}
@@ -280,7 +312,7 @@ func (s *Service) enqueue(event Event) bool {
 		return false
 	}
 	select {
-	case s.queue <- queuedEvent{event: event}:
+	case s.queue <- queuedEvent{event: event, claim: claim}:
 		return true
 	default:
 		s.logf("notify: event queue full, dropping %s", event.Type)
@@ -306,6 +338,7 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	s.startMonitors(ctx)
 	<-ctx.Done()
+	s.monitorWG.Wait()
 }
 
 func (s *Service) maybeStartWorker() {
@@ -347,8 +380,15 @@ func (s *Service) startWorker(ctx context.Context) {
 // processJob delivers one event and schedules up to maxDeliveryAttempts
 // bounded retries when any channel failed. Successful channels are marked
 // deduped per channel, so retries only reach channels that have not succeeded.
+// A monitor claim is acknowledged after at least one channel accepted the
+// message and released when every attempt failed.
 func (s *Service) processJob(ctx context.Context, job queuedEvent) {
-	failed, failedChannels := s.deliverChannels(ctx, job.event, job.channels)
+	failed, failedChannels, delivered := s.deliverChannels(ctx, job.event, job.channels)
+	if delivered {
+		s.ackMonitorClaim(job.claim)
+	} else if !failed || job.attempt+1 >= maxDeliveryAttempts {
+		s.releaseMonitorClaim(job.claim)
+	}
 	if !failed || job.attempt+1 >= maxDeliveryAttempts {
 		return
 	}
@@ -356,20 +396,26 @@ func (s *Service) processJob(ctx context.Context, job queuedEvent) {
 	for _, name := range failedChannels {
 		retryChannels[name] = true
 	}
+	retryClaim := job.claim
+	if delivered {
+		retryClaim = nil
+	}
 	delay := time.Duration(job.attempt+1) * s.opts.RetryDelay
 	go func() {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
+			s.releaseMonitorClaim(job.claim)
 			return
 		case <-timer.C:
 		}
-		retry := queuedEvent{event: job.event, attempt: job.attempt + 1, channels: retryChannels}
+		retry := queuedEvent{event: job.event, attempt: job.attempt + 1, channels: retryChannels, claim: retryClaim}
 		select {
 		case s.queue <- retry:
 		default:
 			s.logf("notify: retry queue full, dropping %s", job.event.Type)
+			s.releaseMonitorClaim(job.claim)
 		}
 	}()
 }
@@ -377,32 +423,33 @@ func (s *Service) processJob(ctx context.Context, job queuedEvent) {
 // deliver sends one event to every enabled channel that is not already inside
 // its own dedupe window.
 func (s *Service) deliver(ctx context.Context, event Event) bool {
-	failed, _ := s.deliverChannels(ctx, event, nil)
+	failed, _, _ := s.deliverChannels(ctx, event, nil)
 	return failed
 }
 
 // deliverChannels is the internal delivery primitive. A non-nil only map
 // limits this attempt to the named channels (used by retries); it returns the
-// failed channels so the worker can retry exactly those.
-func (s *Service) deliverChannels(ctx context.Context, event Event, only map[string]bool) (bool, []string) {
+// failed channels so the worker can retry exactly those, and whether at least
+// one channel accepted the message.
+func (s *Service) deliverChannels(ctx context.Context, event Event, only map[string]bool) (bool, []string, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		s.logf("notify: load config: %v", err)
-		return false, nil
+		return false, nil, false
 	}
 	if !cfg.Enabled {
-		return false, nil
+		return false, nil, false
 	}
 	rule, ok := cfg.Events.For(event.Type)
 	if !ok {
 		s.logf("notify: unknown event type %q", event.Type)
-		return false, nil
+		return false, nil, false
 	}
 	if !rule.Enabled {
-		return false, nil
+		return false, nil, false
 	}
 	now := s.opts.Now()
 	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
@@ -428,7 +475,7 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 	}
 	if len(names) == 0 {
 		s.logf("notify: no enabled channels for %s", event.Type)
-		return false, nil
+		return false, nil, false
 	}
 	severity := event.Severity
 	if severity == "" {
@@ -499,7 +546,7 @@ func (s *Service) deliverChannels(ctx context.Context, event Event, only map[str
 	if saveErr != nil {
 		s.logf("notify: save state: %v", saveErr)
 	}
-	return len(failedChannels) > 0, failedChannels
+	return len(failedChannels) > 0, failedChannels, len(sentChannels) > 0
 }
 
 // dedupeFresh reports whether the event was already delivered to channel

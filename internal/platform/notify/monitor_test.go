@@ -3,8 +3,11 @@ package notify
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,15 +104,43 @@ func enableMonitorNotifications(t *testing.T, svc *Service, extra map[string]any
 
 func drainMonitorEvents(t *testing.T, svc *Service) []Event {
 	t.Helper()
-	var events []Event
+	queued := drainQueuedMonitorEvents(t, svc)
+	events := make([]Event, 0, len(queued))
+	for _, item := range queued {
+		events = append(events, item.event)
+	}
+	// A drained queue in a unit test stands in for a successful worker send:
+	// acknowledgement persists the monitor keys and summary period.
+	acknowledgeQueuedMonitorEvents(t, svc, queued)
+	return events
+}
+
+func drainQueuedMonitorEvents(t *testing.T, svc *Service) []queuedEvent {
+	t.Helper()
+	var events []queuedEvent
 	for {
 		select {
 		case item := <-svc.queue:
-			events = append(events, item.event)
+			events = append(events, item)
 		default:
 			return events
 		}
 	}
+}
+
+// acknowledgeQueuedMonitorEvents simulates the worker's successful delivery
+// acknowledgement without a live channel.
+func acknowledgeQueuedMonitorEvents(t *testing.T, svc *Service, events []queuedEvent) {
+	t.Helper()
+	for _, item := range events {
+		svc.ackMonitorClaim(item.claim)
+	}
+}
+
+func monitorInflightHas(svc *Service, key string) bool {
+	svc.inflightMu.Lock()
+	defer svc.inflightMu.Unlock()
+	return svc.inflight[key]
 }
 
 func monitorStateKeys(t *testing.T, svc *Service) map[string]int64 {
@@ -193,7 +224,7 @@ func TestMonitorAccountsBatchAndRecovery(t *testing.T) {
 	}
 
 	keys := monitorStateKeys(t, svc)
-	for _, prefix := range []string{"account_offline:offline-a:", "account_offline:offline-b:", "account_abnormal:abnormal-d:"} {
+	for _, prefix := range []string{"account_offline:workbuddy:intl:offline-a:", "account_offline:workbuddy:intl:offline-b:", "account_abnormal:workbuddy:intl:abnormal-d:"} {
 		if !hasStateKeyPrefix(keys, prefix) {
 			t.Fatalf("dedupe key %q missing: %#v", prefix, keys)
 		}
@@ -211,7 +242,7 @@ func TestMonitorAccountsBatchAndRecovery(t *testing.T) {
 		t.Fatalf("healthy scan emitted events: %#v", events)
 	}
 	keys = monitorStateKeys(t, svc)
-	for _, prefix := range []string{"account_offline:offline-a:", "account_offline:offline-b:", "account_abnormal:abnormal-d:"} {
+	for _, prefix := range []string{"account_offline:workbuddy:intl:offline-a:", "account_offline:workbuddy:intl:offline-b:", "account_abnormal:workbuddy:intl:abnormal-d:"} {
 		if hasStateKeyPrefix(keys, prefix) {
 			t.Fatalf("dedupe key %q survived recovery: %#v", prefix, keys)
 		}
@@ -276,7 +307,7 @@ func TestMonitorLowCreditsUsesRemainRatio(t *testing.T) {
 	}
 
 	keys := monitorStateKeys(t, svc)
-	for _, prefix := range []string{"low_credits:low-a:", "low_credits:low-e:", "low_credits:empty-b:"} {
+	for _, prefix := range []string{"low_credits:codearts:cn:low-a:", "low_credits:codearts:cn:low-e:", "low_credits:codearts:cn:empty-b:"} {
 		if !hasStateKeyPrefix(keys, prefix) {
 			t.Fatalf("low credits dedupe %q missing: %#v", prefix, keys)
 		}
@@ -289,10 +320,10 @@ func TestMonitorLowCreditsUsesRemainRatio(t *testing.T) {
 		t.Fatalf("still-deduped low credits emitted: %#v", events)
 	}
 	keys = monitorStateKeys(t, svc)
-	if hasStateKeyPrefix(keys, "low_credits:low-a:") {
+	if hasStateKeyPrefix(keys, "low_credits:codearts:cn:low-a:") {
 		t.Fatalf("recovered low credit key survived: %#v", keys)
 	}
-	if !hasStateKeyPrefix(keys, "low_credits:low-e:") {
+	if !hasStateKeyPrefix(keys, "low_credits:codearts:cn:low-e:") {
 		t.Fatalf("unrelated low credit key was cleared: %#v", keys)
 	}
 }
@@ -581,6 +612,316 @@ func TestMonitorSummariesSendLatestDuePeriodOnly(t *testing.T) {
 	}
 	if got := svc.LastSummary("monthly"); got != "2026-11" {
 		t.Fatalf("advanced monthly last summary = %q", got)
+	}
+}
+
+// monitorBlockingProvider blocks until its call context is canceled, then
+// pauses briefly before returning, making monitor-loop shutdown observable.
+type monitorBlockingProvider struct {
+	*monitorProviderStub
+	started chan struct{}
+	stopped chan struct{}
+	once    sync.Once
+}
+
+func (p *monitorBlockingProvider) NotificationAccounts(ctx context.Context) ([]providers.NotificationAccount, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	time.Sleep(100 * time.Millisecond)
+	close(p.stopped)
+	return nil, ctx.Err()
+}
+
+func TestMonitorSummariesRespectDisabledSchedules(t *testing.T) {
+	for _, disabled := range []string{"daily", "weekly", "monthly"} {
+		t.Run(disabled, func(t *testing.T) {
+			now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+			analytics := &fakeUsageAnalytics{payload: map[string]any{
+				"summary": map[string]any{"window": map[string]any{"requests": int64(1), "errors": int64(0)}},
+			}}
+			svc := NewService(Options{
+				AccountsDir: t.TempDir(),
+				Usage:       analytics,
+				QueueSize:   8,
+				Now:         func() time.Time { return now },
+			})
+			enableMonitorNotifications(t, svc, map[string]any{
+				"summaries": map[string]any{
+					disabled: map[string]any{"enabled": false},
+				},
+			})
+
+			svc.CheckSummaries(context.Background())
+			events := drainMonitorEvents(t, svc)
+			if len(events) != 2 {
+				t.Fatalf("events = %d, want the two enabled summaries: %#v", len(events), events)
+			}
+			for _, event := range events {
+				if kind, _ := event.Data["kind"].(string); kind == disabled {
+					t.Fatalf("disabled %s summary was sent: %#v", disabled, event)
+				}
+			}
+			if got := analytics.callCount(); got != 2 {
+				t.Fatalf("analytics calls = %d, want 2 for enabled summaries", got)
+			}
+		})
+	}
+}
+
+func TestMonitorAccountBatchOnlyQueuesNewFindings(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{
+			{UID: "acct-b", Realm: "intl", Disabled: true},
+			{UID: "acct-c", Realm: "intl", Disabled: true},
+		},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	// B was already delivered recently; C is a brand-new failure in the same
+	// poll and must not be dropped with B's cooldown.
+	svc.markDedupeKeys([]string{"account_offline:workbuddy:intl:acct-b:auto_disabled"}, now)
+	svc.CheckAccounts(context.Background())
+	events := drainQueuedMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want one event for the new account", len(events))
+	}
+	event := events[0].event
+	if got := intField(event.Data["count"]); got != 1 {
+		t.Fatalf("batch count = %v, want 1", event.Data["count"])
+	}
+	if !strings.Contains(event.Body, "acct-c") || strings.Contains(event.Body, "acct-b") {
+		t.Fatalf("batch body = %q, want only acct-c", event.Body)
+	}
+	if events[0].claim == nil {
+		t.Fatal("monitor event has no delivery claim")
+	}
+	wantKey := "account_offline:workbuddy:intl:acct-c:auto_disabled"
+	if len(events[0].claim.keys) != 1 || events[0].claim.keys[0] != wantKey {
+		t.Fatalf("claim keys = %#v, want [%s]", events[0].claim.keys, wantKey)
+	}
+}
+
+func TestMonitorDeliveryFailureRetriesNextCheck(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	var attempts atomic.Int32
+	var healthy atomic.Bool
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if !healthy.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "acct-a", Realm: "intl", Disabled: true}},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		QueueSize:   8,
+		RetryDelay:  time.Millisecond,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"channels": map[string]any{
+			"webhook": map[string]any{"enabled": true, "url": receiver.URL},
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.startWorker(ctx)
+
+	key := "account_offline:workbuddy:intl:acct-a:auto_disabled"
+	svc.CheckAccounts(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 9 })
+	waitFor(t, 2*time.Second, func() bool { return !monitorInflightHas(svc, key) })
+	if keys := monitorStateKeys(t, svc); len(keys) != 0 {
+		t.Fatalf("failed delivery persisted dedupe keys: %#v", keys)
+	}
+
+	healthy.Store(true)
+	svc.CheckAccounts(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 10 })
+	waitFor(t, 2*time.Second, func() bool {
+		return hasStateKeyPrefix(monitorStateKeys(t, svc), "account_offline:workbuddy:intl:acct-a:")
+	})
+}
+
+func TestMonitorRunWaitsForMonitorLoops(t *testing.T) {
+	provider := &monitorBlockingProvider{
+		monitorProviderStub: &monitorProviderStub{id: "workbuddy", realm: "intl"},
+		started:             make(chan struct{}),
+		stopped:             make(chan struct{}),
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		Now:         func() time.Time { return time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local) },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		svc.Run(ctx)
+		close(done)
+	}()
+	select {
+	case <-provider.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("account monitor did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+	select {
+	case <-provider.stopped:
+	default:
+		t.Fatal("Run returned before the monitor goroutine exited")
+	}
+}
+
+func TestMonitorHonorsCanceledContext(t *testing.T) {
+	provider := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "acct-a", Realm: "intl", Disabled: true}},
+	}
+	analytics := &fakeUsageAnalytics{payload: map[string]any{"summary": map[string]any{"window": map[string]any{}}}}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		Usage:       analytics,
+		Now:         func() time.Time { return time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local) },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	svc.CheckAccounts(ctx)
+	if provider.calls != 0 {
+		t.Fatalf("canceled account check called provider %d times", provider.calls)
+	}
+	svc.CheckSummaries(ctx)
+	if got := analytics.callCount(); got != 0 {
+		t.Fatalf("canceled summary check called analytics %d times", got)
+	}
+}
+
+func TestMonitorSummaryMarkerWaitsForDelivery(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	var attempts atomic.Int32
+	var healthy atomic.Bool
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if !healthy.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+
+	analytics := &fakeUsageAnalytics{payload: map[string]any{
+		"summary": map[string]any{"window": map[string]any{"requests": int64(1), "errors": int64(0)}},
+	}}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Usage:       analytics,
+		QueueSize:   8,
+		RetryDelay:  time.Millisecond,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, map[string]any{
+		"channels": map[string]any{
+			"webhook": map[string]any{"enabled": true, "url": receiver.URL},
+		},
+		"summaries": map[string]any{
+			"weekly":  map[string]any{"enabled": false},
+			"monthly": map[string]any{"enabled": false},
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.startWorker(ctx)
+
+	svc.CheckSummaries(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 9 })
+	waitFor(t, 2*time.Second, func() bool { return !monitorInflightHas(svc, "summary:daily:2026-11-28") })
+	if got := svc.LastSummary("daily"); got != "" {
+		t.Fatalf("failed summary persisted marker %q", got)
+	}
+
+	healthy.Store(true)
+	svc.CheckSummaries(context.Background())
+	waitFor(t, 3*time.Second, func() bool { return attempts.Load() >= 10 })
+	waitFor(t, 2*time.Second, func() bool { return svc.LastSummary("daily") == "2026-11-28" })
+	if got := analytics.callCount(); got != 2 {
+		t.Fatalf("analytics calls = %d, want retry to re-run the window", got)
+	}
+}
+
+func TestMonitorAccountIdentityIncludesProviderAndRealm(t *testing.T) {
+	now := time.Date(2026, 11, 29, 10, 0, 0, 0, time.Local)
+	first := &monitorProviderStub{
+		id: "workbuddy", realm: "intl",
+		accounts: []providers.NotificationAccount{{UID: "shared", Realm: "intl", Disabled: true}},
+	}
+	second := &monitorProviderStub{
+		id: "codearts", realm: "cn",
+		accounts: []providers.NotificationAccount{{UID: "shared", Realm: "cn", Disabled: true}},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{first, second},
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	svc.CheckAccounts(context.Background())
+	events := drainQueuedMonitorEvents(t, svc)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want one batched offline event", len(events))
+	}
+	if got := intField(events[0].event.Data["count"]); got != 2 {
+		t.Fatalf("batch count = %v, want 2 distinct providers", events[0].event.Data["count"])
+	}
+	accounts, _ := events[0].event.Data["accounts"].([]map[string]any)
+	if len(accounts) != 2 {
+		t.Fatalf("accounts = %#v", events[0].event.Data["accounts"])
+	}
+	providersSeen := map[string]bool{}
+	for _, account := range accounts {
+		providerID, _ := account["provider"].(string)
+		realm, _ := account["realm"].(string)
+		providersSeen[providerID+"/"+realm] = true
+	}
+	if !providersSeen["workbuddy/intl"] || !providersSeen["codearts/cn"] {
+		t.Fatalf("event accounts lack provider identity: %#v", accounts)
+	}
+	if events[0].claim == nil {
+		t.Fatal("monitor event has no delivery claim")
+	}
+	keys := map[string]bool{}
+	for _, key := range events[0].claim.keys {
+		keys[key] = true
+	}
+	if !keys["account_offline:workbuddy:intl:shared:auto_disabled"] ||
+		!keys["account_offline:codearts:cn:shared:auto_disabled"] {
+		t.Fatalf("claim keys do not separate providers: %#v", events[0].claim.keys)
 	}
 }
 

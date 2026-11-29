@@ -20,6 +20,11 @@ const (
 	accountMonitorInterval = 2 * time.Minute
 	summaryMonitorInterval = time.Minute
 	maxAccountEntries      = 10
+
+	// Per-call bounds keep a stuck provider snapshot or analytics scan from
+	// holding monitor shutdown open indefinitely.
+	accountCheckTimeout = 10 * time.Second
+	summaryCheckTimeout = 30 * time.Second
 )
 
 // UsageAnalytics is the narrow usage-service view the summary monitor needs.
@@ -40,6 +45,8 @@ type errorSample struct {
 type accountFinding struct {
 	account  providers.NotificationAccount
 	identity string
+	provider string
+	realm    string
 	reasons  []string
 }
 
@@ -63,7 +70,9 @@ func (s *Service) startMonitors(ctx context.Context) {
 	}
 	s.monitorStart = true
 	s.runMu.Unlock()
+	s.monitorWG.Add(2)
 	go func() {
+		defer s.monitorWG.Done()
 		s.CheckAccounts(ctx)
 		ticker := time.NewTicker(accountMonitorInterval)
 		defer ticker.Stop()
@@ -77,6 +86,7 @@ func (s *Service) startMonitors(ctx context.Context) {
 		}
 	}()
 	go func() {
+		defer s.monitorWG.Done()
 		s.CheckSummaries(ctx)
 		ticker := time.NewTicker(summaryMonitorInterval)
 		defer ticker.Stop()
@@ -102,6 +112,9 @@ func (s *Service) CheckAccounts(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return
+	}
 	now := s.now()
 	var offline, abnormal []accountFinding
 	var lowCredits, exhausted []creditFinding
@@ -110,35 +123,50 @@ func (s *Service) CheckAccounts(ctx context.Context) {
 		if !ok || source == nil {
 			continue
 		}
-		accounts, err := source.NotificationAccounts(ctx)
+		providerID, providerRealm := "", ""
+		if provider != nil {
+			providerID = strings.TrimSpace(provider.ID())
+			providerRealm = strings.TrimSpace(provider.Realm())
+		}
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, accountCheckTimeout)
+		accounts, err := source.NotificationAccounts(callCtx)
+		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return
+		}
 		if err != nil {
 			// A failed snapshot is not evidence of recovery; keep every
 			// account's dedupe key untouched.
-			id := ""
-			if provider != nil {
-				id = provider.ID()
-			}
-			s.logf("notify: account snapshot %s: %v", id, err)
+			s.logf("notify: account snapshot %s: %v", providerID, err)
 			continue
 		}
 		for _, account := range accounts {
-			identity := accountIdentity(account)
+			identity := accountIdentity(providerID, providerRealm, account)
 			if identity == "" {
 				continue
 			}
 			offlineReasons := offlineReasons(account)
 			if len(offlineReasons) > 0 {
-				offline = append(offline, accountFinding{account: account, identity: identity, reasons: offlineReasons})
+				offline = append(offline, accountFinding{
+					account: account, identity: identity, provider: providerID,
+					realm: providerRealm, reasons: offlineReasons,
+				})
 			} else {
 				s.ClearDedupe(EventAccountOffline + ":" + identity)
 			}
 			abnormalReasons := abnormalReasons(account)
 			if len(abnormalReasons) > 0 {
-				abnormal = append(abnormal, accountFinding{account: account, identity: identity, reasons: abnormalReasons})
+				abnormal = append(abnormal, accountFinding{
+					account: account, identity: identity, provider: providerID,
+					realm: providerRealm, reasons: abnormalReasons,
+				})
 			} else {
 				s.ClearDedupe(EventAccountAbnormal + ":" + identity)
 			}
-			low, out := s.creditFindings(account, identity, cfg)
+			low, out := s.creditFindings(providerID, providerRealm, account, identity, cfg)
 			if low != nil {
 				lowCredits = append(lowCredits, *low)
 			}
@@ -146,6 +174,9 @@ func (s *Service) CheckAccounts(ctx context.Context) {
 				exhausted = append(exhausted, *out)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return
 	}
 	if len(offline) > 0 {
 		s.notifyAccountBatch(cfg, EventAccountOffline, "warning", offline, now)
@@ -162,7 +193,8 @@ func (s *Service) CheckAccounts(ctx context.Context) {
 }
 
 // CheckSummaries runs one local-time summary pass. Only the latest completed
-// period is eligible, so a restart cannot backfill a long history.
+// period is eligible, so a restart cannot backfill a long history. Period
+// markers are written only when at least one channel accepts the summary.
 func (s *Service) CheckSummaries(ctx context.Context) {
 	if s == nil {
 		return
@@ -177,6 +209,9 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return
+	}
 	now := s.now()
 	summaries := []struct {
 		kind     string
@@ -188,6 +223,12 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 		{"monthly", "Monthly usage summary", cfg.Summaries.Monthly},
 	}
 	for _, summary := range summaries {
+		if err := ctx.Err(); err != nil {
+			return
+		}
+		if !summary.schedule.Enabled {
+			continue
+		}
 		period, due := summaryPeriod(summary.kind, now, summary.schedule)
 		if !due {
 			continue
@@ -195,9 +236,18 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 		if s.LastSummary(summary.kind) == period.Key {
 			continue
 		}
-		payload, err := s.opts.Usage.Analytics(ctx, usage.AnalyticsOptions{
+		claim := &monitorClaim{summaryKind: summary.kind, summaryPeriod: period.Key}
+		if s.monitorClaimBlocked(claim, now, 0) {
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, summaryCheckTimeout)
+		payload, err := s.opts.Usage.Analytics(callCtx, usage.AnalyticsOptions{
 			Range: "custom", Since: &period.Start, Until: &period.End,
 		})
+		cancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return
+		}
 		if err != nil {
 			s.logf("notify: %s summary analytics: %v", summary.kind, err)
 			continue
@@ -221,9 +271,7 @@ func (s *Service) CheckSummaries(ctx context.Context) {
 				"cost_cny":     totals.Cost,
 			},
 		}
-		if s.queueMonitored(event, nil, now, 0) {
-			s.MarkSummary(summary.kind, period.Key)
-		}
+		s.queueMonitorEvent(event, claim, now, 0)
 	}
 }
 
@@ -293,7 +341,7 @@ func (s *Service) ObserveUsage(in usage.RecordInput) {
 		},
 	}
 	cooldown := time.Duration(cfg.Events.RequestErrors.DedupeMinutes) * time.Minute
-	s.queueMonitored(event, []string{EventRequestErrors}, now, cooldown)
+	s.queueMonitorEvent(event, &monitorClaim{keys: []string{EventRequestErrors}}, now, cooldown)
 }
 
 // WrapJob wraps a provider job so failures become notifications. Job identity
@@ -365,7 +413,7 @@ func (j *watchedJob) Run(ctx context.Context) error {
 		},
 	}
 	cooldown := time.Duration(cfg.Events.JobFailed.DedupeMinutes) * time.Minute
-	j.service.queueMonitored(event, []string{key}, j.service.now(), cooldown)
+	j.service.queueMonitorEvent(event, &monitorClaim{keys: []string{key}}, j.service.now(), cooldown)
 	return err
 }
 
@@ -444,16 +492,17 @@ func abnormalReasons(account providers.NotificationAccount) []string {
 	return uniqueSorted(reasons)
 }
 
-func accountIdentity(account providers.NotificationAccount) string {
-	if uid := strings.TrimSpace(account.UID); uid != "" {
-		return uid
+func accountIdentity(providerID, providerRealm string, account providers.NotificationAccount) string {
+	providerID = strings.TrimSpace(providerID)
+	providerRealm = strings.TrimSpace(providerRealm)
+	subject := strings.TrimSpace(account.UID)
+	if subject == "" {
+		subject = strings.Trim(strings.TrimSpace(account.Realm)+"/"+strings.TrimSpace(account.Nickname), "/")
 	}
-	fallback := strings.TrimSpace(account.Realm) + "/" + strings.TrimSpace(account.Nickname)
-	fallback = strings.Trim(fallback, "/")
-	if fallback != "" {
-		return fallback
+	if subject == "" {
+		subject = "account"
 	}
-	return "account"
+	return providerID + ":" + providerRealm + ":" + subject
 }
 
 func uniqueSorted(values []string) []string {
@@ -475,25 +524,41 @@ func (s *Service) notifyAccountBatch(cfg Config, eventType, severity string, fin
 	if !ok || !rule.Enabled || len(findings) == 0 {
 		return
 	}
-	sort.SliceStable(findings, func(i, k int) bool { return findings[i].identity < findings[k].identity })
+	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
+	s.monitorMu.Lock()
+	defer s.monitorMu.Unlock()
+
+	fresh := make([]accountFinding, 0, len(findings))
+	for _, finding := range findings {
+		key := eventType + ":" + finding.identity + ":" + strings.Join(finding.reasons, "+")
+		if s.monitorClaimBlocked(&monitorClaim{keys: []string{key}}, now, cooldown) {
+			continue
+		}
+		fresh = append(fresh, finding)
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	sort.SliceStable(fresh, func(i, k int) bool { return fresh[i].identity < fresh[k].identity })
 	label := "needs re-login or was disabled automatically"
 	title := "Account offline"
 	if eventType == EventAccountAbnormal {
 		label = "is cooling down or has consecutive errors"
 		title = "Account abnormal"
 	}
-	accounts := make([]map[string]any, 0, minInt(len(findings), maxAccountEntries))
-	lines := make([]string, 0, minInt(len(findings), maxAccountEntries))
-	keys := make([]string, 0, len(findings))
-	for i, finding := range findings {
+	accounts := make([]map[string]any, 0, minInt(len(fresh), maxAccountEntries))
+	lines := make([]string, 0, minInt(len(fresh), maxAccountEntries))
+	keys := make([]string, 0, len(fresh))
+	for i, finding := range fresh {
 		keys = append(keys, eventType+":"+finding.identity+":"+strings.Join(finding.reasons, "+"))
 		if i >= maxAccountEntries {
 			continue
 		}
 		entry := map[string]any{
-			"uid":      finding.identity,
+			"uid":      accountUID(finding),
 			"nickname": finding.account.Nickname,
-			"realm":    finding.account.Realm,
+			"provider": finding.provider,
+			"realm":    finding.realm,
 			"domain":   finding.account.Domain,
 			"reasons":  finding.reasons,
 		}
@@ -504,30 +569,38 @@ func (s *Service) notifyAccountBatch(cfg Config, eventType, severity string, fin
 			entry["reason"] = truncateText(reason, 200)
 		}
 		accounts = append(accounts, entry)
-		lines = append(lines, fmt.Sprintf("- %s (%s): %s", finding.identity, finding.account.Realm,
-			strings.Join(finding.reasons, ", ")))
+		lines = append(lines, fmt.Sprintf("- %s (%s/%s): %s", accountUID(finding), finding.provider,
+			finding.realm, strings.Join(finding.reasons, ", ")))
 	}
-	if extra := len(findings) - len(lines); extra > 0 {
+	if extra := len(fresh) - len(lines); extra > 0 {
 		lines = append(lines, fmt.Sprintf("... and %d more accounts", extra))
 	}
-	body := fmt.Sprintf("%d account(s) %s:\n%s", len(findings), label, strings.Join(lines, "\n"))
+	body := fmt.Sprintf("%d account(s) %s:\n%s", len(fresh), label, strings.Join(lines, "\n"))
 	event := Event{
 		Type:     eventType,
 		Severity: severity,
 		Title:    title,
 		Body:     body,
 		Data: map[string]any{
-			"count":    len(findings),
+			"count":    len(fresh),
 			"accounts": accounts,
 		},
 	}
-	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
-	s.queueMonitored(event, keys, now, cooldown)
+	s.queueMonitorClaimLocked(event, &monitorClaim{keys: keys}, now, cooldown)
+}
+
+func accountUID(finding accountFinding) string {
+	if uid := strings.TrimSpace(finding.account.UID); uid != "" {
+		return uid
+	}
+	return finding.identity
 }
 
 type creditFinding struct {
 	account  providers.NotificationAccount
 	identity string
+	provider string
+	realm    string
 	remain   float64
 	total    float64
 	percent  float64
@@ -536,7 +609,7 @@ type creditFinding struct {
 // creditFindings classifies one account and clears both dedupe keys once its
 // balance recovers above the configured percentage. A missing/zero total is
 // unknown, not exhausted, and is skipped entirely.
-func (s *Service) creditFindings(account providers.NotificationAccount, identity string, cfg Config) (*creditFinding, *creditFinding) {
+func (s *Service) creditFindings(providerID, providerRealm string, account providers.NotificationAccount, identity string, cfg Config) (*creditFinding, *creditFinding) {
 	if account.ManualDisabled {
 		return nil, nil
 	}
@@ -555,7 +628,10 @@ func (s *Service) creditFindings(account providers.NotificationAccount, identity
 	if !ok || !rule.Enabled {
 		return nil, nil
 	}
-	finding := creditFinding{account: account, identity: identity, remain: remain, total: total, percent: percent}
+	finding := creditFinding{
+		account: account, identity: identity, provider: providerID, realm: providerRealm,
+		remain: remain, total: total, percent: percent,
+	}
 	if remain <= 0 {
 		return nil, &finding
 	}
@@ -567,7 +643,22 @@ func (s *Service) notifyCreditBatch(cfg Config, level string, findings []creditF
 	if !ok || !rule.Enabled || len(findings) == 0 {
 		return
 	}
-	sort.SliceStable(findings, func(i, k int) bool { return findings[i].identity < findings[k].identity })
+	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
+	s.monitorMu.Lock()
+	defer s.monitorMu.Unlock()
+
+	fresh := make([]creditFinding, 0, len(findings))
+	for _, finding := range findings {
+		key := EventLowCredits + ":" + finding.identity + ":" + level
+		if s.monitorClaimBlocked(&monitorClaim{keys: []string{key}}, now, cooldown) {
+			continue
+		}
+		fresh = append(fresh, finding)
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	sort.SliceStable(fresh, func(i, k int) bool { return fresh[i].identity < fresh[k].identity })
 	severity := "warning"
 	title := "Low account credits"
 	label := "low credits"
@@ -576,25 +667,26 @@ func (s *Service) notifyCreditBatch(cfg Config, level string, findings []creditF
 		title = "Account credits exhausted"
 		label = "exhausted credits"
 	}
-	accounts := make([]map[string]any, 0, minInt(len(findings), maxAccountEntries))
-	lines := make([]string, 0, minInt(len(findings), maxAccountEntries))
-	keys := make([]string, 0, len(findings))
-	for i, finding := range findings {
+	accounts := make([]map[string]any, 0, minInt(len(fresh), maxAccountEntries))
+	lines := make([]string, 0, minInt(len(fresh), maxAccountEntries))
+	keys := make([]string, 0, len(fresh))
+	for i, finding := range fresh {
 		keys = append(keys, EventLowCredits+":"+finding.identity+":"+level)
 		if i >= maxAccountEntries {
 			continue
 		}
 		accounts = append(accounts, map[string]any{
-			"uid": finding.identity, "nickname": finding.account.Nickname, "realm": finding.account.Realm,
+			"uid": creditUID(finding), "nickname": finding.account.Nickname,
+			"provider": finding.provider, "realm": finding.realm,
 			"remain": finding.remain, "total": finding.total, "percent": finding.percent, "level": level,
 		})
-		lines = append(lines, fmt.Sprintf("- %s (%s): %.1f/%.1f (%.1f%%)",
-			finding.identity, finding.account.Realm, finding.remain, finding.total, finding.percent))
+		lines = append(lines, fmt.Sprintf("- %s (%s/%s): %.1f/%.1f (%.1f%%)", creditUID(finding),
+			finding.provider, finding.realm, finding.remain, finding.total, finding.percent))
 	}
-	if extra := len(findings) - len(lines); extra > 0 {
+	if extra := len(fresh) - len(lines); extra > 0 {
 		lines = append(lines, fmt.Sprintf("... and %d more accounts", extra))
 	}
-	body := fmt.Sprintf("%d account(s) have %s:\n%s", len(findings), label, strings.Join(lines, "\n"))
+	body := fmt.Sprintf("%d account(s) have %s:\n%s", len(fresh), label, strings.Join(lines, "\n"))
 	event := Event{
 		Type:     EventLowCredits,
 		Severity: severity,
@@ -602,33 +694,102 @@ func (s *Service) notifyCreditBatch(cfg Config, level string, findings []creditF
 		Body:     body,
 		Data: map[string]any{
 			"level":    level,
-			"count":    len(findings),
+			"count":    len(fresh),
 			"accounts": accounts,
 		},
 	}
-	cooldown := time.Duration(rule.DedupeMinutes) * time.Minute
-	s.queueMonitored(event, keys, now, cooldown)
+	s.queueMonitorClaimLocked(event, &monitorClaim{keys: keys}, now, cooldown)
 }
 
-// queueMonitored gates a monitor-originated event with a monitor-owned dedupe
-// key and queues it without a delivery DedupeKey. The key is claimed before the
-// asynchronous worker sends, so a persistent condition cannot fill the queue.
-func (s *Service) queueMonitored(event Event, keys []string, now time.Time, cooldown time.Duration) bool {
+func creditUID(finding creditFinding) string {
+	if uid := strings.TrimSpace(finding.account.UID); uid != "" {
+		return uid
+	}
+	return finding.identity
+}
+
+// queueMonitorEvent queues one monitor-originated event with a delivery
+// acknowledgement claim.
+func (s *Service) queueMonitorEvent(event Event, claim *monitorClaim, now time.Time, cooldown time.Duration) bool {
 	if s == nil {
 		return false
 	}
 	s.monitorMu.Lock()
 	defer s.monitorMu.Unlock()
-	if cooldown > 0 && len(keys) > 0 && s.dedupeKeysFresh(keys, now, cooldown) {
+	return s.queueMonitorClaimLocked(event, claim, now, cooldown)
+}
+
+// queueMonitorClaimLocked assumes monitorMu is held. The claim is registered as
+// inflight only after the queue accepted the event; the worker acknowledges it
+// after at least one channel succeeds.
+func (s *Service) queueMonitorClaimLocked(event Event, claim *monitorClaim, now time.Time, cooldown time.Duration) bool {
+	if s.monitorClaimBlocked(claim, now, cooldown) {
 		return false
 	}
-	if !s.enqueue(event) {
+	if !s.enqueueClaimed(event, claim) {
 		return false
 	}
-	if len(keys) > 0 {
-		s.markDedupeKeys(keys, now)
-	}
+	s.claimInflight(claim)
 	return true
+}
+
+// monitorClaimBlocked reports whether a claim is already inflight or inside its
+// persisted cooldown. The inflight check is intentionally separate from the
+// state-file check so an event that is queued but not yet delivered cannot be
+// duplicated by the next monitor tick.
+func (s *Service) monitorClaimBlocked(claim *monitorClaim, now time.Time, cooldown time.Duration) bool {
+	if claim == nil {
+		return false
+	}
+	s.inflightMu.Lock()
+	for _, key := range claim.guardKeys() {
+		if s.inflight[key] {
+			s.inflightMu.Unlock()
+			return true
+		}
+	}
+	s.inflightMu.Unlock()
+	return len(claim.keys) > 0 && cooldown > 0 && s.dedupeKeysFresh(claim.keys, now, cooldown)
+}
+
+func (s *Service) claimInflight(claim *monitorClaim) {
+	if s == nil || claim == nil {
+		return
+	}
+	s.inflightMu.Lock()
+	if s.inflight == nil {
+		s.inflight = map[string]bool{}
+	}
+	for _, key := range claim.guardKeys() {
+		s.inflight[key] = true
+	}
+	s.inflightMu.Unlock()
+}
+
+func (s *Service) releaseMonitorClaim(claim *monitorClaim) {
+	if s == nil || claim == nil {
+		return
+	}
+	s.inflightMu.Lock()
+	for _, key := range claim.guardKeys() {
+		delete(s.inflight, key)
+	}
+	s.inflightMu.Unlock()
+}
+
+// ackMonitorClaim persists the monitor keys and summary marker only after the
+// worker observed at least one successful channel delivery.
+func (s *Service) ackMonitorClaim(claim *monitorClaim) {
+	if s == nil || claim == nil {
+		return
+	}
+	if len(claim.keys) > 0 {
+		s.markDedupeKeys(claim.keys, s.now())
+	}
+	if claim.summaryKind != "" {
+		s.MarkSummary(claim.summaryKind, claim.summaryPeriod)
+	}
+	s.releaseMonitorClaim(claim)
 }
 
 // dedupeKeysFresh reports whether any monitor key was claimed within cooldown.
