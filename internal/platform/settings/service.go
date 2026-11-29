@@ -255,6 +255,20 @@ func (s *Service) panelPasswordIsDefault() bool {
 	return true
 }
 
+// UILanguage returns the instance default panel language. It is the language
+// server-side notification rendering follows; per-browser overrides do not
+// affect outbound messages.
+func (s *Service) UILanguage() string {
+	if s == nil || s.Store == nil {
+		return "zh"
+	}
+	data, err := s.Store.Load()
+	if err != nil {
+		return "zh"
+	}
+	return uiLanguage(data)
+}
+
 func (s *Service) settingsFile() string {
 	if s != nil && strings.TrimSpace(s.SettingsFile) != "" {
 		return s.SettingsFile

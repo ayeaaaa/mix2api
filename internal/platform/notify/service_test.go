@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -459,6 +460,7 @@ func TestServiceTestUsesInjectedSMTP(t *testing.T) {
 	var captured SMTPRequest
 	svc := NewService(Options{
 		AccountsDir: dir,
+		Language:    func() string { return "en" },
 		SMTPSend: func(ctx context.Context, req SMTPRequest) error {
 			captured = req
 			return nil
@@ -483,6 +485,36 @@ func TestServiceTestUsesInjectedSMTP(t *testing.T) {
 	}
 	if !strings.Contains(string(captured.Data), "Test notification") {
 		t.Fatalf("test email data = %s", captured.Data)
+	}
+}
+
+func TestServiceTestFollowsPanelLanguage(t *testing.T) {
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	svc := NewService(Options{
+		AccountsDir:     t.TempDir(),
+		TelegramBaseURL: server.URL,
+		Language:        func() string { return "zh" },
+	})
+	if _, err := svc.Save(context.Background(), map[string]any{
+		"channels": map[string]any{
+			"telegram": map[string]any{"enabled": true, "token": "test-token", "chat_id": "chat"},
+		},
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := svc.Test(context.Background(), ChannelTelegram); err != nil {
+		t.Fatalf("Test: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{"通知测试", "事件: test", "这是一条来自"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("telegram test body = %s, want %q", text, want)
+		}
 	}
 }
 

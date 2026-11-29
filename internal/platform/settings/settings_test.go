@@ -683,3 +683,17 @@ func TestSiteBrandingSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestUILanguageFollowsInstanceSetting(t *testing.T) {
+	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
+	svc := New(Service{Store: store})
+	if got := svc.UILanguage(); got != "zh" {
+		t.Fatalf("default UILanguage = %q, want zh", got)
+	}
+	if _, err := store.Merge(map[string]any{"ui_language": "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.UILanguage(); got != "en" {
+		t.Fatalf("UILanguage = %q, want en", got)
+	}
+}

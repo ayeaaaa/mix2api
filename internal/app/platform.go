@@ -270,6 +270,7 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 		StatePath:   filepath.Join(paths.AccountsDir, "notifications-state.json"),
 		Providers:   providerList,
 		Usage:       usageService,
+		Language:    settingsService.UILanguage,
 		Now:         opts.Now,
 		Logger:      opts.Logger,
 	})
