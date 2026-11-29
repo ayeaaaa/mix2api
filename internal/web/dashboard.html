@@ -3728,8 +3728,10 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '猫猫今日已完成旅行，明日 00:00 刷新': 'The cat already finished its trip today; resets at 00:00 tomorrow',
     '猫猫正在旅行途中，请稍后再来查看！': 'The cat is still travelling; check again later!',
     // 通知中心
+    '通知': 'Notifications',
     '通知中心': 'Notification center',
     '账号掉线、任务失败、低积分、请求错误和账号异常时推送到已启用的渠道；日/周/月用量汇总按本地时间发送。': 'Deliver account offline, job failure, low credits, request errors and abnormal account alerts to every enabled channel; daily, weekly and monthly usage summaries use local time.',
+    '账号异常、任务失败、额度与请求错误的推送渠道和用量汇总时间。': 'Notification channels for account abnormalities, job failures, quota and request errors, plus usage summary times.',
     '启用通知': 'Enable notifications',
     '恢复默认': 'Restore defaults',
     '节点名': 'Node name',
@@ -3737,6 +3739,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '渠道': 'Channels',
     '所有启用的渠道都会收到所有启用的事件；发送测试使用已保存的配置。': 'Every enabled channel receives every enabled event; test sends use the saved configuration.',
     '发送测试': 'Send test',
+    '测试全部渠道': 'Test all channels',
     '留空表示保持原值': 'Leave blank to keep the current value',
     '已设置': 'Set',
     '清除': 'Clear',
@@ -4454,8 +4457,10 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "今日未打卡账号": "今日未打卡帳號",
     "国际版账号今天都已打卡": "國際版帳號今天都已打卡",
     // 通知中心
+    "通知": "通知",
     "通知中心": "通知中心",
     "账号掉线、任务失败、低积分、请求错误和账号异常时推送到已启用的渠道；日/周/月用量汇总按本地时间发送。": "帳號掉線、任務失敗、低積分、請求錯誤和帳號異常時推送到已啟用的渠道；日/週/月用量彙總按本地時間傳送。",
+    "账号异常、任务失败、额度与请求错误的推送渠道和用量汇总时间。": "帳號異常、任務失敗、額度與請求錯誤的推送渠道和用量彙總時間。",
     "启用通知": "啟用通知",
     "恢复默认": "恢復預設",
     "节点名": "節點名",
@@ -4463,6 +4468,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "渠道": "渠道",
     "所有启用的渠道都会收到所有启用的事件；发送测试使用已保存的配置。": "所有啟用的渠道都會收到所有啟用的事件；傳送測試使用已儲存的設定。",
     "发送测试": "傳送測試",
+    "测试全部渠道": "測試全部渠道",
     "留空表示保持原值": "留空表示保持原值",
     "已设置": "已設定",
     "清除": "清除",
@@ -7926,7 +7932,10 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <span id="setNotifySaveState" style="font-size:12px;color:var(--dim)"></span>
         </div>
 
-        <div style="font-size:13px;font-weight:600;margin:14px 0 4px">渠道</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 4px;flex-wrap:wrap">
+          <div style="font-size:13px;font-weight:600">渠道</div>
+          <button class="sec mini" id="setNotifyTestAll" onclick="testNotificationChannel('all', this)">测试全部渠道</button>
+        </div>
         <div style="font-size:12px;color:var(--dim);margin-bottom:8px">所有启用的渠道都会收到所有启用的事件；发送测试使用已保存的配置。</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px">
           <div style="border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--panel2)">

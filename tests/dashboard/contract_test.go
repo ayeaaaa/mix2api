@@ -51,6 +51,7 @@ func TestDashboardContract(t *testing.T) {
 		"setDoubaoState",
 		"/doubao/overview",
 		"sectionNotifications",
+		"setNotifyTestAll",
 		"loadNotificationSettings",
 		"saveNotificationSettings",
 		"testNotificationChannel",

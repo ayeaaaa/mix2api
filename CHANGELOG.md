@@ -10,7 +10,7 @@ Keep a Changelog and the project uses semantic versioning.
 #### 新增
 
 - 新增通知中心：支持 Telegram、邮件、通用 Webhook 和 PushPlus 四个渠道，
-  可分别启用并测试发送；所有启用的渠道都会收到所有已启用的事件。
+  可分别启用，并支持单渠道与全部渠道测试发送；所有启用的渠道都会收到所有已启用的事件。
 - 支持账号掉线/需要重新登录、定时任务失败、积分/额度快耗尽、网关请求大量失败、
   CodeArts / WorkBuddy 账号异常，以及每日/每周/每月用量汇总；事件开关、阈值、
   去重时间和汇总时间均可在设置页调整。
@@ -28,8 +28,8 @@ Keep a Changelog and the project uses semantic versioning.
 #### Added
 
 - Added the notification center with four channels — Telegram, email, generic
-  webhook and PushPlus — each independently enabled and testable; every enabled
-  channel receives every enabled event.
+  webhook and PushPlus — each independently enabled, with per-channel and
+  all-channel test sends; every enabled channel receives every enabled event.
 - Added events for account offline / re-login, scheduled job failures, low
   credits / quota, high gateway request failure rates, CodeArts / WorkBuddy
   account abnormalities, plus daily, weekly and monthly usage summaries.

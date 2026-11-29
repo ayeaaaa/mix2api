@@ -41,6 +41,11 @@ assert.ok(/'automation',\s*'notifications',\s*'stability'/.test(script),
 assert.ok(/notifications:\s*\{[\s\S]{0,220}?items:\s*\['通知/.test(script),
   'NEXT_SETTINGS_GROUPS.notifications is missing its 通知 item');
 
+const testAllMatch = html.match(
+  /<button[^>]*onclick="testNotificationChannel\('all', this\)"[^>]*>([^<]*)</);
+assert.ok(testAllMatch, 'notification section must offer a test-all-channels button');
+assert.equal(testAllMatch[1].trim(), '测试全部渠道', 'test-all button label');
+
 // ---- 2. loadNotificationSettings fills the masked view --------------------
 const VIEW = {
   enabled: true,
@@ -111,6 +116,18 @@ const settled = () => new Promise(resolve => process.nextTick(resolve));
 (async () => {
   await page.loadNotificationSettings();
   await settled();
+
+  // ---- 1b. The settings group itself is translated in EN and Hant -------
+  assert.equal(page.WB_I18N.translate('通知'), 'Notifications',
+    'notification group button/title must translate to English');
+  assert.equal(page.WB_I18N.translate('账号异常、任务失败、额度与请求错误的推送渠道和用量汇总时间。'),
+    'Notification channels for account abnormalities, job failures, quota and request errors, plus usage summary times.',
+    'notification group description must translate to English');
+  assert.equal(page.WB_I18N.translateHant('通知'), '通知',
+    'notification group button/title must exist in Hant');
+  assert.equal(page.WB_I18N.translateHant('账号异常、任务失败、额度与请求错误的推送渠道和用量汇总时间。'),
+    '帳號異常、任務失敗、額度與請求錯誤的推送渠道和用量彙總時間。',
+    'notification group description must translate to Hant');
 
   assert.equal(element('setNotifyEnabled').checked, true, 'master switch not filled');
   assert.equal(element('setNotifyNodeName').value, 'edge-1', 'node name not filled');
@@ -251,6 +268,18 @@ const settled = () => new Promise(resolve => process.nextTick(resolve));
     'test should name the selected channel');
   assert.equal(testButton.disabled, false, 'test button should be re-enabled');
   assert.equal(testButton.textContent, '发送测试', 'test button label should be restored');
+
+  // ---- 5b. Test-all action sends channel "all" --------------------------
+  calls.length = 0;
+  const testAllButton = {disabled: false, textContent: '测试全部渠道'};
+  await page.testNotificationChannel('all', testAllButton);
+  await settled();
+  const allCalls = calls.filter(c => c.method === 'POST' && c.url === '/notifications/test');
+  assert.equal(allCalls.length, 1, 'test-all should POST /notifications/test once');
+  assert.deepStrictEqual(JSON.parse(allCalls[0].body), {channel: 'all'},
+    'test-all should request every enabled channel');
+  assert.equal(testAllButton.disabled, false, 'test-all button should be re-enabled');
+  assert.equal(testAllButton.textContent, '测试全部渠道', 'test-all label should be restored');
 
   // ---- 6. Section belongs to NEXT_SETTINGS_GROUPS.notifications ---------
   const notifySection = dom.makeElement('section');

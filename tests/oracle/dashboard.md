@@ -16,9 +16,9 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `e7a6272b1315b1f6c03338d68897469cdc1257918f0969cac32f1d06451a6c3b` |
+| v2 SHA-256 | `70efcf8f9bcf43b3064e72bac6fce796cfe2e5124bbdd62a01c2cc677fbc0dd7` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,488,418 bytes |
+| v2 size | 1,489,233 bytes |
 | Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
@@ -122,7 +122,7 @@ DASHBOARD_HTML=$PWD/internal/web/dashboard.html node tests/dashboard/node/run.js
 ## Gate E checklist
 
 - [x] Dashboard SHA-256 matches the documented v2 digest
-      (`e7a6272b...`); the v2 asset adds the top-bar total-quota columns,
+      (`70efcf8f...`); the v2 asset adds the top-bar total-quota columns,
       daily-activity and branding controls, the CodeArts international
       panel, and the notification center settings section. HTML is embedded,
       not generated.
