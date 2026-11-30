@@ -430,6 +430,13 @@ field names remain English. `make check`, `make race`, and the 22/22 dashboard
 JS harness pass. Published as `v2.10.2` at `6e87627`; evidence:
 `docs/smoke/2026-11-29-release-2.10.2.md`. No media or Windows SCM gate changed.
 
+**v2.10.3 addendum:** notification text now uses a card-style layout with
+separators, full-width Chinese colons, and multi-line usage-summary fields;
+Tokens use compact units (万/亿, 萬/億, K/M/B). Webhook machine fields remain
+unchanged. `make check`, `make race`, and the 22/22 dashboard JS harness pass.
+Published as `v2.10.3` at `390e6fe`; evidence:
+`docs/smoke/2026-11-30-release-2.10.3.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
