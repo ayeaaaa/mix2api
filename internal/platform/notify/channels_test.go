@@ -509,10 +509,10 @@ func TestNotificationTraditionalChineseCopy(t *testing.T) {
 	msg.Severity = "error"
 	text := formatMessageText(msg)
 	for _, want := range []string{
-		"事件: " + EventAccountOffline,
-		"級別: 錯誤",
-		"節點: node-a",
-		"時間: 2026-11-29 09:30:00",
+		"事件：" + EventAccountOffline,
+		"級別：錯誤",
+		"節點：node-a",
+		"時間：2026-11-29 09:30:00",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("zh-Hant message = %q, want %q", text, want)
@@ -530,7 +530,8 @@ func TestNotificationTraditionalChineseCopy(t *testing.T) {
 		t.Fatalf("zh-Hant daily title = %q", got)
 	}
 	body := summaryBody("daily", "2026-11-28", usageTotals{Succeeded: 1, Failed: 2, Tokens: 3, Credit: 4.5, Cost: 6.7}, "zh-Hant")
-	if !strings.Contains(body, "次請求") || !strings.Contains(body, "失敗") || strings.Contains(body, "次请求") {
+	if !strings.Contains(body, "週期：") || !strings.Contains(body, "請求：") || !strings.Contains(body, "失敗") ||
+		strings.Contains(body, "周期") || strings.Contains(body, "请求") {
 		t.Fatalf("zh-Hant summary body = %q", body)
 	}
 	if got := joinedReasons([]string{"need_relogin", "auto_disabled", "cooling", "consecutive_errors"}, "zh-Hant"); got != "需要重新登入, 自動停用, 冷卻中, 連續錯誤" {

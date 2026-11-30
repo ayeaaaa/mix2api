@@ -1108,12 +1108,17 @@ func summaryTitle(kind, language string) string {
 
 func summaryBody(kind, period string, totals usageTotals, language string) string {
 	requests := totals.Succeeded + totals.Failed
-	label := summaryTitle(kind, language)
-	return fmt.Sprintf(localizedText(language,
-		"%s %s：%d 次请求（成功 %d，失败 %d），%d tokens，积分 %.2f，费用 ¥%.2f。",
-		"%s %s: %d requests (%d succeeded, %d failed), %d tokens, credit %.2f, cost CNY %.2f.",
-		"%s %s：%d 次請求（成功 %d，失敗 %d），%d tokens，積分 %.2f，費用 ¥%.2f。"),
-		label, period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+	switch language {
+	case "zh":
+		return fmt.Sprintf("周期：%s\n请求：%d（成功 %d，失败 %d）\nTokens：%d\n积分：%.2f\n费用：¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+	case "zh-Hant":
+		return fmt.Sprintf("週期：%s\n請求：%d（成功 %d，失敗 %d）\nTokens：%d\n積分：%.2f\n費用：¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+	default:
+		return fmt.Sprintf("Period: %s\nRequests: %d (%d succeeded, %d failed)\nTokens: %d\nCredit: %.2f\nCost: ¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+	}
 }
 
 func joinedReasons(reasons []string, language string) string {
