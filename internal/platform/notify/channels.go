@@ -116,30 +116,43 @@ func redactText(text string, values ...string) string {
 func formatMessageText(msg Message) string {
 	lang := notificationLanguage(msg.Language)
 	eventLabel, severityLabelText, nodeLabel, timeLabel := "Event", "Severity", "Node", "Time"
+	colon := ": "
+	openTitle, closeTitle := "", ""
 	if lang != "en" {
 		eventLabel, severityLabelText, nodeLabel, timeLabel = "事件", "级别", "节点", "时间"
+		colon = "："
+		openTitle, closeTitle = "【", "】"
 		if lang == "zh-Hant" {
 			severityLabelText, nodeLabel, timeLabel = "級別", "節點", "時間"
 		}
 	}
-	lines := make([]string, 0, 6)
+	lines := make([]string, 0, 9)
 	if msg.Title != "" {
-		lines = append(lines, msg.Title)
+		lines = append(lines, openTitle+msg.Title+closeTitle)
 	}
 	if msg.Event != "" {
-		lines = append(lines, eventLabel+": "+msg.Event)
+		lines = append(lines, eventLabel+colon+msg.Event)
 	}
 	if msg.Severity != "" {
-		lines = append(lines, severityLabelText+": "+localizedSeverity(lang, msg.Severity))
+		lines = append(lines, severityLabelText+colon+localizedSeverity(lang, msg.Severity))
 	}
+	hasMeta := len(lines) > 0
 	if msg.Body != "" {
+		if hasMeta {
+			lines = append(lines, "────────────────")
+		}
 		lines = append(lines, msg.Body)
 	}
-	if msg.Node != "" {
-		lines = append(lines, nodeLabel+": "+msg.Node)
-	}
-	if !msg.TS.IsZero() {
-		lines = append(lines, timeLabel+": "+msg.TS.Format("2006-01-02 15:04:05"))
+	if msg.Node != "" || !msg.TS.IsZero() {
+		if hasMeta || msg.Body != "" {
+			lines = append(lines, "────────────────")
+		}
+		if msg.Node != "" {
+			lines = append(lines, nodeLabel+colon+msg.Node)
+		}
+		if !msg.TS.IsZero() {
+			lines = append(lines, timeLabel+colon+msg.TS.Format("2006-01-02 15:04:05"))
+		}
 	}
 	return strings.Join(lines, "\n")
 }

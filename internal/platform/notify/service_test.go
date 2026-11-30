@@ -511,7 +511,7 @@ func TestServiceTestFollowsPanelLanguage(t *testing.T) {
 		t.Fatalf("Test: %v", err)
 	}
 	text := string(body)
-	for _, want := range []string{"通知测试", "事件: test", "这是一条来自"} {
+	for _, want := range []string{"通知测试", "事件：test", "这是一条来自"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("telegram test body = %s, want %q", text, want)
 		}
@@ -757,7 +757,7 @@ func TestServiceTestFollowsTraditionalChinese(t *testing.T) {
 		t.Fatalf("Test: %v", err)
 	}
 	text := string(body)
-	for _, want := range []string{"通知測試", "事件: test", "這是一則來自"} {
+	for _, want := range []string{"通知測試", "事件：test", "這是一則來自"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("zh-Hant telegram test body = %s, want %q", text, want)
 		}

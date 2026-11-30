@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1108,12 +1109,76 @@ func summaryTitle(kind, language string) string {
 
 func summaryBody(kind, period string, totals usageTotals, language string) string {
 	requests := totals.Succeeded + totals.Failed
-	label := summaryTitle(kind, language)
-	return fmt.Sprintf(localizedText(language,
-		"%s %s：%d 次请求（成功 %d，失败 %d），%d tokens，积分 %.2f，费用 ¥%.2f。",
-		"%s %s: %d requests (%d succeeded, %d failed), %d tokens, credit %.2f, cost CNY %.2f.",
-		"%s %s：%d 次請求（成功 %d，失敗 %d），%d tokens，積分 %.2f，費用 ¥%.2f。"),
-		label, period, requests, totals.Succeeded, totals.Failed, totals.Tokens, totals.Credit, totals.Cost)
+	tokens := compactTokens(totals.Tokens, language)
+	switch language {
+	case "zh":
+		return fmt.Sprintf("周期：%s\n请求：%d（成功 %d，失败 %d）\nTokens：%s\n积分：%.2f\n费用：¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, tokens, totals.Credit, totals.Cost)
+	case "zh-Hant":
+		return fmt.Sprintf("週期：%s\n請求：%d（成功 %d，失敗 %d）\nTokens：%s\n積分：%.2f\n費用：¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, tokens, totals.Credit, totals.Cost)
+	default:
+		return fmt.Sprintf("Period: %s\nRequests: %d (%d succeeded, %d failed)\nTokens: %s\nCredit: %.2f\nCost: ¥%.2f",
+			period, requests, totals.Succeeded, totals.Failed, tokens, totals.Credit, totals.Cost)
+	}
+}
+
+// compactTokens keeps usage summaries readable at a glance: Chinese uses
+// 万/亿, while English uses K/M/B. Values below the smallest unit stay exact.
+func compactTokens(value int64, language string) string {
+	if value < 0 {
+		value = 0
+	}
+	switch language {
+	case "zh", "zh-Hant":
+		wan, yi := "万", "亿"
+		if language == "zh-Hant" {
+			wan, yi = "萬", "億"
+		}
+		if value >= 100_000_000 {
+			return compactNumber(float64(value)/100_000_000, 2) + " " + yi
+		}
+		if value >= 10_000 {
+			return compactNumber(float64(value)/10_000, 2) + " " + wan
+		}
+	default:
+		if value >= 1_000_000_000 {
+			return compactNumber(float64(value)/1_000_000_000, 2) + "B"
+		}
+		if value >= 1_000_000 {
+			return compactNumber(float64(value)/1_000_000, 2) + "M"
+		}
+		if value >= 1_000 {
+			return compactNumber(float64(value)/1_000, 2) + "K"
+		}
+	}
+	return groupedInteger(value)
+}
+
+func compactNumber(value float64, maxDecimals int) string {
+	text := strconv.FormatFloat(value, 'f', maxDecimals, 64)
+	text = strings.TrimRight(text, "0")
+	text = strings.TrimRight(text, ".")
+	return text
+}
+
+func groupedInteger(value int64) string {
+	text := strconv.FormatInt(value, 10)
+	if len(text) <= 3 {
+		return text
+	}
+	var builder strings.Builder
+	first := len(text) % 3
+	if first > 0 {
+		builder.WriteString(text[:first])
+	}
+	for i := first; i < len(text); i += 3 {
+		if builder.Len() > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(text[i : i+3])
+	}
+	return builder.String()
 }
 
 func joinedReasons(reasons []string, language string) string {

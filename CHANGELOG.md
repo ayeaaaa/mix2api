@@ -3,6 +3,34 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 改进
+
+- 通知文本改成卡片式排版：标题、事件/级别、正文、节点/时间之间增加分隔线，
+  用量汇总改为多行字段，Telegram、PushPlus 和邮件正文更易读。
+- 用量汇总的 Tokens 使用紧凑单位：中文 `万/亿`，繁体 `萬/億`，英文 `K/M/B`。
+
+#### 验证
+
+- `make check`、`make race` 通过；dashboard JS 22/22。
+
+### English
+
+#### Improved
+
+- Notification text now uses a card-style layout with separators between the
+  title, event/severity, body and node/time. Usage summaries are rendered as
+  multi-line fields for easier reading in Telegram, PushPlus and email.
+- Usage-summary Tokens now use compact units: Chinese `万/亿`, Traditional
+  Chinese `萬/億`, and English `K/M/B`.
+
+#### Verification
+
+- `make check` and `make race` pass; dashboard JS suites 22/22.
+
 ## [2.10.2] - 2026-11-29
 
 ### 中文
