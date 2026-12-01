@@ -2946,6 +2946,7 @@ func rescueHasContext(body map[string]any) bool {
 
 func TestChatRescueSucceedsOn11128(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-a", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -2974,6 +2975,7 @@ func TestChatRescueSucceedsOn11128(t *testing.T) {
 
 func TestChatRescue403UnapprovedChannel(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-403", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -2995,6 +2997,7 @@ func TestChatRescue403UnapprovedChannel(t *testing.T) {
 
 func TestChatRescueSkipsCustomPrompt(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-custom", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
@@ -3016,6 +3019,7 @@ func TestChatRescueSkipsCustomPrompt(t *testing.T) {
 
 func TestChatRescueIgnoresOrdinary400(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-ordinary", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -3036,8 +3040,39 @@ func TestChatRescueIgnoresOrdinary400(t *testing.T) {
 	}
 }
 
+func TestChatRescueTriggersOnCodeFieldOnly(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-code", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if rescueHasContext(body) {
+			return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+				[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+		}
+		return http.StatusBadRequest, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"code":"11-128","msg":"内容未获批准"}`)
+	}}
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("code-only 11-128 did not rescue: %v", err)
+	}
+	defer stream.Close()
+	if calls := fake.snapshot(); len(calls) != 2 {
+		t.Fatalf("calls = %d, want original + stage 1", len(calls))
+	}
+}
+
 func TestChatRescueStagesExhausted(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-exhausted", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -3065,6 +3100,7 @@ func TestChatRescueStagesExhausted(t *testing.T) {
 
 func TestChatRescueCacheHitSkipsStages(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-cache", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -3087,16 +3123,15 @@ func TestChatRescueCacheHitSkipsStages(t *testing.T) {
 	if err := request(); err != nil {
 		t.Fatalf("second request: %v", err)
 	}
-	// The original body is always attempted first (it may have healed); the
-	// cache only replaces the stage ladder, so this request is original +
-	// cached stage.
-	if calls := len(fake.snapshot()) - afterFirst; calls != 2 {
-		t.Fatalf("cached request calls = %d, want original + cached stage", calls)
+	// The cached stage is tried directly, skipping the doomed original call.
+	if calls := len(fake.snapshot()) - afterFirst; calls != 1 {
+		t.Fatalf("cached request calls = %d, want only the cached stage", calls)
 	}
 }
 
 func TestChatRescueCacheInvalidation(t *testing.T) {
 	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "rescue-invalidate", realmIntl, map[string]any{"product": productDesktop})
 	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
@@ -3117,7 +3152,7 @@ func TestChatRescueCacheInvalidation(t *testing.T) {
 			return reject()
 		}
 		secondCalls++
-		if secondCalls <= 2 {
+		if secondCalls <= 1 {
 			return reject()
 		}
 		return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -3144,12 +3179,44 @@ func TestChatRescueCacheInvalidation(t *testing.T) {
 	if err := request(); err != nil {
 		t.Fatalf("second request: %v", err)
 	}
-	// original (rejected) + cached stage (rejected) + original retry (accepted)
-	if calls := len(fake.snapshot()) - before; calls != 3 {
-		t.Fatalf("invalidation request calls = %d, want original + stage + original", calls)
+	// cached stage (rejected) + original retry (accepted)
+	if calls := len(fake.snapshot()) - before; calls != 2 {
+		t.Fatalf("invalidation request calls = %d, want stage + original", calls)
 	}
 	if _, ok := rescueCacheGet(rescueKey(realmIntl, "deepseek-v4.1-flash", "passthrough",
 		[]any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}}, nil)); ok {
 		t.Fatal("cache entry survived the invalidation")
+	}
+}
+
+// Rescue retries live inside one account's attempt. A failed rescue still
+// leaves the request in the invalid-error class, which by design never rotates
+// to another account (the same body would be rejected everywhere). This pins
+// the independent-budget decision: four upstream calls on one account, not a
+// failover to the second.
+func TestChatRescueFailureKeepsInvalidNoFailover(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	for _, uid := range []string{"rescue-a", "rescue-b"} {
+		writeChatAccount(t, dir, uid, realmIntl, map[string]any{"product": productDesktop})
+	}
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, func(map[string]any) bool { return false }, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("all-stages-failed request unexpectedly succeeded")
+	}
+	calls := fake.snapshot()
+	if len(calls) != 4 {
+		t.Fatalf("calls = %d, want original + 3 stages on one account", len(calls))
+	}
+	for _, call := range calls {
+		if !strings.Contains(call.Header.Get("Authorization"), "rescue-a") {
+			t.Fatalf("rescue failure rotated to another account: %#v", call.Header.Get("Authorization"))
+		}
 	}
 }

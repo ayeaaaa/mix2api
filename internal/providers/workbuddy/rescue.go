@@ -182,7 +182,7 @@ func rescueApply(body map[string]any, stage int) map[string]any {
 	if body == nil || stage < rescueStageSplit || stage > rescueStageNeutral {
 		return cloneMap(body)
 	}
-	out := cloneMap(body)
+	out, _ := cloneJSONValue(body).(map[string]any)
 	if out == nil {
 		out = map[string]any{}
 	}
@@ -207,6 +207,7 @@ func rescueMessages(messages []any, stage int) []any {
 	out := make([]any, 0, len(messages)+1)
 	insertedSystem := false
 	userPrefixed := false
+	userStripped := false
 	for _, raw := range messages {
 		message, ok := raw.(map[string]any)
 		if !ok {
@@ -221,8 +222,9 @@ func rescueMessages(messages []any, stage int) []any {
 			}
 			continue
 		}
-		if stage == rescueStageNeutral {
+		if stage == rescueStageNeutral && !userStripped && role == "user" {
 			message = rescueStripContext(message)
+			userStripped = true
 		}
 		if stage == rescueStageSplit && !userPrefixed && role == "user" {
 			message = rescuePrependContext(message, context)
@@ -341,8 +343,19 @@ func rescueableError(err error) bool {
 	if apiErr.Kind != KindInvalid && apiErr.Kind != KindContentRejected {
 		return false
 	}
+	if apiErr.Rescueable {
+		return true
+	}
 	message := strings.ToLower(apiErr.SafeMessage())
 	return strings.Contains(message, "11-128") || strings.Contains(message, "unapproved channel")
+}
+
+// chatBodyHasRescueMarker scans the raw upstream error body for the rescue
+// markers. The human message field often carries a localized sentence, so the
+// JSON code field is the reliable signal.
+func chatBodyHasRescueMarker(body string) bool {
+	lower := strings.ToLower(body)
+	return strings.Contains(lower, "11-128") || strings.Contains(lower, "unapproved channel")
 }
 
 // promptModeFromSettings reads the panel's prompt mode. Only custom/append

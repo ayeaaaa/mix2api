@@ -33,6 +33,8 @@ func rescueMessagesOf(t *testing.T, body map[string]any) []any {
 }
 
 func TestRescueStageSplitFoldsSystemIntoUser(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	body := rescueTestBody()
 	out := rescueApply(body, rescueStageSplit)
 	messages := rescueMessagesOf(t, out)
@@ -57,6 +59,8 @@ func TestRescueStageSplitFoldsSystemIntoUser(t *testing.T) {
 }
 
 func TestRescueStageStripRemovesSystemText(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	body := rescueTestBody()
 	out := rescueApply(body, rescueStageStrip)
 	messages := rescueMessagesOf(t, out)
@@ -74,7 +78,10 @@ func TestRescueStageStripRemovesSystemText(t *testing.T) {
 }
 
 func TestRescueStageNeutralTruncatesToolsAndStripsContext(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	body := rescueTestBody()
+	originalToolDescription := body["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["description"].(string)
 	// Simulate a body already carrying the stage-1 prefix.
 	body["messages"].([]any)[2].(map[string]any)["content"] = "[Context]\nSYS\n\nhello"
 	out := rescueApply(body, rescueStageNeutral)
@@ -92,6 +99,11 @@ func TestRescueStageNeutralTruncatesToolsAndStripsContext(t *testing.T) {
 	if !strings.HasSuffix(second, "...") {
 		t.Fatalf("bare tool description not truncated: %q", second)
 	}
+	// Deep copy: mutating the result must not touch the input body.
+	tools[0].(map[string]any)["function"].(map[string]any)["description"] = "mutated"
+	if got := body["tools"].([]any)[0].(map[string]any)["function"].(map[string]any)["description"].(string); got != originalToolDescription {
+		t.Fatalf("rescueApply shared tool maps with the input: %q", got)
+	}
 	// Tool args and message roles stay untouched.
 	if tool := messages[3].(map[string]any); metaText(tool["tool_call_id"]) != "c1" {
 		t.Fatalf("tool message mutated: %#v", tool)
@@ -99,6 +111,8 @@ func TestRescueStageNeutralTruncatesToolsAndStripsContext(t *testing.T) {
 }
 
 func TestRescueKeyStabilityAndSensitivity(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
 	body := rescueTestBody()
 	messages := body["messages"].([]any)
 	base := rescueKey("intl", "m1", "passthrough", messages, body["tools"])
