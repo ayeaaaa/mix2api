@@ -547,6 +547,13 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 			!selection.healthy || selection.guard != "" || selection.active >= selection.max {
 			continue
 		}
+		// A model-permission conclusion is evidence about this exact
+		// (account, model) pair even when the catalogue no longer lists the
+		// model. Apply it before capability narrowing so a marked account is
+		// never chosen through the "unknown model" fallback.
+		if selection.modelUnusableReason != "" {
+			continue
+		}
 		urgent := 1
 		if expiringFirst && selection.expiring > 0 {
 			urgent = 0

@@ -195,6 +195,17 @@ func TestModelUnusableClearedByConcurrentSuccess(t *testing.T) {
 	}
 }
 
+func TestModelUnusableSkipsMarkedModelWithoutCatalog(t *testing.T) {
+	provider, accounts := newT5Provider(t, "u1", "u2")
+	now := time.Now()
+	for _, uid := range []string{"u1", "u2"} {
+		accounts[uid].MarkModelUnusable("DeepSeek-V4.1-Flash", "当前账号无权调用该模型", modelUnusableTTL, now)
+	}
+	if _, err := provider.Pool().Pick("DeepSeek-V4.1-Flash", "", nil); !errors.Is(err, ErrNoAccount) {
+		t.Fatalf("Pick error = %v, want ErrNoAccount for a model marked unusable on every account", err)
+	}
+}
+
 func TestPickSkipsModelUnusable(t *testing.T) {
 	provider, accounts := newT5Provider(t, "u1", "u2")
 	now := time.Now()
