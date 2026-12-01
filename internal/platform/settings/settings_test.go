@@ -740,3 +740,32 @@ func TestModelFallbackSettingsRoundTrip(t *testing.T) {
 		t.Fatal("empty chain accepted")
 	}
 }
+
+func TestIPGuardSettingsValidation(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"ip_blacklist":    []any{"203.0.113.9", "198.51.100.0/24", "2001:db8::/32"},
+		"trusted_proxies": []any{"10.0.0.0/8"},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	blacklist, _ := reply["ip_blacklist"].([]string)
+	if len(blacklist) != 3 {
+		t.Fatalf("blacklist = %#v", reply["ip_blacklist"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"ip_blacklist": []any{"not-a-cidr"},
+	}); err == nil {
+		t.Fatal("invalid CIDR accepted")
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["ip_blacklist"] == nil || view["trusted_proxies"] == nil {
+		t.Fatalf("view missing IP fields: %#v", view)
+	}
+}

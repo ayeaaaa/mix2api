@@ -32,7 +32,7 @@ var faviconICO []byte
 
 // DashboardSHA256 is the lowercase hex digest of the embedded dashboard. It is
 // recorded in tests/oracle/dashboard.md and checked by the contract test.
-const DashboardSHA256 = "0ae3e466fa8fe268a8b8ec1df4c142120f270ff699ddacfc6938737d24e20b68"
+const DashboardSHA256 = "ab9a02a48e30e2588dab2635c2912b54128c9f5d52c2d4cbc559e30be5ebbd9e"
 
 // DashboardV1SHA256 is the original v1.6.5 digest. It differs from
 // DashboardSHA256 because the v2 asset adds the top-bar total-quota columns

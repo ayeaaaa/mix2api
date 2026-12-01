@@ -575,6 +575,7 @@ func (s *Server) Handler() http.Handler {
 	prefixes = append(prefixes, panelProtectedPrefixes(s.providers)...)
 	panel := wrapPanelAuth(s.mux, prefixes, s.panelGate())
 	handler := recoveryHandler(platformHeaders(panel, s.opts.Version))
+	handler = s.ipGuard(handler)
 	if store := s.runtimeLogStore(); store != nil {
 		handler = logRequests(handler, store)
 	}

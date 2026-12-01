@@ -28,6 +28,10 @@ Keep a Changelog and the project uses semantic versioning.
   上限 100；窗口外 10%~20% 线性淡入带；新增 60 秒单账号份额上限
   `expiring_share_cap`（默认 70%，0 = 不限），避免单个临期账号被集中打满；
   `/health` 新增脱敏的 `expiring_priority` 聚合与 `rate_limited_10m` 计数。
+- 新增入站 IP/CIDR 黑名单：`ip_blacklist` 命中后 `/v1` 与 `/mcp` 返回
+  403 `ip_blocked`，`/health` 与面板保持豁免；`trusted_proxies` 只有可信
+  反代（回环默认可信）的 `X-Real-IP` / `X-Forwarded-For` 会被采信。
+  设置页「入站 IP 黑名单」可编辑。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -75,6 +79,11 @@ Keep a Changelog and the project uses semantic versioning.
   0 = unlimited) prevents one nearly-expired account from being hammered.
   `/health` exposes a credential-free `expiring_priority` aggregate and a
   `rate_limited_10m` counter.
+- Inbound IP/CIDR blacklist: matching `ip_blacklist` entries get
+  403 `ip_blocked` on `/v1` and `/mcp`, while `/health` and the panel stay
+  exempt. `trusted_proxies` controls whose `X-Real-IP` / `X-Forwarded-For`
+  is honored (loopback is trusted by default). Editable under Settings →
+  Inbound IP blacklist.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.

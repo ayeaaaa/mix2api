@@ -3025,6 +3025,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '风控连坐暂停（未支持）': 'Restriction hold (unsupported)',
     '探针、退避、超时、并发、粘滞键和风控兼容项。': 'Probes, backoff, timeouts, concurrency, sticky keys, and restriction compatibility.',
     'WorkBuddy 免费模型遇到限流或额度耗尽（如 429/6004）且当前是免费账号时，后续尝试改为同一模型的付费账号；不会替换模型 ID。默认关闭。': 'When a WorkBuddy free model is throttled or its quota is exhausted (for example 429/6004) on a free account, later attempts switch to a paid account for the same model. The model ID is never substituted. Off by default.',
+    '入站 IP 黑名单': 'Inbound IP blacklist',
+    '保存 IP 访问控制': 'Save IP access control',
+    'IP 访问控制已保存': 'IP access control saved',
+    '每行一个 IPv4 / IPv6 / CIDR。命中后 `/v1` 与 `/mcp` 直接返回 403 ip_blocked；`/health` 与面板保持豁免，避免把自己锁在门外。': 'One IPv4 / IPv6 / CIDR per line. Matching requests to `/v1` and `/mcp` get 403 ip_blocked; `/health` and the panel stay exempt so you cannot lock yourself out.',
+    '黑名单': 'Blacklist',
+    '可信反代 CIDR（只有这些来源的 X-Real-IP / X-Forwarded-For 会被采信；回环默认可信）': 'Trusted proxy CIDRs (X-Real-IP / X-Forwarded-For is honored only from these peers; loopback is trusted by default)',
     '模型 6004 逐级降级': 'Model 6004 fallback chain',
     '模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。': 'When a model hits the upstream 6004 quota cap, retry on another model using a manual chain or auto free-first fallback; at most 3 hops per request, respecting the API key model allow-list. Off by default.',
     '注意：自动链可能回退到付费模型并消耗真实积分。': 'Note: the auto chain may fall back to a paid model and spend real credits.',
@@ -3809,6 +3815,10 @@ html[data-console-layout="on"] #classicTitle {display:none}
   };
   var HANT_PHRASES = {
     "模型受限": "模型受限",
+    "入站 IP 黑名单": "入站 IP 黑名單",
+    "保存 IP 访问控制": "儲存 IP 存取控制",
+    "IP 访问控制已保存": "IP 存取控制已儲存",
+    "黑名单": "黑名單",
     "模型 6004 逐级降级": "模型 6004 逐級降級",
     "启用模型降级": "啟用模型降級",
     "自动链：先免费模型，再其余可用模型": "自動鏈：先免費模型，再其餘可用模型",
@@ -7730,6 +7740,31 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
           <button onclick="saveModelFallback(this)">保存模型降级</button>
           <span id="setModelFallbackHint" style="font-size:12px;color:var(--dim)"></span>
+        </div>
+      </section>
+
+      <section data-cat="network">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">入站 IP 黑名单 <em id="setIPBlacklistState"></em></h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            每行一个 IPv4 / IPv6 / CIDR。命中后 `/v1` 与 `/mcp` 直接返回 403 ip_blocked；`/health` 与面板保持豁免，避免把自己锁在门外。
+          </div>
+        </div>
+        <div style="display:grid;gap:10px">
+          <div>
+            <div style="font-size:12px;color:var(--dim);margin-bottom:4px">黑名单</div>
+            <textarea id="setIPBlacklist" rows="3" spellcheck="false" placeholder="203.0.113.9&#10;198.51.100.0/24"
+                      style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit;font-family:var(--mono,monospace);resize:vertical"></textarea>
+          </div>
+          <div>
+            <div style="font-size:12px;color:var(--dim);margin-bottom:4px">可信反代 CIDR（只有这些来源的 X-Real-IP / X-Forwarded-For 会被采信；回环默认可信）</div>
+            <textarea id="setTrustedProxies" rows="2" spellcheck="false" placeholder="10.0.0.0/8"
+                      style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit;font-family:var(--mono,monospace);resize:vertical"></textarea>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
+          <button onclick="saveIPGuard(this)">保存 IP 访问控制</button>
+          <span id="setIPGuardHint" style="font-size:12px;color:var(--dim)"></span>
         </div>
       </section>
 
@@ -18467,6 +18502,16 @@ async function loadSettings(showToast){
         fallbackState.textContent = modelFallback.enabled === true ? '(已启用)' : '(未启用)';
         fallbackState.style.color = modelFallback.enabled === true ? 'var(--accent2)' : 'var(--dim)';
       }
+      const ipBlacklist = document.getElementById('setIPBlacklist');
+      if(ipBlacklist) ipBlacklist.value = (data.ip_blacklist || []).join('\n');
+      const trustedProxies = document.getElementById('setTrustedProxies');
+      if(trustedProxies) trustedProxies.value = (data.trusted_proxies || []).join('\n');
+      const ipState = document.getElementById('setIPBlacklistState');
+      if(ipState){
+        const count = (data.ip_blacklist || []).length;
+        ipState.textContent = count ? ('(' + count + ' 条)') : '(未启用)';
+        ipState.style.color = count ? 'var(--warn)' : 'var(--dim)';
+      }
       const anthropicMsg = data.enable_anthropic_messages === true;
       const filterModelsByKey = data.filter_models_by_key === true;
       const reasoningEffortMap = data.reasoning_effort_map !== false;
@@ -19431,6 +19476,26 @@ async function saveModelFallback(btn){
     const r = await postJSON('/settings/save', {model_fallback: {enabled: enabled, auto_chain: auto, chains: chains}});
     if(r && r.warning) toast(r.warning, 'warn');
     else toast(enabled ? '已启用模型 6004 降级' : '已关闭模型 6004 降级', 'ok');
+    loadSettings();
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function saveIPGuard(btn){
+  const split = id => String((document.getElementById(id) || {}).value || '')
+    .split(/\r?\n|[,，;]/).map(v => v.trim()).filter(Boolean);
+  const payload = {
+    ip_blacklist: split('setIPBlacklist'),
+    trusted_proxies: split('setTrustedProxies'),
+  };
+  if(btn) btn.disabled = true;
+  try{
+    const r = await postJSON('/settings/save', payload);
+    if(r && r.warning) toast(r.warning, 'warn');
+    else toast('IP 访问控制已保存', 'ok');
     loadSettings();
   }catch(e){
     toast('保存失败: ' + e.message, 'bad');

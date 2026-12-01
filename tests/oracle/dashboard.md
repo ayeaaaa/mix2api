@@ -16,9 +16,9 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `0ae3e466fa8fe268a8b8ec1df4c142120f270ff699ddacfc6938737d24e20b68` |
+| v2 SHA-256 | `ab9a02a48e30e2588dab2635c2912b54128c9f5d52c2d4cbc559e30be5ebbd9e` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,504,705 bytes |
+| v2 size | 1,508,675 bytes |
 | Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
