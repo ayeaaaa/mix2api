@@ -23,6 +23,7 @@ type Config struct {
 	VideoMaxSeconds    int    `json:"video_max_seconds"`
 	DailyCreditsPerKey int    `json:"daily_credits_per_key"`
 	VideoConcurrency   int    `json:"video_concurrency"`
+	StripWatermark     bool   `json:"strip_watermark_enabled"`
 }
 
 // The v1 defaults and bounds are part of the wire contract; the panel shows
@@ -54,6 +55,7 @@ func DefaultConfig() Config {
 		VideoMaxSeconds:    DefaultVideoMaxSeconds,
 		DailyCreditsPerKey: 0,
 		VideoConcurrency:   DefaultVideoConcurrency,
+		StripWatermark:     false,
 	}
 }
 
@@ -95,6 +97,9 @@ func ConfigFromSettings(data map[string]any, environ func(string) string) Config
 		}
 		if value, ok := stored["identity"].(string); ok && (value == "desktop" || value == "cli") {
 			cfg.Identity = value
+		}
+		if value, ok := stored["strip_watermark_enabled"].(bool); ok {
+			cfg.StripWatermark = value
 		}
 		for key, target := range map[string]*int{
 			"image_max_per_minute":  &cfg.ImageMaxPerMinute,
@@ -147,10 +152,10 @@ func ValidatePatch(patch map[string]any) (map[string]any, error) {
 	out := make(map[string]any, len(patch))
 	for key, value := range patch {
 		switch key {
-		case "enabled":
+		case "enabled", "strip_watermark_enabled":
 			boolean, ok := value.(bool)
 			if !ok {
-				return nil, errors.New("enabled must be true or false")
+				return nil, errors.New(key + " must be true or false")
 			}
 			out[key] = boolean
 		case "realm":

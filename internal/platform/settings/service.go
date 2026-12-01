@@ -1556,6 +1556,7 @@ func mediaView(data map[string]any) map[string]any {
 		"enabled": false, "realm": "cn", "identity": "desktop",
 		"image_max_per_minute": 6, "video_max_seconds": 15,
 		"daily_credits_per_key": 0, "video_concurrency": 3,
+		"strip_watermark_enabled": false,
 	}
 	stored, _ := data["media"].(map[string]any)
 	out := map[string]any{}
@@ -1569,7 +1570,7 @@ func mediaView(data map[string]any) map[string]any {
 			continue
 		}
 		switch key {
-		case "enabled":
+		case "enabled", "strip_watermark_enabled":
 			if boolean, ok := value.(bool); ok {
 				out[key] = boolean
 			} else {
@@ -1605,10 +1606,10 @@ func validateMedia(patch map[string]any) (map[string]any, error) {
 	out := map[string]any{}
 	for key, value := range patch {
 		switch key {
-		case "enabled":
+		case "enabled", "strip_watermark_enabled":
 			boolean, ok := value.(bool)
 			if !ok {
-				return nil, errors.New("enabled must be true or false")
+				return nil, errors.New(key + " must be true or false")
 			}
 			out[key] = boolean
 		case "realm":
