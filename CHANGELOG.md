@@ -44,6 +44,11 @@ Keep a Changelog and the project uses semantic versioning.
   仅接受 PNG，本地裁掉底部纯白留白，不调用上游、不消耗积分；支持
   `data:image/png;base64,...` 或裸 base64，返回裁剪后的 PNG 与尺寸。
   设置页「媒体能力」可开启。
+- 新增无状态 MCP 服务端点 `POST /mcp`（默认关闭，`mcp_enabled`）：
+  支持 MCP 2025-06-18 的 `initialize` / `ping` / `tools/list` / `tools/call`
+  JSON-RPC 子集，提供模型列表、生图、改图、生视频、查视频、PNG 去水印
+  六个工具；复用现有媒体/模型链路与 API Key、账号、额度边界，不新建计费。
+  设置页「MCP 服务端点」可开关。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -112,6 +117,12 @@ Keep a Changelog and the project uses semantic versioning.
   no upstream call and no credit spend. Accepts a
   `data:image/png;base64,...` URL or bare base64 and returns the cropped PNG
   plus dimensions. Editable under Settings → Media.
+- Stateless MCP endpoint `POST /mcp` (off by default, `mcp_enabled`):
+  supports the MCP 2025-06-18 `initialize` / `ping` / `tools/list` /
+  `tools/call` JSON-RPC subset with six tools (model list, generate image,
+  edit image, generate video, get video, PNG watermark strip). It reuses the
+  existing media/model chain and API-key, account and quota boundaries; no
+  second billing path. Editable under Settings → MCP endpoint.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.

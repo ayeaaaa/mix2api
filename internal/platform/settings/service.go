@@ -240,6 +240,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"model_fallback":              modelFallbackView(data),
 		"claude_aliases_enabled":      boolTrue(data["claude_aliases_enabled"]),
 		"effort_aliases_enabled":      boolTrue(data["effort_aliases_enabled"]),
+		"mcp_enabled":                 boolTrue(data["mcp_enabled"]),
 		"ip_blacklist":                stringSlice(data["ip_blacklist"]),
 		"trusted_proxies":             stringSlice(data["trusted_proxies"]),
 		"accounts_dir":                s.AccountsDir,
@@ -514,6 +515,7 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		"reasoning_effort_map", "models_only_available", "free_model_credit_fallback",
 		"accounts_collapsed", "accounts_separate_tab", "key_before_hidden",
 		"affinity_stable_key_enabled", "claude_aliases_enabled", "effort_aliases_enabled",
+		"mcp_enabled",
 	}
 	for _, key := range boolFields {
 		raw, present := patch[key]
