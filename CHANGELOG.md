@@ -37,6 +37,9 @@ Keep a Changelog and the project uses semantic versioning.
   模型 ID，API Key 白名单同时接受别名和真实 ID。可选的推理档位归一化把
   `xhigh` / `ultra` 改成 `max`，仅在模型未声明该档位时生效。设置页
   「Claude 直连兼容」可开关。
+- 新增 Key 累计积分额度：`credit_limit` 按 Key 汇总用量流水中的
+  `credit`，达到上限后在并发槽之前返回 403 `permission_error`；默认 0
+  （不限），用量统计失败时放行。API Key 编辑卡可设置。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -95,6 +98,11 @@ Keep a Changelog and the project uses semantic versioning.
   allow-lists accept either spelling. Optional effort normalization rewrites
   `xhigh` / `ultra` to `max` only when the model does not declare that level.
   Editable under Settings → Claude direct compatibility.
+- API keys now support a cumulative credit budget (`credit_limit`): the
+  ledger's `credit` field is summed per key and requests are rejected with
+  403 `permission_error` before taking a concurrency slot once the budget is
+  reached. Zero (the default) means unlimited; usage read failures fail open.
+  Editable in the API key card.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.
