@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 修复
+
+- 国际版模型别名默认改为 `auto`：实时 `/v3/config` 存在原版模型时直发原版
+  （限免期间不再被强制改写到付费 `-sg` 变体）；原版下架时自动回退 `-sg`。
+  `WB_INTL_MODEL_ALIAS=0/1` 仍可强制关闭/开启。
+- 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
+  （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
+  `x0.00` 占位价保护。
+
+### English
+
+#### Fixed
+
+- The intl model alias now defaults to `auto`: when the live `/v3/config`
+  still advertises the base model it is sent verbatim (limited-time free
+  periods no longer force the paid `-sg` variant); when the base model is
+  delisted it falls back to `-sg`. `WB_INTL_MODEL_ALIAS=0/1` still forces
+  off/on.
+- Live remote catalog credits (`source=remote`) are now the single source of
+  truth for multipliers, so upstream price changes (including free promotions
+  and restorations) propagate immediately; local desktop cache and the bundled
+  snapshot keep the #774 `x0.00` placeholder protection.
+
 ## [2.10.5] - 2026-12-01
 
 ### 中文
