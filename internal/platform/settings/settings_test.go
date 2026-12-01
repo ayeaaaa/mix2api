@@ -769,3 +769,22 @@ func TestIPGuardSettingsValidation(t *testing.T) {
 		t.Fatalf("view missing IP fields: %#v", view)
 	}
 }
+
+func TestClaudeCompatibilitySettings(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	if _, err := service.Save(context.Background(), map[string]any{
+		"claude_aliases_enabled": true,
+		"effort_aliases_enabled": true,
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true {
+		t.Fatalf("view flags = %#v", view)
+	}
+}

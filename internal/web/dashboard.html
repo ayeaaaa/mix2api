@@ -3037,6 +3037,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '启用模型降级': 'Enable model fallback',
     '自动链：先免费模型，再其余可用模型': 'Auto chain: free models first, then the rest',
     '手工链（每行：原模型=备选1,备选2）': 'Manual chains (one per line: source=target1,target2)',
+    'Claude 直连兼容': 'Claude direct compatibility',
+    '启用 Claude 模型别名': 'Enable Claude model aliases',
+    '启用 xhigh/ultra → max 推理档位归一化': 'Normalize xhigh/ultra to max reasoning effort',
+    '保存 Claude 兼容': 'Save Claude compatibility',
+    'Claude 兼容设置已保存': 'Claude compatibility settings saved',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3823,6 +3828,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "启用模型降级": "啟用模型降級",
     "自动链：先免费模型，再其余可用模型": "自動鏈：先免費模型，再其餘可用模型",
     "手工链（每行：原模型=备选1,备选2）": "手工鏈（每行：原模型=備選1,備選2）",
+    "Claude 直连兼容": "Claude 直連相容",
+    "启用 Claude 模型别名": "啟用 Claude 模型別名",
+    "启用 xhigh/ultra → max 推理档位归一化": "啟用 xhigh/ultra → max 推理檔位正規化",
+    "保存 Claude 兼容": "儲存 Claude 相容設定",
+    "Claude 兼容设置已保存": "Claude 相容設定已儲存",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -7740,6 +7750,32 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
           <button onclick="saveModelFallback(this)">保存模型降级</button>
           <span id="setModelFallbackHint" style="font-size:12px;color:var(--dim)"></span>
+        </div>
+      </section>
+
+      <section data-cat="models">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">Claude 直连兼容 <em id="setClaudeCompatState"></em></h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            Claude Desktop 直接填 `claude-opus-*` / `claude-sonnet-*` / `claude-haiku-*` 时，分别映射到 `deepseek-v4-pro` / `deepseek-v4.1-flash`；响应回显真实模型 ID。API Key 白名单同时接受别名和真实 ID。默认关闭。
+          </div>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            推理档位归一化会把 Claude 的 `xhigh` / `ultra` 改成 `max`，仅当模型没有声明该档位；模型自己声明的档位保持不变。默认关闭。
+          </div>
+        </div>
+        <div style="display:grid;gap:10px">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+            <input id="setClaudeAliasesEnabled" type="checkbox" style="width:16px;height:16px">
+            启用 Claude 模型别名
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+            <input id="setEffortAliasesEnabled" type="checkbox" style="width:16px;height:16px">
+            启用 xhigh/ultra → max 推理档位归一化
+          </label>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
+          <button onclick="saveClaudeCompat(this)">保存 Claude 兼容</button>
+          <span id="setClaudeCompatHint" style="font-size:12px;color:var(--dim)"></span>
         </div>
       </section>
 
@@ -18502,6 +18538,16 @@ async function loadSettings(showToast){
         fallbackState.textContent = modelFallback.enabled === true ? '(已启用)' : '(未启用)';
         fallbackState.style.color = modelFallback.enabled === true ? 'var(--accent2)' : 'var(--dim)';
       }
+      const claudeAliases = document.getElementById('setClaudeAliasesEnabled');
+      if(claudeAliases) claudeAliases.checked = data.claude_aliases_enabled === true;
+      const effortAliases = document.getElementById('setEffortAliasesEnabled');
+      if(effortAliases) effortAliases.checked = data.effort_aliases_enabled === true;
+      const claudeState = document.getElementById('setClaudeCompatState');
+      if(claudeState){
+        const on = data.claude_aliases_enabled === true || data.effort_aliases_enabled === true;
+        claudeState.textContent = on ? '(已启用)' : '(未启用)';
+        claudeState.style.color = on ? 'var(--accent2)' : 'var(--dim)';
+      }
       const ipBlacklist = document.getElementById('setIPBlacklist');
       if(ipBlacklist) ipBlacklist.value = (data.ip_blacklist || []).join('\n');
       const trustedProxies = document.getElementById('setTrustedProxies');
@@ -19476,6 +19522,24 @@ async function saveModelFallback(btn){
     const r = await postJSON('/settings/save', {model_fallback: {enabled: enabled, auto_chain: auto, chains: chains}});
     if(r && r.warning) toast(r.warning, 'warn');
     else toast(enabled ? '已启用模型 6004 降级' : '已关闭模型 6004 降级', 'ok');
+    loadSettings();
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function saveClaudeCompat(btn){
+  const payload = {
+    claude_aliases_enabled: !!(document.getElementById('setClaudeAliasesEnabled') || {}).checked,
+    effort_aliases_enabled: !!(document.getElementById('setEffortAliasesEnabled') || {}).checked,
+  };
+  if(btn) btn.disabled = true;
+  try{
+    const r = await postJSON('/settings/save', payload);
+    if(r && r.warning) toast(r.warning, 'warn');
+    else toast('Claude 兼容设置已保存', 'ok');
     loadSettings();
   }catch(e){
     toast('保存失败: ' + e.message, 'bad');
