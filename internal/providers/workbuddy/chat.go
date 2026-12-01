@@ -219,7 +219,7 @@ func (p *Provider) openChat(
 	cfg Config,
 	allowFallback bool,
 ) (providers.ChatStream, error) {
-	return p.openChatDepth(ctx, req, cfg, allowFallback, 0)
+	return p.openChatDepth(ctx, req, cfg, allowFallback, 0, nil)
 }
 
 func (p *Provider) openChatDepth(
@@ -228,6 +228,7 @@ func (p *Provider) openChatDepth(
 	cfg Config,
 	allowFallback bool,
 	depth int,
+	visited map[string]bool,
 ) (providers.ChatStream, error) {
 	pool := p.Pool()
 	if pool == nil {
@@ -460,11 +461,15 @@ func (p *Provider) openChatDepth(
 	if depth < maxModelFallbackHops && sawQuotaCap {
 		fallback := p.modelFallbackConfig(settings)
 		if fallback.Enabled {
-			visited := map[string]bool{strings.ToLower(model): true}
+			visited = cloneBoolMap(visited)
+			if visited == nil {
+				visited = make(map[string]bool)
+			}
+			visited[strings.ToLower(model)] = true
 			for _, candidate := range p.fallbackCandidates(model, fallback, visited, req.AllowedModels) {
 				next := req
 				next.Model = candidate
-				if stream, err := p.openChatDepth(ctx, next, cfg, false, depth+1); err == nil {
+				if stream, err := p.openChatDepth(ctx, next, cfg, false, depth+1, visited); err == nil {
 					return stream, nil
 				}
 			}
