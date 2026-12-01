@@ -113,6 +113,10 @@ type AccountView struct {
 	TasksEnabled     bool         `json:"tasks_enabled"`
 	Guard            string       `json:"guard"`
 
+	// ModelUnusable lists live (model -> reason) conclusions where the
+	// upstream explicitly rejected this account for that model.
+	ModelUnusable []map[string]any `json:"model_unusable,omitempty"`
+
 	// CheckedInToday is the date-aware projection of Checkin. The stored
 	// checkin record is the last run, so after midnight it still carries
 	// yesterday's success; the panel must not present that as today's.
@@ -169,6 +173,16 @@ type Account struct {
 	// infoMu serializes statistics/plugin refreshes for this account. It may
 	// be held across network I/O and is never acquired while mu is held.
 	infoMu sync.Mutex
+
+	// modelUnusable records (model -> conclusion) pairs where the upstream
+	// explicitly rejected this account for that model (no permission, not
+	// registered, benefit not claimed). It is runtime state: restart clears
+	// it and a TTL bounds it, so package/benefit rotation heals itself.
+	modelUnusable map[string]modelUnavailability
+
+	// authErrCount counts consecutive auth failures for the exponential
+	// backoff path. Runtime-only; NoteSuccess resets it.
+	authErrCount int
 
 	// creditMu guards the account-wide high-water mark used to settle the
 	// cumulative used-credit delta reported by CodeArts. It is separate from
@@ -357,6 +371,100 @@ func (a *Account) expiringCreditRemainLocked() float64 {
 		return 0
 	}
 	return value
+}
+
+// modelUnavailability is one recorded (model -> conclusion) pair from the
+// upstream explicitly rejecting this account for that model.
+type modelUnavailability struct {
+	reason string
+	until  time.Time
+}
+
+// MarkModelUnusable records that the upstream rejected this account for
+// model. In-memory runtime state: it never touches state.json, so it cannot
+// produce account-wide alerts or survive a restart.
+func (a *Account) MarkModelUnusable(model, reason string, ttl time.Duration, now time.Time) {
+	if a == nil {
+		return
+	}
+	mid := strings.ToLower(strings.TrimSpace(model))
+	if mid == "" || strings.TrimSpace(reason) == "" || ttl <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.modelUnusable == nil {
+		a.modelUnusable = make(map[string]modelUnavailability, 1)
+	}
+	a.modelUnusable[mid] = modelUnavailability{reason: reason, until: now.Add(ttl)}
+}
+
+// MarkModelUsable clears a recorded conclusion after the account served the
+// model successfully.
+func (a *Account) MarkModelUsable(model string) {
+	if a == nil {
+		return
+	}
+	mid := strings.ToLower(strings.TrimSpace(model))
+	if mid == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.modelUnusable, mid)
+}
+
+// ModelUnusable reports the live conclusion for model, if any. Expired
+// entries answer false and are pruned.
+func (a *Account) ModelUnusable(model string, now time.Time) (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.modelUnusableLocked(model, now)
+}
+
+func (a *Account) modelUnusableLocked(model string, now time.Time) (string, bool) {
+	mid := strings.ToLower(strings.TrimSpace(model))
+	if mid == "" || len(a.modelUnusable) == 0 {
+		return "", false
+	}
+	entry, ok := a.modelUnusable[mid]
+	if !ok {
+		return "", false
+	}
+	if !now.Before(entry.until) {
+		delete(a.modelUnusable, mid)
+		return "", false
+	}
+	return entry.reason, true
+}
+
+// modelUnusableSnapshot is the panel-facing projection of live conclusions.
+func (a *Account) modelUnusableSnapshot(now time.Time) []map[string]any {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.modelUnusableSnapshotLocked(now)
+}
+
+// modelUnusableSnapshotLocked is modelUnusableSnapshot with a.mu held.
+func (a *Account) modelUnusableSnapshotLocked(now time.Time) []map[string]any {
+	out := make([]map[string]any, 0, len(a.modelUnusable))
+	for mid, entry := range a.modelUnusable {
+		if !now.Before(entry.until) {
+			continue
+		}
+		out = append(out, map[string]any{
+			"model":  mid,
+			"reason": entry.reason,
+			"until":  formatWireTime(entry.until),
+		})
+	}
+	return out
 }
 
 // HasModel mirrors v1: an unknown/empty catalog or empty requested model is
@@ -631,6 +739,7 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		Note:             note,
 		TasksEnabled:     a.State.TasksEnabled,
 		Guard:            a.guardBlockedLocked(""),
+		ModelUnusable:    a.modelUnusableSnapshotLocked(now),
 	}
 }
 
@@ -701,6 +810,10 @@ type accountSelection struct {
 	guard    string
 	expiring float64
 	removed  bool
+
+	// modelUnusableReason is non-empty when the upstream explicitly rejected
+	// this account for the requested model and the conclusion is still live.
+	modelUnusableReason string
 }
 
 func (a *Account) selectionSnapshot(now time.Time, model string) accountSelection {
@@ -709,15 +822,17 @@ func (a *Account) selectionSnapshot(now time.Time, model string) accountSelectio
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	modelReason, _ := a.modelUnusableLocked(model, now)
 	return accountSelection{
-		uid:      a.uidLocked(),
-		active:   a.activeConcurrent,
-		max:      normalizedMaxConcurrent(a.maxConcurrent),
-		lastUsed: a.lastUsed,
-		healthy:  a.healthyLocked(now),
-		guard:    a.guardBlockedLocked(model),
-		expiring: a.expiringCreditRemainLocked(),
-		removed:  a.removed,
+		uid:                 a.uidLocked(),
+		active:              a.activeConcurrent,
+		max:                 normalizedMaxConcurrent(a.maxConcurrent),
+		lastUsed:            a.lastUsed,
+		healthy:             a.healthyLocked(now),
+		guard:               a.guardBlockedLocked(model),
+		expiring:            a.expiringCreditRemainLocked(),
+		removed:             a.removed,
+		modelUnusableReason: modelReason,
 	}
 }
 

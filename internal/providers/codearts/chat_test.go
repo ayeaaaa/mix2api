@@ -2095,7 +2095,9 @@ func TestChatSoftFailuresFailOver(t *testing.T) {
 	}{
 		{name: "429", status: http.StatusTooManyRequests, body: `{"error_msg":"slow down"}`, wantCalls: 2, wantCooled: true},
 		{name: "500", status: http.StatusInternalServerError, body: `{"error_msg":"boom"}`, wantCalls: 2, wantErrCount: 1},
-		{name: "503", status: http.StatusServiceUnavailable, body: `{"error_msg":"unavailable"}`, wantCalls: 2, wantErrCount: 1},
+		// 503 is egress-marked (sendChatAttempt marks 502/503/504), so it must
+		// rotate without a strike under the connection-layer policy.
+		{name: "503", status: http.StatusServiceUnavailable, body: `{"error_msg":"unavailable"}`, wantCalls: 2, wantErrCount: 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2164,8 +2166,16 @@ func TestChatNetworkFailureFailsOver(t *testing.T) {
 	if fake.callCount() != 1 {
 		t.Fatalf("healthy account call count = %d, want 1", fake.callCount())
 	}
-	if accounts["u1"].State.CoolUntil == 0 {
-		t.Fatalf("network failure did not cool u1: %+v", accounts["u1"].State)
+	// Connection-refused is a connection-layer failure: rotate with only a
+	// LastError note, no cooldown and no strike (upstream parity design §8.4).
+	if accounts["u1"].State.CoolUntil != 0 {
+		t.Fatalf("network failure cooled u1: %+v", accounts["u1"].State)
+	}
+	if accounts["u1"].State.ErrCount != 0 {
+		t.Fatalf("network failure struck u1: %+v", accounts["u1"].State)
+	}
+	if accounts["u1"].State.LastError == "" {
+		t.Fatalf("network failure left no last_error: %+v", accounts["u1"].State)
 	}
 	if accounts["u2"].activeConcurrent != 0 {
 		t.Fatalf("u2 slot leak: %d", accounts["u2"].activeConcurrent)
@@ -2538,4 +2548,145 @@ func TestMainlandChatKeepsLegacyBodyAndOTSwitch(t *testing.T) {
 			t.Fatalf("%s = %q, want empty when WB_CODEARTS_OT_SESSION=0", name, got)
 		}
 	}
+}
+
+func TestChatEgressErrorsDoNotCool(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(fmt.Sprintf("http %d", status), func(t *testing.T) {
+			fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+				if r.Header.Get("x-auth-token") == "cloud-token-u1" {
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"error_msg":"connection layer failure"}`)
+					return
+				}
+				t5WriteSuccess(w)
+			})
+			provider, accounts := newT5Provider(t, "u1", "u2")
+			stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+				"model":    "GLM-5.2",
+				"messages": t5Messages(t5UserMessage("hi")),
+			}, ""))
+			if err != nil {
+				t.Fatalf("OpenChat: %v", err)
+			}
+			_ = t5CollectFrames(t, stream)
+			if fake.callCount() != 2 {
+				t.Fatalf("calls = %d, want 2 (failover to u2)", fake.callCount())
+			}
+			u1 := accounts["u1"]
+			if u1.State.CoolUntil != 0 {
+				t.Fatalf("egress set cool_until = %v, want 0", u1.State.CoolUntil)
+			}
+			if u1.State.ErrCount != 0 {
+				t.Fatalf("egress set err_count = %d, want 0", u1.State.ErrCount)
+			}
+			if u1.State.Disabled {
+				t.Fatal("egress disabled the account")
+			}
+			if u1.State.LastError == "" {
+				t.Fatal("egress did not record last_error")
+			}
+			if u1.activeConcurrent != 0 || accounts["u2"].activeConcurrent != 0 {
+				t.Fatalf("slot leak: u1=%d u2=%d", u1.activeConcurrent, accounts["u2"].activeConcurrent)
+			}
+		})
+	}
+}
+
+func TestChatCooldownConfigPaths(t *testing.T) {
+	t.Run("default credit exhausted still parks", func(t *testing.T) {
+		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+			if r.Header.Get("x-auth-token") == "cloud-token-u1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error_msg":"积分已耗尽"}`)
+				return
+			}
+			t5WriteSuccess(w)
+		})
+		provider, accounts := newT5Provider(t, "u1", "u2")
+		stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model":    "GLM-5.2",
+			"messages": t5Messages(t5UserMessage("hi")),
+		}, ""))
+		if err != nil {
+			t.Fatalf("OpenChat: %v (u2 should serve after u1 parks)", err)
+		}
+		_ = t5CollectFrames(t, stream)
+		if accounts["u1"].State.CoolUntil != 0 {
+			t.Fatalf("credit exhaustion cooled instead of parking: %+v", accounts["u1"].State)
+		}
+		if !strings.Contains(accounts["u1"].State.LastError, "积分") {
+			t.Fatalf("u1 last_error = %q, want the credit park marker", accounts["u1"].State.LastError)
+		}
+		if fake.callCount() != 2 {
+			t.Fatalf("calls = %d, want 2", fake.callCount())
+		}
+	})
+
+	t.Run("configured credit cooldown is recoverable", func(t *testing.T) {
+		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+			if r.Header.Get("x-auth-token") == "cloud-token-u1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error_msg":"积分已耗尽"}`)
+				return
+			}
+			t5WriteSuccess(w)
+		})
+		_ = fake
+		provider, accounts := newT5Provider(t, "u1", "u2")
+		cfg, err := SaveConfig(provider.store, map[string]any{"credit_cooldown_seconds": 120})
+		if err != nil {
+			t.Fatalf("SaveConfig: %v", err)
+		}
+		provider.pool.SetConfig(cfg)
+		stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model":    "GLM-5.2",
+			"messages": t5Messages(t5UserMessage("hi")),
+		}, ""))
+		if err != nil {
+			t.Fatalf("OpenChat: %v (u2 should serve)", err)
+		}
+		_ = t5CollectFrames(t, stream)
+		if accounts["u1"].State.Disabled {
+			t.Fatalf("credit cooldown disabled the account: %+v", accounts["u1"].State)
+		}
+		if until := accounts["u1"].State.CoolUntil; until <= float64(time.Now().Unix()) ||
+			until > float64(time.Now().Add(130*time.Second).Unix()) {
+			t.Fatalf("credit cool_until = %v, want ~now+120s", until)
+		}
+	})
+
+	t.Run("configured auth cooldown backs off instead of disabling", func(t *testing.T) {
+		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error_msg":"token expired"}`)
+		})
+		_ = fake
+		provider, accounts := newT5Provider(t, "u1")
+		cfg, err := SaveConfig(provider.store, map[string]any{
+			"auth_cooldown_seconds":     30,
+			"auth_cooldown_max_seconds": 90,
+		})
+		if err != nil {
+			t.Fatalf("SaveConfig: %v", err)
+		}
+		provider.pool.SetConfig(cfg)
+		_, err = provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model":    "GLM-5.2",
+			"messages": t5Messages(t5UserMessage("hi")),
+		}, ""))
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Kind != KindAuth {
+			t.Fatalf("err = %v, want auth", err)
+		}
+		if accounts["u1"].State.Disabled {
+			t.Fatalf("auth cooldown disabled the account: %+v", accounts["u1"].State)
+		}
+		if until := accounts["u1"].State.CoolUntil; until <= float64(time.Now().Unix()) {
+			t.Fatalf("auth cool_until = %v, want a backoff", until)
+		}
+		if fake.callCount() < 1 {
+			t.Fatalf("calls = %d", fake.callCount())
+		}
+	})
 }

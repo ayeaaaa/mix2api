@@ -15,6 +15,16 @@ Keep a Changelog and the project uses semantic versioning.
 - 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
   （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
   `x0.00` 占位价保护。
+- CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
+  `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
+- CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
+  该（账号 × 模型）组合，30 分钟 TTL 或成功调用后自动恢复；账号本身
+  不再被禁用或冷却，全部账号都被标记时返回可读原因。
+- CodeArts 冷却参数可配置：`soft_cooldown_seconds` / `err_cooldown_seconds` /
+  `err_threshold` 默认保持 60/600/3；`credit_cooldown_seconds` 与
+  `auth_cooldown_seconds` 默认 0（保持积分停泊与认证终止），配置后分别
+  改为可恢复的定时冷却与指数退避（上限 `auth_cooldown_max_seconds`）。
+  面板两个 CodeArts 设置区均可编辑。
 - 注意：若 `affinity_model_pool_sizes` 按 `intl/deepseek-v4.1-flash-sg` 配置，
   auto 模式解析回原版后该键不再匹配，需改为 `intl/deepseek-v4.1-flash`
   （两种拼写可并存）。
@@ -32,6 +42,19 @@ Keep a Changelog and the project uses semantic versioning.
   truth for multipliers, so upstream price changes (including free promotions
   and restorations) propagate immediately; local desktop cache and the bundled
   snapshot keep the #774 `x0.00` placeholder protection.
+- CodeArts connection-layer failures (transport errors and egress-marked
+  502/503/504) now rotate accounts with only a `last_error` note instead of a
+  cooldown or strike; one network blip no longer parks the pool.
+- CodeArts model-permission errors (TM.000010051 / not registered / benefit
+  not found) now mark only the (account, model) pair with a 30-minute TTL,
+  cleared on a successful call; the account itself is no longer disabled or
+  cooled, and an all-accounts-marked model returns a readable reason.
+- CodeArts cooldown parameters are configurable:
+  `soft_cooldown_seconds` / `err_cooldown_seconds` / `err_threshold` keep the
+  60/600/3 defaults; `credit_cooldown_seconds` and `auth_cooldown_seconds`
+  default to 0 (credit park and terminal auth unchanged), and when configured
+  switch to a recoverable timed cooldown and exponential backoff (capped by
+  `auth_cooldown_max_seconds`). Editable in both CodeArts settings sections.
 - Note: `affinity_model_pool_sizes` keys spelled `intl/deepseek-v4.1-flash-sg`
   stop matching once auto resolves back to the base id; re-key them as
   `intl/deepseek-v4.1-flash` (both spellings can coexist).

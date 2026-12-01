@@ -55,6 +55,17 @@ type Config struct {
 	CreditsExpiringPriority bool    `json:"credits_expiring_priority"`
 	CheckinTime             string  `json:"checkin_time"`
 	CheckinRetryMinutes     int     `json:"checkin_retry_minutes"`
+
+	// Cooldown parameters. soft/err/threshold mirror the v1 constants so an
+	// unconfigured install behaves exactly as before; credit/auth default to
+	// 0 = off, keeping the credit park and terminal-auth paths. 0 means "no
+	// cooldown" for the duration fields.
+	SoftCooldownSeconds    float64 `json:"soft_cooldown_seconds"`
+	ErrCooldownSeconds     float64 `json:"err_cooldown_seconds"`
+	ErrThreshold           int     `json:"err_threshold"`
+	CreditCooldownSeconds  float64 `json:"credit_cooldown_seconds"`
+	AuthCooldownSeconds    float64 `json:"auth_cooldown_seconds"`
+	AuthCooldownMaxSeconds float64 `json:"auth_cooldown_max_seconds"`
 }
 
 func defaultConfig() Config {
@@ -68,6 +79,10 @@ func defaultConfig() Config {
 		CreditsAutoClaim:        true,
 		CreditsExpiringPriority: true,
 		CheckinRetryMinutes:     defaultCheckinRetryMinutes,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 }
 
@@ -122,7 +137,10 @@ func SaveConfigForStation(store *config.Store, station Station, patch map[string
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "benefit_auto_claim",
 			"credits_auto_claim", "credits_expiring_priority", "checkin_time",
-			"checkin_retry_minutes":
+			"checkin_retry_minutes",
+			"soft_cooldown_seconds", "err_cooldown_seconds", "err_threshold",
+			"credit_cooldown_seconds", "auth_cooldown_seconds",
+			"auth_cooldown_max_seconds":
 			raw[key] = value
 		}
 	}
@@ -146,6 +164,13 @@ func configValues(cfg Config) map[string]any {
 		"credits_expiring_priority": cfg.CreditsExpiringPriority,
 		"checkin_time":              cfg.CheckinTime,
 		"checkin_retry_minutes":     cfg.CheckinRetryMinutes,
+
+		"soft_cooldown_seconds":     cfg.SoftCooldownSeconds,
+		"err_cooldown_seconds":      cfg.ErrCooldownSeconds,
+		"err_threshold":             cfg.ErrThreshold,
+		"credit_cooldown_seconds":   cfg.CreditCooldownSeconds,
+		"auth_cooldown_seconds":     cfg.AuthCooldownSeconds,
+		"auth_cooldown_max_seconds": cfg.AuthCooldownMaxSeconds,
 	}
 }
 
@@ -175,6 +200,12 @@ func normalizeConfig(raw map[string]any) Config {
 	cfg.CheckinTime = normalizeClockTime(raw["checkin_time"])
 	cfg.CheckinRetryMinutes = boundedInt(raw["checkin_retry_minutes"],
 		defaultCheckinRetryMinutes, 0, maxCheckinRetryMinutes)
+	cfg.SoftCooldownSeconds = boundedFloat(raw["soft_cooldown_seconds"], 60, 0, 3600)
+	cfg.ErrCooldownSeconds = boundedFloat(raw["err_cooldown_seconds"], 600, 0, 86400)
+	cfg.ErrThreshold = boundedInt(raw["err_threshold"], 3, 1, 100)
+	cfg.CreditCooldownSeconds = boundedFloat(raw["credit_cooldown_seconds"], 0, 0, 86400)
+	cfg.AuthCooldownSeconds = boundedFloat(raw["auth_cooldown_seconds"], 0, 0, 3600)
+	cfg.AuthCooldownMaxSeconds = boundedFloat(raw["auth_cooldown_max_seconds"], 1800, 0, 86400)
 	return cfg
 }
 

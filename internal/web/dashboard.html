@@ -2567,6 +2567,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '停用': 'Disabled',
     '正常': 'Healthy',
     '冷却中': 'Cooling down',
+    '软冷却（秒，0 不冷却）': 'Soft cooldown (s, 0 = none)',
+    '连错冷却（秒）': 'Consecutive-error cooldown (s)',
+    '连错阈值（次）': 'Consecutive-error threshold',
+    '积分耗尽冷却（秒，0 停泊）': 'Credit-exhausted cooldown (s, 0 = park)',
+    '认证退避（秒，0 终止）': 'Auth backoff (s, 0 = terminal)',
+    '认证退避上限（秒）': 'Auth backoff cap (s)',
+    '模型受限': 'Model restricted',
     '已停用': 'Disabled',
     '已签到': 'Checked in',
     '清冷却': 'Clear cooldown',
@@ -3793,6 +3800,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '端口必须是整数': 'Port must be an integer'
   };
   var HANT_PHRASES = {
+    "模型受限": "模型受限",
+    "软冷却（秒，0 不冷却）": "軟冷卻（秒，0 不冷卻）",
+    "连错冷却（秒）": "連錯冷卻（秒）",
+    "连错阈值（次）": "連錯閾值（次）",
+    "积分耗尽冷却（秒，0 停泊）": "積分耗盡冷卻（秒，0 停泊）",
+    "认证退避（秒，0 终止）": "認證退避（秒，0 終止）",
+    "认证退避上限（秒）": "認證退避上限（秒）",
     "API 等价花费": "API 等價花費",
     "API 等价": "API 等價",
     " · 周期已过": " · 週期已過",
@@ -7208,6 +7222,36 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <input id="setCodeartsModelsTtl" type="number" min="1" max="3600"
                  style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
         </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">软冷却（秒，0 不冷却）</div>
+          <input id="setCodeartsSoftCooldown" type="number" min="0" max="3600" value="60"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">连错冷却（秒）</div>
+          <input id="setCodeartsErrCooldown" type="number" min="0" max="86400" value="600"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">连错阈值（次）</div>
+          <input id="setCodeartsErrThreshold" type="number" min="1" max="100" value="3"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">积分耗尽冷却（秒，0 停泊）</div>
+          <input id="setCodeartsCreditCooldown" type="number" min="0" max="86400" value="0"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">认证退避（秒，0 终止）</div>
+          <input id="setCodeartsAuthCooldown" type="number" min="0" max="3600" value="0"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">认证退避上限（秒）</div>
+          <input id="setCodeartsAuthCooldownMax" type="number" min="0" max="86400" value="1800"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
         <button onclick="saveCodeartsSettings(this)">保存 CodeArts 设置</button>
@@ -7246,6 +7290,36 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div>
           <div style="font-size:12px;color:var(--dim);margin-bottom:4px">模型缓存（秒）</div>
           <input id="setCodeartsIntlModelsTtl" type="number" min="1" max="3600"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">软冷却（秒，0 不冷却）</div>
+          <input id="setCodeartsIntlSoftCooldown" type="number" min="0" max="3600" value="60"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">连错冷却（秒）</div>
+          <input id="setCodeartsIntlErrCooldown" type="number" min="0" max="86400" value="600"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">连错阈值（次）</div>
+          <input id="setCodeartsIntlErrThreshold" type="number" min="1" max="100" value="3"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">积分耗尽冷却（秒，0 停泊）</div>
+          <input id="setCodeartsIntlCreditCooldown" type="number" min="0" max="86400" value="0"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">认证退避（秒，0 终止）</div>
+          <input id="setCodeartsIntlAuthCooldown" type="number" min="0" max="3600" value="0"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">认证退避上限（秒）</div>
+          <input id="setCodeartsIntlAuthCooldownMax" type="number" min="0" max="86400" value="1800"
                  style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
         </div>
       </div>
@@ -10018,6 +10092,11 @@ function renderCodeartsAccounts(r, realm){
         + '<div style="font-size:11px;color:var(--dim)">'
         + escapeHtml(guardLabels[a.guard] || a.guard) + ' 已达阈值</div>';
     }
+    if(a.model_unusable && a.model_unusable.length){
+      const modelList = a.model_unusable
+        .map(x => ((x.model || '') + ': ' + (x.reason || ''))).join('\n');
+      status += ' <span class="badge warn mini" title="' + escapeHtml(modelList) + '">模型受限</span>';
+    }
     const token = escapeHtml((a.token_remaining || "—") + (a.expires_at ? " · " + a.expires_at : ""));
     const credits = (a.credits && a.credits.remain != null)
       ? (fmtCredits(a.credits.remain)
@@ -11569,6 +11648,16 @@ function setProviderScheduleCard(id, visible) {
   }
 }
 
+// clampNum parses a settings number input, falling back to def and clamping
+// to [min, max]; empty or invalid values keep the default.
+function clampNum(raw, def, min, max){
+  const text = String(raw == null ? "" : raw).trim();
+  if(text === "") return def;
+  const n = Number(text);
+  if(!Number.isFinite(n)) return def;
+  return Math.min(Math.max(n, min), max);
+}
+
 function renderCodeartsSettings(cfg){
   if(!cfg) return;
   const enabledOn = cfg.enabled === true || cfg.configured === true;
@@ -11594,6 +11683,18 @@ function renderCodeartsSettings(cfg){
   if(stream) stream.value = cfg.stream_timeout_seconds || 600;
   const ttl = document.getElementById("setCodeartsModelsTtl");
   if(ttl) ttl.value = cfg.models_ttl_seconds || 300;
+  const softCd = document.getElementById("setCodeartsSoftCooldown");
+  if(softCd) softCd.value = cfg.soft_cooldown_seconds != null ? cfg.soft_cooldown_seconds : 60;
+  const errCd = document.getElementById("setCodeartsErrCooldown");
+  if(errCd) errCd.value = cfg.err_cooldown_seconds != null ? cfg.err_cooldown_seconds : 600;
+  const errTh = document.getElementById("setCodeartsErrThreshold");
+  if(errTh) errTh.value = cfg.err_threshold || 3;
+  const creditCd = document.getElementById("setCodeartsCreditCooldown");
+  if(creditCd) creditCd.value = cfg.credit_cooldown_seconds || 0;
+  const authCd = document.getElementById("setCodeartsAuthCooldown");
+  if(authCd) authCd.value = cfg.auth_cooldown_seconds || 0;
+  const authMax = document.getElementById("setCodeartsAuthCooldownMax");
+  if(authMax) authMax.value = cfg.auth_cooldown_max_seconds != null ? cfg.auth_cooldown_max_seconds : 1800;
   const state = document.getElementById("setCodeartsState");
   if(state){
     state.textContent = enabledOn ? "(已启用)" : "(未启用)";
@@ -11620,6 +11721,12 @@ async function saveCodeartsSettings(btn){
     timeout_seconds: parseFloat(val("setCodeartsTimeout")) || 30,
     stream_timeout_seconds: parseFloat(val("setCodeartsStreamTimeout")) || 600,
     models_ttl_seconds: parseFloat(val("setCodeartsModelsTtl")) || 300,
+    soft_cooldown_seconds: clampNum(val("setCodeartsSoftCooldown"), 60, 0, 3600),
+    err_cooldown_seconds: clampNum(val("setCodeartsErrCooldown"), 600, 0, 86400),
+    err_threshold: clampNum(val("setCodeartsErrThreshold"), 3, 1, 100),
+    credit_cooldown_seconds: clampNum(val("setCodeartsCreditCooldown"), 0, 0, 86400),
+    auth_cooldown_seconds: clampNum(val("setCodeartsAuthCooldown"), 0, 0, 3600),
+    auth_cooldown_max_seconds: clampNum(val("setCodeartsAuthCooldownMax"), 1800, 0, 86400),
   };
   if(btn) btn.disabled = true;
   try{
@@ -11662,6 +11769,18 @@ function renderCodeartsIntlSettings(cfg){
   if(stream) stream.value = cfg.stream_timeout_seconds || 600;
   const ttl = document.getElementById("setCodeartsIntlModelsTtl");
   if(ttl) ttl.value = cfg.models_ttl_seconds || 300;
+  const softCd = document.getElementById("setCodeartsIntlSoftCooldown");
+  if(softCd) softCd.value = cfg.soft_cooldown_seconds != null ? cfg.soft_cooldown_seconds : 60;
+  const errCd = document.getElementById("setCodeartsIntlErrCooldown");
+  if(errCd) errCd.value = cfg.err_cooldown_seconds != null ? cfg.err_cooldown_seconds : 600;
+  const errTh = document.getElementById("setCodeartsIntlErrThreshold");
+  if(errTh) errTh.value = cfg.err_threshold || 3;
+  const creditCd = document.getElementById("setCodeartsIntlCreditCooldown");
+  if(creditCd) creditCd.value = cfg.credit_cooldown_seconds || 0;
+  const authCd = document.getElementById("setCodeartsIntlAuthCooldown");
+  if(authCd) authCd.value = cfg.auth_cooldown_seconds || 0;
+  const authMax = document.getElementById("setCodeartsIntlAuthCooldownMax");
+  if(authMax) authMax.value = cfg.auth_cooldown_max_seconds != null ? cfg.auth_cooldown_max_seconds : 1800;
   const state = document.getElementById("setCodeartsIntlState");
   if(state){
     state.textContent = enabledOn ? "(已启用)" : "(未启用)";
@@ -11689,6 +11808,12 @@ async function saveCodeartsIntlSettings(btn){
     timeout_seconds: parseFloat(val("setCodeartsIntlTimeout")) || 30,
     stream_timeout_seconds: parseFloat(val("setCodeartsIntlStreamTimeout")) || 600,
     models_ttl_seconds: parseFloat(val("setCodeartsIntlModelsTtl")) || 300,
+    soft_cooldown_seconds: clampNum(val("setCodeartsIntlSoftCooldown"), 60, 0, 3600),
+    err_cooldown_seconds: clampNum(val("setCodeartsIntlErrCooldown"), 600, 0, 86400),
+    err_threshold: clampNum(val("setCodeartsIntlErrThreshold"), 3, 1, 100),
+    credit_cooldown_seconds: clampNum(val("setCodeartsIntlCreditCooldown"), 0, 0, 86400),
+    auth_cooldown_seconds: clampNum(val("setCodeartsIntlAuthCooldown"), 0, 0, 3600),
+    auth_cooldown_max_seconds: clampNum(val("setCodeartsIntlAuthCooldownMax"), 1800, 0, 86400),
   };
   if(btn) btn.disabled = true;
   try{
