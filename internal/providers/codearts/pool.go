@@ -769,6 +769,35 @@ func (p *Pool) NoteSuccess(a *Account) error {
 	return p.saveStateLocked()
 }
 
+// NoteEgress records a connection-layer failure for one account: the
+// transport or an egress-marked 502/503/504 answered, which says nothing
+// about the account itself. Only the redacted LastError is written — no
+// err_count, no cooldown, no disable — so a network blip cannot park the
+// pool. State is written only when the message actually changed.
+func (p *Pool) NoteEgress(a *Account, message string) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("codearts: pool is nil")
+	}
+
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+
+	a.mu.Lock()
+	redacted := truncateRunes(redactText(message, codeartsSecretValues(a.Auth)), maxStateNoteRunes)
+	changed := a.State.LastError != redacted
+	if changed {
+		a.State.LastError = redacted
+	}
+	a.mu.Unlock()
+	if !changed {
+		return nil
+	}
+	return p.saveStateLocked()
+}
+
 // NoteError records a request failure with v1 semantics. A terminal failure
 // disables the account unless it is manually disabled, in which case manual
 // state and reason are never overwritten. A soft failure sets a 60s cooldown.

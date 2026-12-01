@@ -199,6 +199,18 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 			transport.NoteEgressTransient(account.ProxyURL())
 		}
 
+		// Connection-layer failures (transport errors and egress-marked
+		// 502/503/504) describe the route to Huawei, not the account: rotate
+		// to the next account with only a LastError note, so one network
+		// blip cannot cool or strike the whole pool.
+		if apiErr.Egress {
+			_ = p.pool.NoteEgress(account, attemptErr.Error())
+			p.pool.Release(account)
+			exclude[uid] = true
+			lastErr = attemptErr
+			continue
+		}
+
 		lastErr = attemptErr
 		switch apiErr.Kind {
 		case KindBadRequest:
