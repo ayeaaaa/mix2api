@@ -3045,6 +3045,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '累计积分额度': 'Cumulative credit limit',
     '积分上限': 'Credit cap',
     '开启图片去水印（仅 PNG，本地裁底部纯白）': 'Enable image watermark strip (PNG only, crops bottom white margin locally)',
+    'MCP 服务端点': 'MCP endpoint',
+    '启用 MCP 服务端点': 'Enable MCP endpoint',
+    '保存 MCP 设置': 'Save MCP settings',
+    'MCP 端点已启用': 'MCP endpoint enabled',
+    'MCP 端点已关闭': 'MCP endpoint disabled',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3839,6 +3844,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "累计积分额度": "累計積分額度",
     "积分上限": "積分上限",
     "开启图片去水印（仅 PNG，本地裁底部纯白）": "啟用圖片去浮水印（僅 PNG，本機裁底部純白）",
+    "MCP 服务端点": "MCP 服務端點",
+    "启用 MCP 服务端点": "啟用 MCP 服務端點",
+    "保存 MCP 设置": "儲存 MCP 設定",
+    "MCP 端点已启用": "MCP 端點已啟用",
+    "MCP 端点已关闭": "MCP 端點已關閉",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -7101,6 +7111,22 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
                  style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
         </div>
         <button onclick="savePanelPassword(this)">修改密码</button>
+      </div>
+    </section>
+
+    <section data-cat="access">
+      <h2>MCP 服务端点 <em id="setMCPState"></em></h2>
+      <div style="font-size:12px;color:var(--dim);margin-bottom:12px">
+        默认关闭。开启后提供无状态 <code>POST /mcp</code>（MCP 2025-06-18 JSON-RPC 子集），
+        工具复用现有媒体/模型链路与 API Key、账号、额度边界；不新建计费。关闭时路由返回 404。
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+          <input id="setMCPEnabled" type="checkbox" style="width:16px;height:16px">
+          启用 MCP 服务端点
+        </label>
+        <button onclick="saveMCP(this)">保存 MCP 设置</button>
+        <span id="setMCPHint" style="font-size:12px;color:var(--dim)"></span>
       </div>
     </section>
 
@@ -18449,6 +18475,26 @@ async function resetBranding(btn){
   }
 }
 
+async function saveMCP(btn){
+  if(btn) btn.disabled = true;
+  try{
+    const data = await postJSON('/settings/save', {
+      mcp_enabled: !!(document.getElementById('setMCPEnabled') || {}).checked,
+    });
+    const enabled = data.mcp_enabled === true;
+    const state = document.getElementById('setMCPState');
+    if(state){
+      state.textContent = enabled ? '(已启用)' : '(未启用)';
+      state.style.color = enabled ? 'var(--accent2)' : 'var(--dim)';
+    }
+    toast(enabled ? 'MCP 端点已启用' : 'MCP 端点已关闭', 'ok');
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
 async function loadSettings(showToast){
   try {
     const data = await getJSON('/settings');
@@ -18456,6 +18502,13 @@ async function loadSettings(showToast){
     if(pwdState){
       pwdState.textContent = data.panel_password_is_default ? '(当前为默认密码)' : '(已自定义)';
       pwdState.style.color = data.panel_password_is_default ? 'var(--warn)' : 'var(--accent2)';
+    }
+    const mcpEnabled = document.getElementById('setMCPEnabled');
+    if(mcpEnabled) mcpEnabled.checked = data.mcp_enabled === true;
+    const mcpState = document.getElementById('setMCPState');
+    if(mcpState){
+      mcpState.textContent = data.mcp_enabled === true ? '(已启用)' : '(未启用)';
+      mcpState.style.color = data.mcp_enabled === true ? 'var(--accent2)' : 'var(--dim)';
     }
     const keyState = document.getElementById('setKeyState');
     if(keyState){

@@ -777,6 +777,7 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 	if _, err := service.Save(context.Background(), map[string]any{
 		"claude_aliases_enabled": true,
 		"effort_aliases_enabled": true,
+		"mcp_enabled":            true,
 	}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -784,7 +785,7 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("View: %v", err)
 	}
-	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true {
+	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true || view["mcp_enabled"] != true {
 		t.Fatalf("view flags = %#v", view)
 	}
 }
