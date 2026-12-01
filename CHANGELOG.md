@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.10.4] - 2026-12-01
+
+### 中文
+
+#### 修复
+
+- 国际版 WorkBuddy 的限时免费/折扣模型现在会解析 `/v3/config` 的
+  `modelPromotions` 并在目录合并后生效；`/v1/models` 会显示真实的 `x0.00`
+  免费价，而不是内置快照的旧付费价。
+- 过期或禁用的促销不生效；多条促销按优先级取最高；非促销模型仍保留原有的
+  x0.00 占位价保护。
+
+#### 验证
+
+- `make check`、`make race` 通过。
+
+### English
+
+#### Fixed
+
+- Active WorkBuddy model promotions from `/v3/config` are now parsed and applied
+  after catalog merge, so `/v1/models` shows the real `x0.00` free price instead
+  of the stale bundled paid price.
+- Expired or disabled promotions are ignored; the highest-priority promotion
+  wins; non-promoted models keep the existing x0.00 placeholder protection.
+
+#### Verification
+
+- `make check` and `make race` pass.
+
 ## [2.10.3] - 2026-11-30
 
 ### 中文
