@@ -391,3 +391,37 @@ func TestKeyDailyTokenLimitRejectsBeforeProvider(t *testing.T) {
 		t.Fatal("over-limit request reached the provider")
 	}
 }
+
+func TestKeyCreditLimitRejectsBeforeProvider(t *testing.T) {
+	_, keyStore, _, _, dir := platformFixture(t)
+	if _, err := keyStore.Save([]keys.Entry{{
+		ID: "credit", Name: "credit", Key: "key-credit", CreditLimit: 1.5, Enabled: true,
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	usageStore := usage.New(usage.Paths{Dir: dir, Log: filepath.Join(dir, "usage.jsonl")})
+	if err := usageStore.Append(map[string]any{
+		"at": float64(now.Unix()), "key": "credit", "credit": 2.0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	usageService := usage.NewService(usageStore, nil, nil)
+	usageService.Now = func() time.Time { return now }
+
+	provider := &stubProvider{id: "workbuddy", realm: "cn",
+		models: []providers.Model{{"id": "m1"}}, openStream: chatSuccessStream()}
+	server := New(ServerOptions{
+		Providers: []providers.Provider{provider}, KeyStore: keyStore, Usage: usageService,
+	})
+	rec := doRequest(server, http.MethodPost, "/v1/chat/completions",
+		`{"model":"m1","messages":[{"role":"user","content":"hi"}]}`,
+		map[string]string{"Authorization": "Bearer key-credit"})
+	failure := requireErrorEnvelope(t, rec, http.StatusForbidden, "permission_error")
+	if message, _ := failure["message"].(string); !strings.Contains(message, "cumulative credit limit") {
+		t.Fatalf("message = %q", message)
+	}
+	if len(provider.opened()) != 0 {
+		t.Fatal("over-limit request reached the provider")
+	}
+}

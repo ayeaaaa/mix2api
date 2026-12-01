@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type Entry struct {
 	Accounts         []string `json:"accounts"`
 	ConcurrencyLimit int      `json:"concurrency_limit"`
 	DailyTokenLimit  int64    `json:"daily_token_limit"`
+	CreditLimit      float64  `json:"credit_limit"`
 	Enabled          bool     `json:"enabled"`
 	// EnabledSet marks an explicit enabled/disabled choice. An Entry built
 	// without it defaults to enabled, matching v1's missing-key behavior.
@@ -184,6 +186,7 @@ func cleanEntry(raw map[string]any, now time.Time) (Entry, bool) {
 		Accounts:         normalizeAccountRefs(raw["accounts"]),
 		ConcurrencyLimit: concurrencyLimit(raw),
 		DailyTokenLimit:  dailyTokenLimit(raw),
+		CreditLimit:      creditLimit(raw),
 		Enabled:          enabled,
 		CreatedAt:        createdAt,
 		DeletedAt:        deletedAt,
@@ -207,6 +210,35 @@ func dailyTokenLimit(raw map[string]any) int64 {
 		return 0
 	}
 	return int64(value)
+}
+
+// creditLimit is the cumulative credit budget for one API key. Zero (or a
+// missing/invalid value) means unlimited, matching the other key limits.
+func creditLimit(raw map[string]any) float64 {
+	value, ok := floatValue(raw["credit_limit"])
+	if !ok || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0
+	}
+	return value
+}
+
+func floatValue(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case float64:
+		return typed, true
+	case json.Number:
+		number, err := typed.Float64()
+		return number, err == nil
+	case string:
+		number, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
+		return number, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func integerValue(value any) (int, bool) {
@@ -385,6 +417,7 @@ func entryMap(entry Entry) map[string]any {
 		"accounts":          accounts,
 		"concurrency_limit": entry.ConcurrencyLimit,
 		"daily_token_limit": entry.DailyTokenLimit,
+		"credit_limit":      entry.CreditLimit,
 		"enabled":           entry.Enabled,
 		"created_at":        entry.CreatedAt,
 	}
@@ -501,15 +534,18 @@ func MaskedSummaries(entries []Entry) []map[string]any {
 			continue
 		}
 		out = append(out, map[string]any{
-			"id":         entry.ID,
-			"name":       entry.Name,
-			"realm":      entry.Realm,
-			"models":     append([]string(nil), entry.Models...),
-			"accounts":   append([]string(nil), entry.Accounts...),
-			"enabled":    entry.Enabled,
-			"masked":     Mask(entry.Key),
-			"source":     "panel",
-			"created_at": entry.CreatedAt,
+			"id":                entry.ID,
+			"name":              entry.Name,
+			"realm":             entry.Realm,
+			"models":            append([]string(nil), entry.Models...),
+			"accounts":          append([]string(nil), entry.Accounts...),
+			"concurrency_limit": entry.ConcurrencyLimit,
+			"daily_token_limit": entry.DailyTokenLimit,
+			"credit_limit":      entry.CreditLimit,
+			"enabled":           entry.Enabled,
+			"masked":            Mask(entry.Key),
+			"source":            "panel",
+			"created_at":        entry.CreatedAt,
 		})
 	}
 	return out

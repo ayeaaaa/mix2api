@@ -95,6 +95,10 @@ func (s *Server) requireKeyAuth(next http.Handler) http.Handler {
 			writeKeyDailyLimitFailure(w, r, failure)
 			return
 		}
+		if failure := s.keyCreditFailure(r, entry); failure != nil {
+			writeKeyCreditLimitFailure(w, r, failure)
+			return
+		}
 		release, acquired := s.keyLimiter.AcquireWait(r.Context(), entry.ID, entry.ConcurrencyLimit, keySlotWait())
 		if !acquired {
 			name := strings.TrimSpace(entry.Name)
@@ -135,6 +139,39 @@ func (s *Server) keyDailyTokenFailure(r *http.Request, entry *keys.Entry) *apiFa
 	message := "API key '" + name + "' reached its daily token limit (" +
 		strconv.FormatInt(entry.DailyTokenLimit, 10) + "M); it resets at local midnight"
 	return &apiFailure{Status: http.StatusForbidden, Type: "permission_error", Message: message}
+}
+
+// keyCreditFailure enforces a key's cumulative credit budget before it
+// occupies a concurrency slot. Usage read failures fail open, matching the
+// daily-token guard: this is a budget guardrail, not authentication.
+func (s *Server) keyCreditFailure(r *http.Request, entry *keys.Entry) *apiFailure {
+	if s == nil || s.usage == nil || entry == nil || entry.CreditLimit <= 0 {
+		return nil
+	}
+	used, err := s.usage.KeyCredits(r.Context(), entry.ID)
+	if err != nil {
+		return nil
+	}
+	if used < entry.CreditLimit {
+		return nil
+	}
+	name := strings.TrimSpace(entry.Name)
+	if name == "" {
+		name = entry.ID
+	}
+	limit := strconv.FormatFloat(entry.CreditLimit, 'f', -1, 64)
+	spent := strconv.FormatFloat(used, 'f', 2, 64)
+	message := "API key '" + name + "' reached its cumulative credit limit (" + limit +
+		" credits; used " + spent + "); top up or raise the limit"
+	return &apiFailure{Status: http.StatusForbidden, Type: "permission_error", Message: message}
+}
+
+func writeKeyCreditLimitFailure(w http.ResponseWriter, r *http.Request, failure *apiFailure) {
+	if r != nil && r.URL.Path == "/v1/messages" {
+		writeAnthropicError(w, failure.Status, failure.Message, "permission_error", time.Time{})
+		return
+	}
+	writeV1Error(w, failure.Status, failure.Type, failure.Message)
 }
 
 func writeKeyDailyLimitFailure(w http.ResponseWriter, r *http.Request, failure *apiFailure) {

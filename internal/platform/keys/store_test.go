@@ -265,3 +265,45 @@ func TestLimiterAcquireWait(t *testing.T) {
 	}
 	hold()
 }
+
+func TestKeyStoreCreditLimit(t *testing.T) {
+	store, raw := testStore(t)
+	if _, err := raw.Merge(map[string]any{"api_keys": []any{
+		map[string]any{"id": "k1", "name": "credit", "key": "key-credit", "credit_limit": 12.5},
+		map[string]any{"id": "k2", "name": "invalid", "key": "key-invalid", "credit_limit": -1},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.List(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].CreditLimit != 12.5 || entries[1].CreditLimit != 0 {
+		t.Fatalf("credit limits = %#v", entries)
+	}
+	if _, err := store.Save([]Entry{{
+		ID: "k3", Name: "saved", Key: "key-saved", CreditLimit: 3.25, Enabled: true,
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = store.List(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].CreditLimit != 3.25 {
+		t.Fatalf("saved credit limit = %#v", entries)
+	}
+}
+
+func TestMaskedSummariesIncludeLimits(t *testing.T) {
+	rows := MaskedSummaries([]Entry{{
+		ID: "k1", Name: "one", Key: "key-one", ConcurrencyLimit: 2,
+		DailyTokenLimit: 3, CreditLimit: 4.5, Enabled: true,
+	}})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v", rows)
+	}
+	if rows[0]["concurrency_limit"] != 2 || rows[0]["daily_token_limit"] != int64(3) || rows[0]["credit_limit"] != 4.5 {
+		t.Fatalf("limits = %#v", rows[0])
+	}
+}

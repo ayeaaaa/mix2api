@@ -3042,6 +3042,8 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '启用 xhigh/ultra → max 推理档位归一化': 'Normalize xhigh/ultra to max reasoning effort',
     '保存 Claude 兼容': 'Save Claude compatibility',
     'Claude 兼容设置已保存': 'Claude compatibility settings saved',
+    '累计积分额度': 'Cumulative credit limit',
+    '积分上限': 'Credit cap',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3833,6 +3835,8 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "启用 xhigh/ultra → max 推理档位归一化": "啟用 xhigh/ultra → max 推理檔位正規化",
     "保存 Claude 兼容": "儲存 Claude 相容設定",
     "Claude 兼容设置已保存": "Claude 相容設定已儲存",
+    "累计积分额度": "累計積分額度",
+    "积分上限": "積分上限",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -18909,6 +18913,7 @@ async function loadSettings(showToast){
       accounts: Array.isArray(k.accounts) ? k.accounts.slice() : [],
       concurrency_limit: parseInt(k.concurrency_limit || 0, 10) || 0,
       daily_token_limit: parseInt(k.daily_token_limit || 0, 10) || 0,
+      credit_limit: parseFloat(k.credit_limit || 0) || 0,
       enabled: k.enabled !== false,
       created_at: k.created_at || '',
       _editing: false,
@@ -21383,6 +21388,11 @@ function renderKeyRows(){
         +     '<input type="number" min="0" id="editKeyDaily_' + i + '" value="' + (row.daily_token_limit || '') + '" placeholder="如 2 代表 2,000,000" '
         +       'style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;color:var(--fg)">'
         +   '</div>'
+        +   '<div>'
+        +     '<div style="font-size:12px;color:var(--dim);margin-bottom:4px;font-weight:500">累计积分额度 <span style="color:var(--dim-light)">(0 = 不限)</span></div>'
+        +     '<input type="number" min="0" step="0.01" id="editKeyCredit_' + i + '" value="' + (row.credit_limit || '') + '" placeholder="如 100 代表最多消耗 100 积分" '
+        +       'style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;color:var(--fg)">'
+        +   '</div>'
         +   '<div style="grid-column:1 / -1">'
         +     '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">'
         +       '<div style="font-size:12px;color:var(--dim);font-weight:500">模型准入 <span id="editKeyModelsSummary_' + i + '" style="color:var(--dim-light)"></span></div>'
@@ -21455,6 +21465,9 @@ function renderKeyRows(){
     const dailyBadge = (row.daily_token_limit && row.daily_token_limit > 0)
       ? '<span class="badge warn mini" style="font-size:11px">日限 ' + row.daily_token_limit + 'M</span>'
       : '';
+    const creditBadge = (row.credit_limit && row.credit_limit > 0)
+      ? '<span class="badge warn mini" style="font-size:11px">积分上限 ' + Number(row.credit_limit).toLocaleString() + '</span>'
+      : '';
     const modelBadge = (Array.isArray(row.models) && row.models.length)
       ? '<span class="badge s" style="font-size:11px">限 ' + esc(modelPatternsText(row.models)) + '</span>'
       : '';
@@ -21476,6 +21489,7 @@ function renderKeyRows(){
         +       accountBadge
         +       concBadge
         +       dailyBadge
+        +       creditBadge
       +     '</div>'
       +     '<div style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
       +       '<span>Key: <span class="mono" style="color:var(--fg);font-weight:500">' + esc(displayKey) + '</span></span>'
@@ -21875,6 +21889,7 @@ async function saveSingleKey(index, btn){
   const keyInput = document.getElementById('editKeyValue_' + index);
     const concInput = document.getElementById('editKeyConc_' + index);
   const dailyInput = document.getElementById('editKeyDaily_' + index);
+  const creditInput = document.getElementById('editKeyCredit_' + index);
 
   const name = nameInput ? nameInput.value.trim() : (row.name || '');
   const realm = realmSelect ? realmSelect.value : keyEditRealm(row);
@@ -21905,6 +21920,7 @@ async function saveSingleKey(index, btn){
   row.accounts = Array.isArray(row.accounts) ? row.accounts.slice() : [];
     row.concurrency_limit = Math.max(0, parseInt((concInput ? concInput.value : row.concurrency_limit) || 0, 10) || 0);
   row.daily_token_limit = Math.max(0, parseInt((dailyInput ? dailyInput.value : row.daily_token_limit) || 0, 10) || 0);
+  row.credit_limit = Math.max(0, parseFloat((creditInput ? creditInput.value : row.credit_limit) || 0) || 0);
   if(keyVal) row.key = keyVal;
   row._editing = false;
 
@@ -21965,6 +21981,7 @@ function addApiKeyRow(){
     models: [],
       concurrency_limit: 0,
     daily_token_limit: 0,
+    credit_limit: 0,
     enabled: true,
     masked: '',
     _editing: true
@@ -22075,6 +22092,7 @@ async function saveApiKeys(btn){
       accounts: row.accounts || [],
         concurrency_limit: parseInt(row.concurrency_limit || 0, 10) || 0,
       daily_token_limit: parseInt(row.daily_token_limit || 0, 10) || 0,
+      credit_limit: parseFloat(row.credit_limit || 0) || 0,
       enabled: row.enabled !== false,
       // Blank means "keep the stored key", which the server honours per row.
       key: (row.key || '').trim(),

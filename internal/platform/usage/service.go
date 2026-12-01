@@ -139,6 +139,10 @@ type Service struct {
 	keyTokensDay string
 	keyTokensAt  time.Time
 	keyTokens    map[string]int64
+
+	keyCreditsMu sync.Mutex
+	keyCreditsAt time.Time
+	keyCredits   map[string]float64
 }
 
 type cachedResult struct {
