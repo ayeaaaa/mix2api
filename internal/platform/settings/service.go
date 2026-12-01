@@ -236,6 +236,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"reasoning_effort_map":        boolDefaultTrue(data["reasoning_effort_map"]),
 		"models_only_available":       boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":  boolTrue(data["free_model_credit_fallback"]),
+		"model_fallback":              modelFallbackView(data),
 		"accounts_dir":                s.AccountsDir,
 		"usage_dir":                   s.UsageDir,
 		"settings_file":               s.settingsFile(),
@@ -478,6 +479,15 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		// the legacy global value with a partial grouped map.
 		_ = s.migrateLegacyLimitsData()
 		platformPatch["limits"] = limitsPatch
+	}
+
+	if raw, present := patch["model_fallback"]; present {
+		value, err := validateModelFallbackPatch(raw)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch["model_fallback"] = value
+		reply["model_fallback"] = value
 	}
 
 	boolFields := []string{
@@ -1721,4 +1731,103 @@ func siteIconValue(value any) string {
 		return ""
 	}
 	return text
+}
+
+const (
+	modelFallbackMaxChains     = 100
+	modelFallbackMaxChainItems = 8
+)
+
+// modelFallbackView exposes the 6004 model fallback settings with defaults.
+func modelFallbackView(data map[string]any) map[string]any {
+	out := map[string]any{
+		"enabled":    false,
+		"auto_chain": false,
+		"chains":     map[string]any{},
+	}
+	raw, _ := data["model_fallback"].(map[string]any)
+	if raw == nil {
+		return out
+	}
+	out["enabled"] = boolTrue(raw["enabled"])
+	out["auto_chain"] = boolTrue(raw["auto_chain"])
+	chains := map[string]any{}
+	if source, ok := raw["chains"].(map[string]any); ok {
+		for model, targets := range source {
+			model = strings.TrimSpace(model)
+			list := stringSlice(targets)
+			if model == "" || len(list) == 0 {
+				continue
+			}
+			chains[model] = list
+		}
+	}
+	out["chains"] = chains
+	return out
+}
+
+// validateModelFallbackPatch validates the panel's model_fallback object and
+// returns a normalized copy. Empty or malformed entries are rejected so a typo
+// cannot silently disable the chain.
+func validateModelFallbackPatch(raw any) (map[string]any, error) {
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("model_fallback must be an object")
+	}
+	out := map[string]any{
+		"enabled":    false,
+		"auto_chain": false,
+		"chains":     map[string]any{},
+	}
+	if value, present := object["enabled"]; present {
+		enabled, ok := value.(bool)
+		if !ok {
+			return nil, errors.New("model_fallback.enabled must be true or false")
+		}
+		out["enabled"] = enabled
+	}
+	if value, present := object["auto_chain"]; present {
+		auto, ok := value.(bool)
+		if !ok {
+			return nil, errors.New("model_fallback.auto_chain must be true or false")
+		}
+		out["auto_chain"] = auto
+	}
+	chainsRaw, present := object["chains"]
+	if !present {
+		return out, nil
+	}
+	chains, ok := chainsRaw.(map[string]any)
+	if !ok {
+		return nil, errors.New("model_fallback.chains must be an object")
+	}
+	if len(chains) > modelFallbackMaxChains {
+		return nil, fmt.Errorf("model_fallback.chains cannot exceed %d entries", modelFallbackMaxChains)
+	}
+	normalized := map[string]any{}
+	for model, targets := range chains {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return nil, errors.New("model_fallback.chains keys must be non-empty")
+		}
+		list := stringSlice(targets)
+		if len(list) == 0 {
+			return nil, fmt.Errorf("model_fallback.chains[%q] must contain at least one model", model)
+		}
+		if len(list) > modelFallbackMaxChainItems {
+			return nil, fmt.Errorf("model_fallback.chains[%q] cannot exceed %d models", model, modelFallbackMaxChainItems)
+		}
+		filtered := make([]string, 0, len(list))
+		for _, target := range list {
+			if target == model {
+				continue
+			}
+			filtered = append(filtered, target)
+		}
+		if len(filtered) > 0 {
+			normalized[model] = filtered
+		}
+	}
+	out["chains"] = normalized
+	return out, nil
 }

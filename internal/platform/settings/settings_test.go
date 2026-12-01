@@ -697,3 +697,46 @@ func TestUILanguageFollowsInstanceSetting(t *testing.T) {
 		t.Fatalf("UILanguage = %q, want en", got)
 	}
 }
+
+func TestModelFallbackSettingsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"model_fallback": map[string]any{
+			"enabled":    true,
+			"auto_chain": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3", "hy3"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	fallback, _ := reply["model_fallback"].(map[string]any)
+	if fallback["enabled"] != true || fallback["auto_chain"] != true {
+		t.Fatalf("reply fallback = %#v", fallback)
+	}
+	chains, _ := fallback["chains"].(map[string]any)
+	if got, _ := chains["deepseek-v4.1-flash"].([]string); strings.Join(got, ",") != "glm-5.3,hy3" {
+		t.Fatalf("chains = %#v", chains)
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["model_fallback"] == nil {
+		t.Fatal("view missing model_fallback")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"model_fallback": map[string]any{"enabled": "yes"},
+	}); err == nil {
+		t.Fatal("invalid enabled accepted")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"model_fallback": map[string]any{"chains": map[string]any{"a": []any{}}},
+	}); err == nil {
+		t.Fatal("empty chain accepted")
+	}
+}

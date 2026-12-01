@@ -2617,6 +2617,11 @@ func TestChatPrefixSessionAffinityWithoutHeader(t *testing.T) {
 	}
 
 	calls := fake.snapshot()
+	for _, call := range calls {
+		var body map[string]any
+		_ = json.Unmarshal(call.Body, &body)
+		t.Logf("DEBUG call model=%q", metaText(body["model"]))
+	}
 	if len(calls) != 2 {
 		t.Fatalf("upstream calls = %d, want 2", len(calls))
 	}
@@ -3218,5 +3223,195 @@ func TestChatRescueFailureKeepsInvalidNoFailover(t *testing.T) {
 		if !strings.Contains(call.Header.Get("Authorization"), "rescue-a") {
 			t.Fatalf("rescue failure rotated to another account: %#v", call.Header.Get("Authorization"))
 		}
+	}
+}
+
+func modelFallbackFake(t *testing.T, succeed string) *chatTestFake {
+	t.Helper()
+	return &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if strings.EqualFold(metaText(body["model"]), succeed) {
+			return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+				[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+		}
+		return http.StatusTooManyRequests, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"code":6004,"msg":"usage exceeds frequency limit"}`)
+	}}
+}
+
+func TestChatModelFallbackOn6004(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-a", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{
+			"enabled": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3"},
+			},
+		},
+	})
+	fake := modelFallbackFake(t, "glm-5.3")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	usage := chatStreamUsage(t, stream)
+	if usage.Model != "glm-5.3" {
+		t.Fatalf("serving model = %q, want fallback", usage.Model)
+	}
+	if calls := fake.snapshot(); len(calls) != 2 {
+		t.Fatalf("calls = %d, want original + fallback", len(calls))
+	}
+}
+
+func TestChatModelFallbackRespectsKeyAllowList(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-key", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{
+			"enabled": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3"},
+			},
+		},
+	})
+	fake := modelFallbackFake(t, "glm-5.3")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	req := chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	req.AllowedModels = []string{"deepseek*"}
+	if _, err := provider.OpenChat(context.Background(), req); err == nil {
+		t.Fatal("fallback bypassed the key model allow-list")
+	}
+	if calls := fake.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want no fallback attempt", len(calls))
+	}
+}
+
+func TestChatModelFallbackDisabledByDefault(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-off", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := modelFallbackFake(t, "glm-5.3")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("disabled fallback unexpectedly succeeded")
+	}
+	if calls := fake.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+}
+
+func TestChatModelFallbackIgnoresNon6004(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-429", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{
+			"enabled": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3"},
+			},
+		},
+	})
+	fake := &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		return http.StatusTooManyRequests, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"error_msg":"slow down"}`)
+	}}
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("non-6004 429 unexpectedly fell back")
+	}
+	if calls := fake.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+}
+
+func TestChatModelFallbackAutoFreeFirst(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-auto", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{"enabled": true, "auto_chain": true},
+	})
+	provider.storeCatalog([]catalogEntry{
+		{ID: "hy3", Meta: map[string]any{"credits": "x0.00"}},
+		{ID: "glm-5.3", Meta: map[string]any{"credits": "x0.69"}},
+	}, "remote", time.Now(), nil)
+	fake := modelFallbackFake(t, "hy3")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if usage := chatStreamUsage(t, stream); usage.Model != "hy3" {
+		t.Fatalf("auto fallback model = %q, want free hy3 first", usage.Model)
+	}
+}
+
+func TestChatModelFallbackDoesNotCycle(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-cycle-a", realmIntl, map[string]any{"product": productDesktop})
+	writeChatAccount(t, dir, "fallback-cycle-b", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{
+			"enabled": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3"},
+				"glm-5.3":             []any{"deepseek-v4.1-flash"},
+			},
+		},
+	})
+	fake := modelFallbackFake(t, "")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	// Advance the pool clock past the 60s model cooldown between attempts so
+	// the old implementation can be caught revisiting a model in a cycle.
+	var ticks int64
+	pool := provider.Pool()
+	pool.mu.Lock()
+	pool.now = func() time.Time {
+		ticks++
+		return time.Now().Add(time.Duration(ticks) * 2 * time.Minute)
+	}
+	pool.mu.Unlock()
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("cycling fallback unexpectedly succeeded")
+	}
+	calls := fake.snapshot()
+	if len(calls) != 4 {
+		t.Fatalf("calls = %d, want two accounts x original+one fallback (no cycle)", len(calls))
+	}
+	order := []string{}
+	for _, call := range calls {
+		var body map[string]any
+		if err := json.Unmarshal(call.Body, &body); err != nil {
+			t.Fatalf("decode call body: %v", err)
+		}
+		model := strings.ToLower(metaText(body["model"]))
+		if len(order) == 0 || order[len(order)-1] != model {
+			order = append(order, model)
+		}
+	}
+	if len(order) != 2 {
+		t.Fatalf("fallback model order = %v, want original then one fallback", order)
 	}
 }

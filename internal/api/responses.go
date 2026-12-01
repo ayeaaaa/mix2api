@@ -1556,6 +1556,7 @@ func (s *Server) serveResponses(w http.ResponseWriter, r *http.Request) {
 		SessionKey:         request.sessionKey,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
+		AllowedModels:      keyAllowedModels(r),
 	}
 	if !compaction && s.opts.WebTools != nil && s.opts.WebTools.Active() {
 		if stream {

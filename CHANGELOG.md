@@ -20,6 +20,10 @@ Keep a Changelog and the project uses semantic versioning.
   不消耗换号预算、不冷却账号；成功阶段按 `(realm, model, prompt mode,
   system, tools)` 指纹缓存 30 分钟，命中后再次被拦会立即失效并回退原文。
   `prompt.mode=custom` 不参与。
+- WorkBuddy 新增可选的模型 6004 逐级降级链：模型撞 6004 配额上限时，按
+  手工链或「自动免费优先」换到另一个模型重试，单次请求最多 3 跳、避免环、
+  过滤虚拟别名，并遵守 API Key 模型白名单；用量按实际服务模型归因，请求
+  模型仍保留在 `requested_model`。设置页「模型 6004 逐级降级」可编辑，默认关闭。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -54,6 +58,12 @@ Keep a Changelog and the project uses semantic versioning.
   `(realm, model, prompt mode, system, tools)` fingerprint; a cached stage
   rejected again is invalidated and the original body retried. `custom` prompt
   mode is excluded.
+- WorkBuddy now has an opt-in 6004 model fallback chain: when a model hits the
+  upstream 6004 quota cap, retry on another model using a manual chain or
+  auto free-first selection, at most 3 hops per request, cycle-safe, filtering
+  virtual aliases and respecting the API key model allow-list. Usage is
+  attributed to the serving model while `requested_model` keeps the original.
+  Editable under Settings → Model 6004 fallback; off by default.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.
