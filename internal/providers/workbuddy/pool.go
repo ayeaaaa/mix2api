@@ -869,7 +869,13 @@ func expiringWeight(windowDays, days, remain float64) int {
 // of 0 disables the limit; the first few picks are always allowed so a cold
 // pool can seed the window.
 func (p *Pool) expiringShareAllowed(uid string, now time.Time) bool {
-	if p == nil || p.expiringShareCap <= 0 || uid == "" {
+	if p == nil || uid == "" {
+		return true
+	}
+	p.mu.RLock()
+	cap := p.expiringShareCap
+	p.mu.RUnlock()
+	if cap <= 0 {
 		return true
 	}
 	p.expiringMu.Lock()
@@ -886,7 +892,7 @@ func (p *Pool) expiringShareAllowed(uid string, now time.Time) bool {
 	if total < 4 {
 		return true
 	}
-	return float64(mine)/float64(total) < float64(p.expiringShareCap)/100
+	return float64(mine)/float64(total) < float64(cap)/100
 }
 
 func (p *Pool) noteExpiringPick(uid string, now time.Time) {
