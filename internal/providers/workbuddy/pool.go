@@ -85,6 +85,7 @@ type Pool struct {
 	limitValues        map[string]any
 	usageValues        map[string]any
 	expiringWindowDays int
+	expiringShareCap   int
 	egressBackoff      bool
 	loadErr            error
 
@@ -95,6 +96,16 @@ type Pool struct {
 	weightStates      map[string]map[string]int
 	cohortWeightOrder map[string]uint64
 	weightSequence    uint64
+
+	// expiringMu guards the rolling 60s pick share used by the expiring
+	// priority cap.
+	expiringMu    sync.Mutex
+	expiringPicks map[string][]time.Time
+
+	// rateLimitMu guards the rolling 10-minute 429/6004 event window exposed
+	// by /health.
+	rateLimitMu     sync.Mutex
+	rateLimitEvents []time.Time
 
 	affinity         *sessionAffinity
 	affinityRotation providers.AffinityRotation
@@ -152,6 +163,7 @@ func newPool(provider *Provider) (*Pool, error) {
 		proOnly:          make(map[string]bool),
 		freeModels:       staticFreeModelSet(realm),
 		weightStates:     make(map[string]map[string]int),
+		expiringPicks:    make(map[string][]time.Time),
 		affinity:         newSessionAffinity(affinityTTL, maxAffinityKeys, affinityHistory),
 	}
 	p.guardCheck = defaultGuardCheck
@@ -775,38 +787,139 @@ func (p *Pool) pickManual(eligible []*Account, scopes ...string) *Account {
 }
 
 func (p *Pool) pickExpiring(eligible []*Account, scopes ...string) *Account {
-	entries := make([]weightEntry, 0)
-	for _, account := range eligible {
-		account.mu.RLock()
-		window := account.ExpiringWindowDays
-		days, remain, hasCredits := account.expiringPackageLocked()
-		uid := strings.TrimSpace(account.Auth.UID)
-		account.mu.RUnlock()
-		if window <= 0 || !hasCredits || days > float64(window) {
-			continue
+	now := p.nowTime()
+	build := func(applyCap bool) []weightEntry {
+		entries := make([]weightEntry, 0, len(eligible))
+		for _, account := range eligible {
+			account.mu.RLock()
+			window := account.ExpiringWindowDays
+			days, remain, hasCredits := account.expiringPackageLocked()
+			uid := strings.TrimSpace(account.Auth.UID)
+			account.mu.RUnlock()
+			if window <= 0 || !hasCredits || days < 0 || days > float64(window)*1.2 {
+				continue
+			}
+			if applyCap && !p.expiringShareAllowed(uid, now) {
+				continue
+			}
+			weight := expiringWeight(float64(window), days, remain)
+			if weight < minWeight {
+				weight = minWeight
+			}
+			entries = append(entries, weightEntry{account: account, key: uid, weight: weight})
 		}
-		remainingFraction := 1 - (days / float64(window))
-		if remainingFraction < 0 {
-			remainingFraction = 0
-		}
-		if remainingFraction > 1 {
-			remainingFraction = 1
-		}
-		urgency := 1 + remainingFraction
-		amountWeight := 1.0
-		if remain > 0 {
-			amountWeight = 1 + math.Log10(1+remain)
-		}
-		weight := int(math.Round(urgency * amountWeight * expiryWeightScale))
-		if weight < minWeight {
-			weight = minWeight
-		}
-		entries = append(entries, weightEntry{account: account, key: uid, weight: weight})
+		return entries
+	}
+	entries := build(true)
+	if len(entries) == 0 {
+		// A saturated cap must not take the whole layer offline; fall back to
+		// the uncapped set for this pick.
+		entries = build(false)
 	}
 	if len(entries) == 0 {
 		return nil
 	}
-	return p.scopedWeightedPick("expiring", entries, scopes)
+	picked := p.scopedWeightedPick("expiring", entries, scopes)
+	if picked != nil {
+		p.noteExpiringPick(accountUID(picked), now)
+	}
+	return picked
+}
+
+// expiringWeight is the hardened urgency curve: sqrt(window/remaining) scaled
+// by the remaining amount, with a linear fade band (weight 2 → 1) just outside
+// the window and a hard cap so one nearly-expired package cannot dominate.
+func expiringWeight(windowDays, days, remain float64) int {
+	if windowDays <= 0 || days < 0 {
+		return 0
+	}
+	windowSeconds := windowDays * 86400
+	remainingSeconds := days * 86400
+	if remainingSeconds < 1 {
+		remainingSeconds = 1
+	}
+	// At the window edge the inside score is 2 so the outside fade band
+	// (2 → 1) joins it continuously.
+	score := 1 + math.Sqrt(windowSeconds/remainingSeconds)
+	if days > windowDays {
+		fade := 1 - (days-windowDays)/(0.2*windowDays)
+		if fade < 0 {
+			fade = 0
+		}
+		if fade > 1 {
+			fade = 1
+		}
+		score = 1 + fade
+	}
+	amount := 1.0
+	if remain > 0 {
+		amount = 1 + math.Log10(1+remain)
+	}
+	weight := int(math.Round(score * amount * expiryWeightScale))
+	if weight < minWeight {
+		weight = minWeight
+	}
+	if weight > 100 {
+		weight = 100
+	}
+	return weight
+}
+
+// expiringShareAllowed enforces the rolling 60s per-account share cap. A cap
+// of 0 disables the limit; the first few picks are always allowed so a cold
+// pool can seed the window.
+func (p *Pool) expiringShareAllowed(uid string, now time.Time) bool {
+	if p == nil || uid == "" {
+		return true
+	}
+	p.mu.RLock()
+	cap := p.expiringShareCap
+	p.mu.RUnlock()
+	if cap <= 0 {
+		return true
+	}
+	p.expiringMu.Lock()
+	defer p.expiringMu.Unlock()
+	p.pruneExpiringPicksLocked(now)
+	total := 0
+	mine := 0
+	for key, times := range p.expiringPicks {
+		total += len(times)
+		if key == uid {
+			mine += len(times)
+		}
+	}
+	if total < 4 {
+		return true
+	}
+	return float64(mine)/float64(total) < float64(cap)/100
+}
+
+func (p *Pool) noteExpiringPick(uid string, now time.Time) {
+	if p == nil || uid == "" {
+		return
+	}
+	p.expiringMu.Lock()
+	defer p.expiringMu.Unlock()
+	p.pruneExpiringPicksLocked(now)
+	p.expiringPicks[uid] = append(p.expiringPicks[uid], now)
+}
+
+func (p *Pool) pruneExpiringPicksLocked(now time.Time) {
+	cutoff := now.Add(-time.Minute)
+	for uid, times := range p.expiringPicks {
+		kept := times[:0]
+		for _, at := range times {
+			if at.After(cutoff) {
+				kept = append(kept, at)
+			}
+		}
+		if len(kept) == 0 {
+			delete(p.expiringPicks, uid)
+		} else {
+			p.expiringPicks[uid] = kept
+		}
+	}
 }
 
 func (p *Pool) pickRemaining(eligible []*Account, model string) *Account {
@@ -1323,6 +1436,7 @@ func (p *Pool) NoteCooldown(a *Account, message string, wait time.Duration) erro
 		a.State.CoolUntil = until
 	}
 	a.mu.Unlock()
+	p.noteRateLimitEvent()
 	return nil
 }
 
@@ -1348,6 +1462,7 @@ func (p *Pool) NoteModelError(a *Account, model, message string, wait time.Durat
 	a.State.LastError = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	a.setModelCooldownLocked(model, until, started)
 	a.mu.Unlock()
+	p.noteRateLimitEvent()
 	return nil
 }
 
@@ -2303,5 +2418,87 @@ func (s *sessionAffinity) dropUID(uid string) {
 			continue
 		}
 		s.bindings[key] = kept
+	}
+}
+
+// noteRateLimitEvent records one 429/6004 event for the /health 10-minute
+// counter.
+func (p *Pool) noteRateLimitEvent() {
+	if p == nil {
+		return
+	}
+	now := p.nowTime()
+	p.rateLimitMu.Lock()
+	defer p.rateLimitMu.Unlock()
+	cutoff := now.Add(-10 * time.Minute)
+	kept := p.rateLimitEvents[:0]
+	for _, at := range p.rateLimitEvents {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	p.rateLimitEvents = append(kept, now)
+}
+
+// rateLimited10m returns the number of 429/6004 events in the last 10 minutes.
+func (p *Pool) rateLimited10m() int {
+	if p == nil {
+		return 0
+	}
+	now := p.nowTime()
+	p.rateLimitMu.Lock()
+	defer p.rateLimitMu.Unlock()
+	cutoff := now.Add(-10 * time.Minute)
+	kept := p.rateLimitEvents[:0]
+	for _, at := range p.rateLimitEvents {
+		if at.After(cutoff) {
+			kept = append(kept, at)
+		}
+	}
+	p.rateLimitEvents = kept
+	return len(kept)
+}
+
+// expiringPrioritySnapshot is the aggregate, credential-free view exposed by
+// /health: how many accounts are in their expiring window, the strongest
+// weight and the soonest remaining hours.
+func (p *Pool) expiringPrioritySnapshot() map[string]any {
+	if p == nil {
+		return map[string]any{"accounts": 0, "within_window": 0, "max_weight": 0, "min_remaining_hours": 0.0}
+	}
+	now := p.nowTime()
+	accounts := 0
+	within := 0
+	maxWeight := 0
+	minHours := 0.0
+	for _, account := range p.Accounts() {
+		account.mu.RLock()
+		window := account.ExpiringWindowDays
+		days, remain, hasCredits := account.expiringPackageAt(now)
+		account.mu.RUnlock()
+		if window <= 0 || !hasCredits {
+			continue
+		}
+		accounts++
+		if days > float64(window)*1.2 {
+			continue
+		}
+		within++
+		if weight := expiringWeight(float64(window), days, remain); weight > maxWeight {
+			maxWeight = weight
+		}
+		hours := days * 24
+		if hours < 0 {
+			hours = 0
+		}
+		if minHours == 0 || hours < minHours {
+			minHours = hours
+		}
+	}
+	return map[string]any{
+		"accounts":            accounts,
+		"within_window":       within,
+		"max_weight":          maxWeight,
+		"min_remaining_hours": math.Round(minHours*10) / 10,
 	}
 }

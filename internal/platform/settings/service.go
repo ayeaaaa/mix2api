@@ -51,7 +51,7 @@ var maxLogMaxBytes = func() int {
 }()
 
 var (
-	limitKeys   = []string{"reserve_credits", "daily_token_limit", "daily_credit_limit", "model_daily_token_limit", "expiring_window_days"}
+	limitKeys   = []string{"reserve_credits", "daily_token_limit", "daily_credit_limit", "model_daily_token_limit", "expiring_window_days", "expiring_share_cap"}
 	limitRealms = []string{"intl", "cn"}
 )
 
@@ -1065,6 +1065,9 @@ func limitsView(data map[string]any) map[string]any {
 		def := 0
 		if key == "expiring_window_days" {
 			def = 7
+		}
+		if key == "expiring_share_cap" {
+			def = 70
 		}
 		entry := map[string]any{"global": def, "intl": nil, "cn": nil}
 		if grouped {

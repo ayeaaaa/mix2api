@@ -464,6 +464,10 @@ func (p *Provider) Health(ctx context.Context, force bool) (providers.Health, er
 	if meta, ok := p.CatalogMeta(); ok {
 		value["catalog_source"] = meta.Source
 	}
+	if pool := p.Pool(); pool != nil {
+		value["expiring_priority"] = pool.expiringPrioritySnapshot()
+		value["rate_limited_10m"] = pool.rateLimited10m()
+	}
 	p.healthMu.Lock()
 	p.healthCache = wbHealthCacheEntry{at: now, value: wbCloneHealth(value)}
 	p.healthMu.Unlock()
