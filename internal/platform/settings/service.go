@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -237,6 +238,8 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"models_only_available":       boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":  boolTrue(data["free_model_credit_fallback"]),
 		"model_fallback":              modelFallbackView(data),
+		"ip_blacklist":                stringSlice(data["ip_blacklist"]),
+		"trusted_proxies":             stringSlice(data["trusted_proxies"]),
 		"accounts_dir":                s.AccountsDir,
 		"usage_dir":                   s.UsageDir,
 		"settings_file":               s.settingsFile(),
@@ -481,6 +484,18 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		platformPatch["limits"] = limitsPatch
 	}
 
+	for _, key := range []string{"ip_blacklist", "trusted_proxies"} {
+		raw, present := patch[key]
+		if !present {
+			continue
+		}
+		values, err := normalizeNetworkList(raw, key)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch[key] = values
+		reply[key] = values
+	}
 	if raw, present := patch["model_fallback"]; present {
 		value, err := validateModelFallbackPatch(raw)
 		if err != nil {
@@ -1832,5 +1847,35 @@ func validateModelFallbackPatch(raw any) (map[string]any, error) {
 		}
 	}
 	out["chains"] = normalized
+	return out, nil
+}
+
+// normalizeNetworkList validates an IP/CIDR list. Bare IPs match one address;
+// CIDRs match the whole network.
+func normalizeNetworkList(raw any, field string) ([]string, error) {
+	values := stringSlice(raw)
+	if len(values) > 200 {
+		return nil, fmt.Errorf("%s cannot exceed 200 entries", field)
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool)
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if ip := net.ParseIP(value); ip != nil {
+			value = ip.String()
+		} else if _, network, err := net.ParseCIDR(value); err == nil {
+			value = network.String()
+		} else {
+			return nil, fmt.Errorf("%s contains an invalid IP/CIDR: %s", field, value)
+		}
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
 	return out, nil
 }
