@@ -251,7 +251,7 @@ func (p *Provider) openChat(
 			authorized = append(authorized, a.UID())
 		}
 	}
-	policy := route.Policy(authorized, p.realm, intlModelAlias(model, p.realm), affinityOptions, len(accounts))
+	policy := route.Policy(authorized, p.realm, p.resolveIntlModelAlias(model), affinityOptions, len(accounts))
 	if policy.Sticky {
 		route.Rotate = false
 		route.Mode = "prefix"
@@ -549,7 +549,7 @@ func (p *Provider) offersModel(model string) bool {
 	}
 	entries := p.snapshotCatalog().entries
 	if len(entries) == 0 {
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 	}
 	for _, entry := range entries {
 		if strings.EqualFold(strings.TrimSpace(entry.ID), model) {
@@ -632,7 +632,7 @@ func (p *Provider) sendChatOnce(
 	account.mu.RUnlock()
 
 	product := normalizeProduct(auth.Product)
-	upstreamModel := intlModelAlias(model, p.realm)
+	upstreamModel := p.resolveIntlModelAlias(model)
 	body := baseBody
 	if upstreamModel != model {
 		body = cloneMap(baseBody)
@@ -1329,7 +1329,7 @@ func (p *Provider) canonicalModelID(model string) string {
 	}
 	entries := p.snapshotCatalog().entries
 	if len(entries) == 0 {
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 	}
 	for _, entry := range entries {
 		if entry.ID == model {
@@ -2139,7 +2139,7 @@ func (p *Provider) modelMetaFor(model string) map[string]any {
 	}
 	entries := p.snapshotCatalog().entries
 	if len(entries) == 0 {
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 	}
 	for _, entry := range entries {
 		if strings.EqualFold(strings.TrimSpace(entry.ID), strings.TrimSpace(model)) {
@@ -2170,7 +2170,7 @@ func (p *Provider) reasoningMetaForModel(model string) map[string]any {
 	}
 	entries := p.snapshotCatalog().entries
 	if len(entries) == 0 {
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 	}
 	for _, entry := range entries {
 		if strings.EqualFold(strings.TrimSpace(entry.ID), strings.TrimSpace(model)) {

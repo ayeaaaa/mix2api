@@ -112,7 +112,9 @@ type Provider struct {
 
 	// catalogMu serializes catalog refreshes for this provider. The state and
 	// manual-refresh cooldown are guarded separately so read paths never wait
-	// behind an upstream request. catalogDoer, catalogBaseURL,
+	// behind an upstream request. catalogStateMu guards both catalogState and
+	// liveModelIDs, the raw model-id set from the last successful remote
+	// fetch used by the auto intl model alias. catalogDoer, catalogBaseURL,
 	// catalogDesktopPath, catalogNow, catalogTimeout, and catalogCooldown are
 	// same-package test seams; their zero values use the provider transport,
 	// the realm desktop endpoint, the desktop cache path, time.Now, 10s, and
@@ -120,6 +122,7 @@ type Provider struct {
 	catalogMu          sync.Mutex
 	catalogStateMu     sync.RWMutex
 	catalogState       catalogSnapshot
+	liveModelIDs       map[string]bool
 	catalogLastRefresh time.Time
 	catalogDoer        ContextHTTPDoer
 	catalogBaseURL     string

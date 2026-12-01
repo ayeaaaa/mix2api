@@ -2,7 +2,10 @@ package workbuddy
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -126,16 +129,25 @@ func TestCatalogExpiredPromotionKeepsBundledPaidPrice(t *testing.T) {
 		"uid":   "expired-promo-account",
 		"realm": realmIntl,
 	})
-	payload := catalogPayloadWithPromotions(
+	// The desktop cache shape (source=cache) keeps #774 protection, so the
+	// expired promotion leaves the bundled paid price in place.
+	payload := desktopCatalogPayload(
 		[]string{"deepseek-v4.1-flash"},
 		map[string]map[string]any{
 			"deepseek-v4.1-flash": {"credits": "x0.00"},
 		},
-		[]any{testModelPromotion("deepseek-v4.1-flash", "2020-01-01T00:00:00+08:00", "2020-01-02T00:00:00+08:00", 200)},
 	)
-	provider.catalogDoer = catalogDoerFunc(func(context.Context, *http.Request, string) (*http.Response, error) {
-		return catalogHTTPResponse(http.StatusOK, payload), nil
-	})
+	payload["modelPromotions"] = []any{
+		testModelPromotion("deepseek-v4.1-flash", "2020-01-01T00:00:00+08:00", "2020-01-02T00:00:00+08:00", 200),
+	}
+	provider.catalogDesktopPath = func(string) string {
+		path := filepath.Join(t.TempDir(), "acc-product-config-v3.json")
+		data, _ := json.Marshal(payload)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatalf("write cache: %v", err)
+		}
+		return path
+	}
 
 	models, err := provider.Models(context.Background(), true)
 	if err != nil {
