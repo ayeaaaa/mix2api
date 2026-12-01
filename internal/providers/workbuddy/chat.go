@@ -238,6 +238,12 @@ func (p *Provider) openChat(
 	req.SessionKey = route.Key
 	turnRequestID := newTurnRequestID()
 	vscodeConversationID := newMessageID()
+	promptMode := promptModeFromSettings(settings)
+	rescueCacheKey := ""
+	if promptMode != "custom" {
+		messages, _ := baseBody["messages"].([]any)
+		rescueCacheKey = rescueKey(p.realm, model, promptMode, messages, baseBody["tools"])
+	}
 
 	accounts := pool.Accounts()
 	attemptLimit := len(accounts) + 1
@@ -258,6 +264,17 @@ func (p *Provider) openChat(
 	}
 	exclude := cloneExclude(blocked)
 	refreshed := make(map[string]bool)
+	finish := func(account *Account, stream *chatStream) (providers.ChatStream, error) {
+		if egressBackoff {
+			transport.NoteEgressSuccess(account.ProxyURL())
+		}
+		stream.affinity = route.Diagnostics(policy, account.UID())
+		_ = pool.NoteSuccess(account, model)
+		if !route.Rotate {
+			pool.BindSession(req.SessionKey, account.UID())
+		}
+		return stream, nil
+	}
 	var lastErr error
 	var bestRate *APIError
 	sawTransient := false
@@ -327,19 +344,37 @@ func (p *Provider) openChat(
 			continue
 		}
 
+		// A cached rescue stage means this fingerprint needed a rewrite
+		// recently: try it directly before paying for the doomed original call.
+		// If it is rejected again, invalidate it and retry the original once.
+		cachedRescue := false
+		if promptMode != "custom" && rescueCacheKey != "" {
+			if stage, ok := rescueCacheGet(rescueCacheKey); ok {
+				cachedRescue = true
+				if stream, err := p.sendChatWithAuthRetry(ctx, account, rescueApply(baseBody, stage),
+					model, req, cfg, turnRequestID, vscodeConversationID, refreshed); err == nil {
+					return finish(account, stream)
+				} else if rescueableError(err) {
+					rescueCacheDelete(rescueCacheKey)
+				}
+			}
+		}
+
 		stream, attemptErr := p.sendChatWithAuthRetry(
 			ctx, account, baseBody, model, req, cfg, turnRequestID, vscodeConversationID, refreshed,
 		)
 		if attemptErr == nil {
-			if egressBackoff {
-				transport.NoteEgressSuccess(account.ProxyURL())
+			return finish(account, stream)
+		}
+
+		// 11-128 / unapproved-channel rescue: retry this same account with a
+		// progressively rewritten body. It has its own stage budget and never
+		// records an account error or consumes a failover attempt.
+		if rescueableError(attemptErr) && promptMode != "custom" && !cachedRescue {
+			if rescued, ok := p.tryRescue(ctx, account, baseBody, model, req, cfg,
+				turnRequestID, vscodeConversationID, refreshed, promptMode); ok {
+				return finish(account, rescued)
 			}
-			stream.affinity = route.Diagnostics(policy, account.UID())
-			_ = pool.NoteSuccess(account, model)
-			if !route.Rotate {
-				pool.BindSession(req.SessionKey, account.UID())
-			}
-			return stream, nil
 		}
 
 		pool.Release(account)
@@ -559,6 +594,39 @@ func (p *Provider) offersModel(model string) bool {
 	return false
 }
 
+// tryRescue retries one account's 11-128 rejection through the rescue stages.
+// It returns the successful stream; on failure the caller keeps the original
+// error and releases the slot. The account is never charged for these
+// attempts. A cached stage is tried first; if it is rejected again the cache
+// entry is invalidated and the original body gets one more chance.
+func (p *Provider) tryRescue(
+	ctx context.Context,
+	account *Account,
+	baseBody map[string]any,
+	model string,
+	req providers.ChatRequest,
+	cfg Config,
+	turnRequestID, vscodeConversationID string,
+	refreshed map[string]bool,
+	promptMode string,
+) (*chatStream, bool) {
+	messages, _ := baseBody["messages"].([]any)
+	key := rescueKey(p.realm, model, promptMode, messages, baseBody["tools"])
+
+	for stage := rescueStageSplit; stage <= rescueStageNeutral; stage++ {
+		stream, err := p.sendChatWithAuthRetry(ctx, account, rescueApply(baseBody, stage),
+			model, req, cfg, turnRequestID, vscodeConversationID, refreshed)
+		if err == nil {
+			rescueCachePut(key, stage)
+			return stream, true
+		}
+		if !rescueableError(err) {
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
 func (p *Provider) sendChatWithAuthRetry(
 	ctx context.Context,
 	account *Account,
@@ -772,17 +840,22 @@ func (p *Provider) sendChatOnce(
 	cancel()
 	safeMessage := p.safeChatError(account, bodyText)
 	status := response.StatusCode
+	rescueable := chatBodyHasRescueMarker(bodyText)
 
 	switch status {
 	case http.StatusBadRequest:
-		return nil, newAPIError(KindInvalid, status, safeMessage)
+		apiErr := newAPIError(KindInvalid, status, safeMessage)
+		apiErr.Rescueable = rescueable
+		return nil, apiErr
 	case http.StatusUnauthorized:
 		return nil, newAPIError(KindAuth, status, safeMessage)
 	case http.StatusForbidden:
 		if chatRestrictionIsAccountLevel(bodyText) {
 			return nil, newAPIError(KindRestricted, status, safeMessage)
 		}
-		return nil, newAPIError(KindContentRejected, status, safeMessage)
+		apiErr := newAPIError(KindContentRejected, status, safeMessage)
+		apiErr.Rescueable = rescueable
+		return nil, apiErr
 	case http.StatusTooManyRequests:
 		return nil, p.chatRateLimitError(bodyText, response.Header.Get("Retry-After"), safeMessage)
 	default:

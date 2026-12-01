@@ -15,6 +15,11 @@ Keep a Changelog and the project uses semantic versioning.
 - 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
   （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
   `x0.00` 占位价保护。
+- WorkBuddy 上游返回 `11-128 / unapproved channel`（400/403）时自动做三阶段
+  内容抢救（split_system → strip_system → neutral_minimal）：同一账号内重试，
+  不消耗换号预算、不冷却账号；成功阶段按 `(realm, model, prompt mode,
+  system, tools)` 指纹缓存 30 分钟，命中后再次被拦会立即失效并回退原文。
+  `prompt.mode=custom` 不参与。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -42,6 +47,13 @@ Keep a Changelog and the project uses semantic versioning.
   truth for multipliers, so upstream price changes (including free promotions
   and restorations) propagate immediately; local desktop cache and the bundled
   snapshot keep the #774 `x0.00` placeholder protection.
+- WorkBuddy `11-128 / unapproved channel` rejections (400/403) now run a
+  three-stage rescue (split_system → strip_system → neutral_minimal) on the
+  same account without consuming failover budget or cooling the account. The
+  successful stage is cached for 30 minutes by a
+  `(realm, model, prompt mode, system, tools)` fingerprint; a cached stage
+  rejected again is invalidated and the original body retried. `custom` prompt
+  mode is excluded.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.

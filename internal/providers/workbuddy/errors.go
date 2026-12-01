@@ -68,6 +68,11 @@ type APIError struct {
 	// account stays usable for sibling models.
 	ModelScoped bool
 
+	// Rescueable marks a 400/403 whose raw body carries the 11-128 /
+	// unapproved-channel marker, even when the human message text does not
+	// repeat it.
+	Rescueable bool
+
 	// RetryAfter and ResetAt are set for rate limits when the upstream names a
 	// recovery clock. They are advisory and not part of providers.HTTPError.
 	RetryAfter time.Duration

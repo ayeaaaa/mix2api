@@ -2918,3 +2918,305 @@ func TestChatFreeModelFallbackUsesPaidAccount(t *testing.T) {
 		})
 	}
 }
+
+func rescueResponder(t *testing.T, accept func(body map[string]any) bool, status int) *chatTestFake {
+	t.Helper()
+	return &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if accept(body) {
+			return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+				[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+		}
+		return status, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"code":"11-128","msg":"unapproved channel"}`)
+	}}
+}
+
+func rescueHasContext(body map[string]any) bool {
+	messages, _ := body["messages"].([]any)
+	for _, raw := range messages {
+		message, _ := raw.(map[string]any)
+		if strings.Contains(metaText(message["content"]), "[Context]") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestChatRescueSucceedsOn11128(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-a", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, rescueHasContext, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if calls := fake.snapshot(); len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2 (original + stage 1)", len(calls))
+	}
+	account := accountByUID(t, provider.Pool(), "rescue-a")
+	account.mu.RLock()
+	state := account.State
+	account.mu.RUnlock()
+	if state.CoolUntil.After(time.Now()) || state.ErrCount != 0 || state.Disabled {
+		t.Fatalf("rescue penalized the account: %+v", state)
+	}
+}
+
+func TestChatRescue403UnapprovedChannel(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-403", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, rescueHasContext, http.StatusForbidden)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if calls := fake.snapshot(); len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+}
+
+func TestChatRescueSkipsCustomPrompt(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-custom", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"prompt": map[string]any{"mode": "custom"},
+	})
+	fake := rescueResponder(t, func(map[string]any) bool { return false }, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("custom prompt mode unexpectedly rescued")
+	}
+	if calls := fake.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+}
+
+func TestChatRescueIgnoresOrdinary400(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-ordinary", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		return http.StatusBadRequest, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"code":"invalid_param","msg":"bad request"}`)
+	}}
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("ordinary 400 unexpectedly succeeded")
+	}
+	if calls := fake.snapshot(); len(calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(calls))
+	}
+}
+
+func TestChatRescueTriggersOnCodeFieldOnly(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-code", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if rescueHasContext(body) {
+			return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+				[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+		}
+		return http.StatusBadRequest, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"code":"11-128","msg":"内容未获批准"}`)
+	}}
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("code-only 11-128 did not rescue: %v", err)
+	}
+	defer stream.Close()
+	if calls := fake.snapshot(); len(calls) != 2 {
+		t.Fatalf("calls = %d, want original + stage 1", len(calls))
+	}
+}
+
+func TestChatRescueStagesExhausted(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-exhausted", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, func(map[string]any) bool { return false }, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+
+	_, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err == nil {
+		t.Fatal("all rescue stages failed but OpenChat succeeded")
+	}
+	if calls := fake.snapshot(); len(calls) != 4 {
+		t.Fatalf("calls = %d, want original + 3 stages", len(calls))
+	}
+	account := accountByUID(t, provider.Pool(), "rescue-exhausted")
+	account.mu.RLock()
+	state := account.State
+	account.mu.RUnlock()
+	if state.CoolUntil.After(time.Now()) || state.ErrCount != 0 || state.Disabled {
+		t.Fatalf("exhausted rescue penalized the account: %+v", state)
+	}
+}
+
+func TestChatRescueCacheHitSkipsStages(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-cache", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, rescueHasContext, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	request := func() error {
+		stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err != nil {
+			return err
+		}
+		return stream.Close()
+	}
+	if err := request(); err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	afterFirst := len(fake.snapshot())
+	if err := request(); err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	// The cached stage is tried directly, skipping the doomed original call.
+	if calls := len(fake.snapshot()) - afterFirst; calls != 1 {
+		t.Fatalf("cached request calls = %d, want only the cached stage", calls)
+	}
+}
+
+func TestChatRescueCacheInvalidation(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "rescue-invalidate", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	phase := 0 // 0 = first request, 1 = invalidation request
+	secondCalls := 0
+	fake := &chatTestFake{respond: func(r *http.Request, raw []byte) (int, http.Header, []byte) {
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		reject := func() (int, http.Header, []byte) {
+			return http.StatusBadRequest, http.Header{"Content-Type": []string{"application/json"}},
+				[]byte(`{"code":"11-128","msg":"unapproved channel"}`)
+		}
+		if phase == 0 {
+			if rescueHasContext(body) {
+				return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+					[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+			}
+			return reject()
+		}
+		secondCalls++
+		if secondCalls <= 1 {
+			return reject()
+		}
+		return http.StatusOK, http.Header{"Content-Type": []string{"text/event-stream"}},
+			[]byte(ssePayload(chatChunk("ok", "stop"), "[DONE]"))
+	}}
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	request := func() error {
+		stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err != nil {
+			return err
+		}
+		return stream.Close()
+	}
+	if err := request(); err != nil {
+		t.Fatalf("first request: %v", err)
+	}
+	// The cached stage is now rejected; the original body is accepted, so the
+	// rescue must invalidate the cache and retry the original once.
+	phase = 1
+	before := len(fake.snapshot())
+	if err := request(); err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	// cached stage (rejected) + original retry (accepted)
+	if calls := len(fake.snapshot()) - before; calls != 2 {
+		t.Fatalf("invalidation request calls = %d, want stage + original", calls)
+	}
+	if _, ok := rescueCacheGet(rescueKey(realmIntl, "deepseek-v4.1-flash", "passthrough",
+		[]any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}}, nil)); ok {
+		t.Fatal("cache entry survived the invalidation")
+	}
+}
+
+// Rescue retries live inside one account's attempt. A failed rescue still
+// leaves the request in the invalid-error class, which by design never rotates
+// to another account (the same body would be rejected everywhere). This pins
+// the independent-budget decision: four upstream calls on one account, not a
+// failover to the second.
+func TestChatRescueFailureKeepsInvalidNoFailover(t *testing.T) {
+	resetRescueCache()
+	t.Cleanup(resetRescueCache)
+	dir := t.TempDir()
+	for _, uid := range []string{"rescue-a", "rescue-b"} {
+		writeChatAccount(t, dir, uid, realmIntl, map[string]any{"product": productDesktop})
+	}
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	fake := rescueResponder(t, func(map[string]any) bool { return false }, http.StatusBadRequest)
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "system", "content": "SYS"}, map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("all-stages-failed request unexpectedly succeeded")
+	}
+	calls := fake.snapshot()
+	if len(calls) != 4 {
+		t.Fatalf("calls = %d, want original + 3 stages on one account", len(calls))
+	}
+	for _, call := range calls {
+		if !strings.Contains(call.Header.Get("Authorization"), "rescue-a") {
+			t.Fatalf("rescue failure rotated to another account: %#v", call.Header.Get("Authorization"))
+		}
+	}
+}
