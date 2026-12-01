@@ -93,6 +93,7 @@ func (s *Server) HandleChat(w http.ResponseWriter, r *http.Request, provider pro
 		Upstream:  request.model,
 		Canonical: request.requestedModel,
 		Qualified: request.exit != "",
+		Client:    request.rawModel,
 	}
 	if failure := s.keyModelFailureForRef(r, ref); failure != nil {
 		s.observeChatFailure(r, request.requestedModel, "", request.stream, failure)
@@ -382,6 +383,7 @@ func (s *Server) applyModelRef(request *chatHTTPRequest) *apiFailure {
 	if err != nil {
 		return localFailure(http.StatusBadRequest, err.Error())
 	}
+	ref = s.applyClientModelAlias(ref)
 	request.requestedModel = ref.Requested()
 	request.exit = ref.Exit
 	request.model = ref.Upstream

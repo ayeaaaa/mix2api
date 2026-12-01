@@ -3359,3 +3359,53 @@ func TestChatModelFallbackAutoFreeFirst(t *testing.T) {
 		t.Fatalf("auto fallback model = %q, want free hy3 first", usage.Model)
 	}
 }
+
+func TestMapChatEffortAliases(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   map[string]any
+		reason map[string]any
+		want   any
+	}{
+		{
+			name:   "xhigh to max",
+			body:   map[string]any{"reasoning_effort": "xhigh"},
+			reason: map[string]any{"supportedEfforts": []any{"low", "high", "max"}},
+			want:   "max",
+		},
+		{
+			name:   "ultra camel case",
+			body:   map[string]any{"reasoningEffort": "ultra"},
+			reason: map[string]any{"supportedEfforts": []string{"low", "max"}},
+			want:   "max",
+		},
+		{
+			name:   "declared xhigh stays",
+			body:   map[string]any{"reasoning_effort": "xhigh"},
+			reason: map[string]any{"supportedEfforts": []any{"low", "xhigh", "max"}},
+			want:   "xhigh",
+		},
+		{
+			name:   "no max stays",
+			body:   map[string]any{"reasoning_effort": "ultra"},
+			reason: map[string]any{"supportedEfforts": []any{"low", "high"}},
+			want:   "ultra",
+		},
+		{
+			name:   "other effort untouched",
+			body:   map[string]any{"reasoning_effort": "high"},
+			reason: map[string]any{"supportedEfforts": []any{"low", "max"}},
+			want:   "high",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mapChatEffortAliases(tc.body, tc.reason)
+			for _, key := range []string{"reasoning_effort", "reasoningEffort"} {
+				if got, ok := tc.body[key]; ok && got != tc.want {
+					t.Fatalf("%s = %#v, want %#v", key, got, tc.want)
+				}
+			}
+		})
+	}
+}
