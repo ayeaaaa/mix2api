@@ -1650,3 +1650,50 @@ func TestPickSkipsBackingOffEgress(t *testing.T) {
 		t.Fatalf("disabled backoff should ignore tracker: %v", err)
 	}
 }
+
+func TestExpiringWeightCurve(t *testing.T) {
+	window := 7.0
+	sameRemain := 100.0
+	urgent := expiringWeight(window, 1, sameRemain)
+	middle := expiringWeight(window, 3.5, sameRemain)
+	edge := expiringWeight(window, 7, sameRemain)
+	fade := expiringWeight(window, 8, sameRemain)
+	outside := expiringWeight(window, 8.4, sameRemain)
+	if !(urgent > middle && middle > edge && edge > fade && fade >= outside) {
+		t.Fatalf("weights not monotonic: urgent=%d middle=%d edge=%d fade=%d outside=%d",
+			urgent, middle, edge, fade, outside)
+	}
+	if urgent > 100 {
+		t.Fatalf("weight cap exceeded: %d", urgent)
+	}
+	if got := expiringWeight(0, 1, sameRemain); got != 0 {
+		t.Fatalf("zero window weight = %d", got)
+	}
+}
+
+func TestExpiringShareCapRollingWindow(t *testing.T) {
+	now := time.Now()
+	pool := &Pool{expiringShareCap: 50, expiringPicks: map[string][]time.Time{}}
+	pool.now = func() time.Time { return now }
+	for i := 0; i < 4; i++ {
+		pool.noteExpiringPick("u1", now)
+	}
+	if pool.expiringShareAllowed("u1", now) {
+		t.Fatal("u1 exceeded the 50% share cap but was allowed")
+	}
+	if !pool.expiringShareAllowed("u2", now) {
+		t.Fatal("u2 was blocked by u1's share")
+	}
+	// Picks older than 60s fall out of the window.
+	later := now.Add(61 * time.Second)
+	if !pool.expiringShareAllowed("u1", later) {
+		t.Fatal("expired picks still blocked u1")
+	}
+}
+
+func TestExpiringPrioritySnapshotAggregatesWithoutUIDs(t *testing.T) {
+	pool := &Pool{}
+	if snapshot := pool.expiringPrioritySnapshot(); snapshot["accounts"] != 0 {
+		t.Fatalf("empty snapshot = %#v", snapshot)
+	}
+}

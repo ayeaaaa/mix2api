@@ -53,9 +53,9 @@ var (
 
 	creditLimitKeys = []string{
 		"reserve_credits", "daily_token_limit", "daily_credit_limit",
-		"model_daily_token_limit", "expiring_window_days",
+		"model_daily_token_limit", "expiring_window_days", "expiring_share_cap",
 	}
-	creditLimitDefaults = map[string]int{"expiring_window_days": 7}
+	creditLimitDefaults = map[string]int{"expiring_window_days": 7, "expiring_share_cap": 70}
 )
 
 // CreditRefreshRow is one account's v1-shaped credits sweep result.

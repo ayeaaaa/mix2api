@@ -3244,6 +3244,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '今日未打卡账号': 'Accounts not checked in today',
     '每日积分限额': 'Daily credit limit',
     '临期积分优先': 'Expiring credits first',
+    '临期单号份额上限 (%)': 'Expiring per-account share cap (%)',
     '读取签到记录失败:': 'Failed to read the activity log:',
     '账号「最早到期的积分包」（还有剩余、且到期会真正作废的那些）距今不超过该天数时，分派优先使用临期积分的账号——份额同时看两件事：离到期越近越大，包里剩的积分越多也越大（对数压缩，剩 30 分不会变成 30 倍）；但不会全压在一个账号上，到期日与剩余量都相同的账号彼此等权轮流。这些账号暂时都不可用（冷却、达日限额等）时，其他账号照常顶上。填 0 表示关闭；天数取自各账号最近一次刷新的积分数据。': 'When the soonest-expiring credit package of an account (one that still has credits and would really lapse) is within this many days, dispatch prefers the accounts with expiring credits - their share grows both as expiry approaches and as the package holds more unspent credits (log-scaled, so 30 credits is not a 30x share) - but never all of it in one account: accounts with the same expiry and the same remainder rotate evenly. When none of them is usable (cooling down, over a daily limit), the other accounts serve as usual. 0 turns it off; the day counts come from the most recent credit refresh of each account.',
     '启用临期优先': 'Enable expiring-credits first',
@@ -4149,6 +4150,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "已导出 1 个账号 →": "已匯出 1 個帳號 →",
     "已导出 1 个账号 → ": "已匯出 1 個帳號 → ",
     "已开启临期积分优先": "已開啟臨期積分優先",
+    "临期单号份额上限 (%)": "臨期單號份額上限 (%)",
     "已开启：带渠道后缀的模型按基准模型继承定价（仅在唯一命中时）": "已開啟：帶渠道字尾的模型按基準模型繼承定價（僅在唯一命中時）",
     "已成功删除账号": "已成功刪除帳號",
     "已成功删除账号 ": "已成功刪除帳號 ",
@@ -18974,6 +18976,7 @@ const LIMIT_FIELDS = [
   {key:'daily_credit_limit',      id:'DailyCredit',     label:'每日积分限额'},
   {key:'model_daily_token_limit', id:'ModelDailyToken', label:'按模型每日 Token 限额'},
   {key:'expiring_window_days',    id:'ExpiringWindow',  label:'临期积分优先'},
+  {key:'expiring_share_cap',      id:'ExpiringShareCap', label:'临期单号份额上限 (%)'},
 ];
 const LIMIT_SCOPES = [
   {scope:'global', prefix:'Global', label:'全局默认'},

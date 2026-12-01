@@ -24,6 +24,10 @@ Keep a Changelog and the project uses semantic versioning.
   手工链或「自动免费优先」换到另一个模型重试，单次请求最多 3 跳、避免环、
   过滤虚拟别名，并遵守 API Key 模型白名单；用量按实际服务模型归因，请求
   模型仍保留在 `requested_model`。设置页「模型 6004 逐级降级」可编辑，默认关闭。
+- 临期积分优先加固：权重改为 `1 + sqrt(窗口秒数/剩余秒数)` × 剩余量对数，
+  上限 100；窗口外 10%~20% 线性淡入带；新增 60 秒单账号份额上限
+  `expiring_share_cap`（默认 70%，0 = 不限），避免单个临期账号被集中打满；
+  `/health` 新增脱敏的 `expiring_priority` 聚合与 `rate_limited_10m` 计数。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -64,6 +68,13 @@ Keep a Changelog and the project uses semantic versioning.
   virtual aliases and respecting the API key model allow-list. Usage is
   attributed to the serving model while `requested_model` keeps the original.
   Editable under Settings → Model 6004 fallback; off by default.
+- Expiring-credits priority hardening: the weight is now
+  `1 + sqrt(window seconds / remaining seconds)` scaled by log10(remaining),
+  capped at 100, with a 10-20% linear fade band just outside the window. A
+  rolling 60-second per-account share cap (`expiring_share_cap`, default 70%,
+  0 = unlimited) prevents one nearly-expired account from being hammered.
+  `/health` exposes a credential-free `expiring_priority` aggregate and a
+  `rate_limited_10m` counter.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.
