@@ -460,6 +460,17 @@ source of truth, while desktop cache, legacy, and bundled sources retain the
 `v2.11.0` at `82712b0`; evidence:
 `docs/smoke/2026-12-01-release-2.11.0.md`. No media or Windows SCM gate changed.
 
+**v2.12.0 addendum:** merges the P1–P3 stack. CodeArts now tracks per-model
+unavailability, treats egress failures as route errors, and exposes configurable
+cooldowns. WorkBuddy adds the 11-128 rescue, the opt-in 6004 fallback chain,
+and the expiring-credit share cap. New opt-in/default-off surfaces: inbound IP
+blacklist, Claude aliases, per-key credit limit, local PNG watermark strip,
+stateless MCP, and panel backup/restore. The forwarded-IP parser resolves from
+the trusted proxy side, and restore validates settings and bounds decompression.
+`make check` and `make race` pass. Published as `v2.12.0` at `623fff8`;
+evidence: `docs/smoke/2026-12-01-release-2.12.0.md`. Media additions are
+default-off; no Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
