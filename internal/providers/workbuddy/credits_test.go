@@ -1542,6 +1542,27 @@ func TestCreditsPoolReadsRealmLimitsFromSettings(t *testing.T) {
 	}
 }
 
+func TestApplyLimitsWiresExpiringShareCap(t *testing.T) {
+	provider, pool, _ := newCreditsPool(t, realmIntl, map[string]map[string]any{"a": nil})
+	provider.ApplyLimits(map[string]any{
+		"expiring_share_cap": map[string]any{"global": 70, "intl": 42, "cn": nil},
+	}, nil)
+	pool.mu.RLock()
+	got := pool.expiringShareCap
+	pool.mu.RUnlock()
+	if got != 42 {
+		t.Fatalf("expiring share cap = %d, want 42", got)
+	}
+
+	provider.ApplyLimits(nil, nil)
+	pool.mu.RLock()
+	got = pool.expiringShareCap
+	pool.mu.RUnlock()
+	if got != 70 {
+		t.Fatalf("default expiring share cap = %d, want 70", got)
+	}
+}
+
 func TestCreditsApplyLimitsRealmOverridesAndDefaultWindow(t *testing.T) {
 	values := map[string]any{
 		"reserve_credits":         map[string]any{"global": 10, "intl": 20, "cn": 5},

@@ -118,6 +118,7 @@ func (p *Pool) ApplyLimits(values, usage map[string]any) {
 
 	p.mu.Lock()
 	p.expiringWindowDays = limitForRealm(storedValues, "expiring_window_days", p.realm)
+	p.expiringShareCap = limitForRealm(storedValues, "expiring_share_cap", p.realm)
 	p.mu.Unlock()
 	p.SetGuardCheck(defaultGuardCheck)
 }
