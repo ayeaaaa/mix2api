@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/backup"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/settings"
 )
@@ -45,6 +48,78 @@ func (h *SettingsHandlers) Register(mux *http.ServeMux) {
 	register("/settings", http.MethodGet, h.handleView)
 	register("/settings/save", http.MethodPost, h.handleSave)
 	register("/settings/reveal", http.MethodGet, h.handleReveal)
+	register("/settings/backup", http.MethodGet, h.handleBackup)
+	register("/settings/restore", http.MethodPost, h.handleRestore)
+}
+
+func (h *SettingsHandlers) handleBackup(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.Service == nil || strings.TrimSpace(h.Service.AccountsDir) == "" || strings.TrimSpace(h.Service.UsageDir) == "" {
+		writeV1Error(w, http.StatusServiceUnavailable, "server_error", "backup is unavailable")
+		return
+	}
+	archive, err := backup.Create(h.Service.AccountsDir, h.Service.UsageDir)
+	if err != nil {
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "backup failed")
+		return
+	}
+	defer func() { _ = os.Remove(archive) }()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="mix2api-backup-`+time.Now().Format("20060102-150405")+`.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeFile(w, r, archive)
+}
+
+func (h *SettingsHandlers) handleRestore(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.Service == nil || strings.TrimSpace(h.Service.AccountsDir) == "" {
+		writeV1Error(w, http.StatusServiceUnavailable, "server_error", "restore is unavailable")
+		return
+	}
+	defer func() { _ = r.Body.Close() }()
+	if err := os.MkdirAll(h.Service.AccountsDir, 0o700); err != nil {
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "restore staging failed")
+		return
+	}
+	temp, err := os.CreateTemp(h.Service.AccountsDir, ".restore-upload-*.zip")
+	if err != nil {
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "restore staging failed")
+		return
+	}
+	tempName := temp.Name()
+	defer func() { _ = os.Remove(tempName) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "restore staging failed")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, backup.MaxArchiveBytes+1)
+	_, copyErr := io.Copy(temp, body)
+	closeErr := temp.Close()
+	if copyErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(copyErr, &maxErr) {
+			writeV1Error(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "backup archive is too large")
+			return
+		}
+		writeV1Error(w, http.StatusBadRequest, "invalid_request_error", "could not read backup archive")
+		return
+	}
+	if closeErr != nil {
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "restore staging failed")
+		return
+	}
+	if info, err := os.Stat(tempName); err != nil || info.Size() > backup.MaxArchiveBytes {
+		writeV1Error(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "backup archive is too large")
+		return
+	}
+	if err := backup.Stage(tempName, h.Service.AccountsDir); err != nil {
+		writeV1Error(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"ok": true, "restart_required": true,
+		"message": "backup validated; restart the gateway to apply it",
+	})
 }
 
 func (h *SettingsHandlers) handleView(w http.ResponseWriter, r *http.Request) {

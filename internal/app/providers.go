@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/backup"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/codearts"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/doubao"
@@ -72,6 +74,13 @@ type Setup struct {
 // errors never include credential values.
 func Build(paths Paths) (*Setup, error) {
 	paths = normalizePaths(paths)
+	usagePaths, err := usage.ResolvePaths(paths.AccountsDir, paths.UsageDir)
+	if err != nil {
+		return nil, fmt.Errorf("app: resolve usage directory: %w", err)
+	}
+	if err := backup.ApplyPending(paths.AccountsDir, usagePaths.Dir); err != nil {
+		return nil, fmt.Errorf("app: apply pending restore: %w", err)
+	}
 	if err := os.MkdirAll(paths.AccountsDir, 0o700); err != nil {
 		return nil, fmt.Errorf("app: create accounts directory: %w", err)
 	}
