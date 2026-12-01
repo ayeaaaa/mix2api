@@ -710,6 +710,7 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 				live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 			}
 			entries := mergeCatalog(live, p.realm, true)
+			entries = applyActiveModelPromotions(entries, payload, p.catalogNowTime())
 			if len(entries) == 0 {
 				continue
 			}
@@ -778,7 +779,8 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 		for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
 			live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 		}
-		return mergeCatalog(live, p.realm, true), "cache", fileMTime, true
+		entries := mergeCatalog(live, p.realm, true)
+		return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "cache", fileMTime, true
 	}
 
 	legacy := legacyDesktopEntries(payload)
@@ -795,7 +797,8 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 	for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
 		live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 	}
-	return mergeCatalog(live, p.realm, false), "legacy", fileMTime, true
+	entries := mergeCatalog(live, p.realm, false)
+	return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "legacy", fileMTime, true
 }
 
 // legacyDesktopEntries reads the old desktop cache shape: a top-level models
