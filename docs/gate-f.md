@@ -437,6 +437,14 @@ unchanged. `make check`, `make race`, and the 22/22 dashboard JS harness pass.
 Published as `v2.10.3` at `390e6fe`; evidence:
 `docs/smoke/2026-11-30-release-2.10.3.md`. No media or Windows SCM gate changed.
 
+**v2.10.4 addendum:** WorkBuddy `/v3/config` model promotions are parsed and
+applied after catalog merge, so active free/discount promotions are reflected
+in `/v1/models` instead of the stale bundled price. Expired/disabled promotions
+are ignored, the highest priority wins, and the existing x0.00 placeholder
+protection remains for non-promoted models. `make check` and `make race` pass.
+Published as `v2.10.4` at `03edbeb`; evidence:
+`docs/smoke/2026-12-01-release-2.10.4.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
