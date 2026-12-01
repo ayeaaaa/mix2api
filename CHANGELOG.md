@@ -3,31 +3,38 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
-## [2.11.0] - 2026-12-01
+## [2.12.0] - 2026-12-01
 
 ### 中文
 
 #### 修复
 
-- 国际版模型别名默认改为 `auto`：实时 `/v3/config` 存在原版模型时直发原版
-  （限免期间不再被强制改写到付费 `-sg` 变体）；原版下架时自动回退 `-sg`。
-  `WB_INTL_MODEL_ALIAS=0/1` 仍可强制关闭/开启。
-- 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
-  （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
-  `x0.00` 占位价保护。
 - WorkBuddy 上游返回 `11-128 / unapproved channel`（400/403）时自动做三阶段
   内容抢救（split_system → strip_system → neutral_minimal）：同一账号内重试，
   不消耗换号预算、不冷却账号；成功阶段按 `(realm, model, prompt mode,
   system, tools)` 指纹缓存 30 分钟，命中后再次被拦会立即失效并回退原文。
   `prompt.mode=custom` 不参与。
-- WorkBuddy 新增可选的模型 6004 逐级降级链：模型撞 6004 配额上限时，按
-  手工链或「自动免费优先」换到另一个模型重试，单次请求最多 3 跳、避免环、
-  过滤虚拟别名，并遵守 API Key 模型白名单；用量按实际服务模型归因，请求
-  模型仍保留在 `requested_model`。设置页「模型 6004 逐级降级」可编辑，默认关闭。
 - 临期积分优先加固：权重改为 `1 + sqrt(窗口秒数/剩余秒数)` × 剩余量对数，
   上限 100；窗口外 10%~20% 线性淡入带；新增 60 秒单账号份额上限
   `expiring_share_cap`（默认 70%，0 = 不限），避免单个临期账号被集中打满；
   `/health` 新增脱敏的 `expiring_priority` 聚合与 `rate_limited_10m` 计数。
+- CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
+  `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
+- CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
+  该（账号 × 模型）组合，30 分钟 TTL 或成功调用后自动恢复；账号本身
+  不再被禁用或冷却，全部账号都被标记时返回可读原因。
+- CodeArts 冷却参数可配置：`soft_cooldown_seconds` / `err_cooldown_seconds` /
+  `err_threshold` 默认保持 60/600/3；`credit_cooldown_seconds` 与
+  `auth_cooldown_seconds` 默认 0（保持积分停泊与认证终止），配置后分别
+  改为可恢复的定时冷却与指数退避（上限 `auth_cooldown_max_seconds`）。
+  面板两个 CodeArts 设置区均可编辑。
+
+#### 新增
+
+- WorkBuddy 新增可选的模型 6004 逐级降级链：模型撞 6004 配额上限时，按
+  手工链或「自动免费优先」换到另一个模型重试，单次请求最多 3 跳、避免环、
+  过滤虚拟别名，并遵守 API Key 模型白名单；用量按实际服务模型归因，请求
+  模型仍保留在 `requested_model`。设置页「模型 6004 逐级降级」可编辑，默认关闭。
 - 新增入站 IP/CIDR 黑名单：`ip_blacklist` 命中后 `/v1` 与 `/mcp` 返回
   403 `ip_blocked`，`/health` 与面板保持豁免；`trusted_proxies` 只有可信
   反代（回环默认可信）的 `X-Real-IP` / `X-Forwarded-For` 会被采信。
@@ -54,33 +61,11 @@ Keep a Changelog and the project uses semantic versioning.
   不缓存），`POST /settings/restore` 校验后暂存，重启网关时替换数据并保留
   一份 `backup-previous.zip`；恢复采用替换而非合并。设置页「全量备份 / 恢复」
   可操作。
-- CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
-  `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
-- CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
-  该（账号 × 模型）组合，30 分钟 TTL 或成功调用后自动恢复；账号本身
-  不再被禁用或冷却，全部账号都被标记时返回可读原因。
-- CodeArts 冷却参数可配置：`soft_cooldown_seconds` / `err_cooldown_seconds` /
-  `err_threshold` 默认保持 60/600/3；`credit_cooldown_seconds` 与
-  `auth_cooldown_seconds` 默认 0（保持积分停泊与认证终止），配置后分别
-  改为可恢复的定时冷却与指数退避（上限 `auth_cooldown_max_seconds`）。
-  面板两个 CodeArts 设置区均可编辑。
-- 注意：若 `affinity_model_pool_sizes` 按 `intl/deepseek-v4.1-flash-sg` 配置，
-  auto 模式解析回原版后该键不再匹配，需改为 `intl/deepseek-v4.1-flash`
-  （两种拼写可并存）。
 
 ### English
 
 #### Fixed
 
-- The intl model alias now defaults to `auto`: when the live `/v3/config`
-  still advertises the base model it is sent verbatim (limited-time free
-  periods no longer force the paid `-sg` variant); when the base model is
-  delisted it falls back to `-sg`. `WB_INTL_MODEL_ALIAS=0/1` still forces
-  off/on.
-- Live remote catalog credits (`source=remote`) are now the single source of
-  truth for multipliers, so upstream price changes (including free promotions
-  and restorations) propagate immediately; local desktop cache and the bundled
-  snapshot keep the #774 `x0.00` placeholder protection.
 - WorkBuddy `11-128 / unapproved channel` rejections (400/403) now run a
   three-stage rescue (split_system → strip_system → neutral_minimal) on the
   same account without consuming failover budget or cooling the account. The
@@ -88,12 +73,6 @@ Keep a Changelog and the project uses semantic versioning.
   `(realm, model, prompt mode, system, tools)` fingerprint; a cached stage
   rejected again is invalidated and the original body retried. `custom` prompt
   mode is excluded.
-- WorkBuddy now has an opt-in 6004 model fallback chain: when a model hits the
-  upstream 6004 quota cap, retry on another model using a manual chain or
-  auto free-first selection, at most 3 hops per request, cycle-safe, filtering
-  virtual aliases and respecting the API key model allow-list. Usage is
-  attributed to the serving model while `requested_model` keeps the original.
-  Editable under Settings → Model 6004 fallback; off by default.
 - Expiring-credits priority hardening: the weight is now
   `1 + sqrt(window seconds / remaining seconds)` scaled by log10(remaining),
   capped at 100, with a 10-20% linear fade band just outside the window. A
@@ -101,6 +80,28 @@ Keep a Changelog and the project uses semantic versioning.
   0 = unlimited) prevents one nearly-expired account from being hammered.
   `/health` exposes a credential-free `expiring_priority` aggregate and a
   `rate_limited_10m` counter.
+- CodeArts connection-layer failures (transport errors and egress-marked
+  502/503/504) now rotate accounts with only a `last_error` note instead of a
+  cooldown or strike; one network blip no longer parks the pool.
+- CodeArts model-permission errors (TM.000010051 / not registered / benefit
+  not found) now mark only the (account, model) pair with a 30-minute TTL,
+  cleared on a successful call; the account itself is no longer disabled or
+  cooled, and an all-accounts-marked model returns a readable reason.
+- CodeArts cooldown parameters are configurable:
+  `soft_cooldown_seconds` / `err_cooldown_seconds` / `err_threshold` keep the
+  60/600/3 defaults; `credit_cooldown_seconds` and `auth_cooldown_seconds`
+  default to 0 (credit park and terminal auth unchanged), and when configured
+  switch to a recoverable timed cooldown and exponential backoff (capped by
+  `auth_cooldown_max_seconds`). Editable in both CodeArts settings sections.
+
+#### Added
+
+- WorkBuddy now has an opt-in 6004 model fallback chain: when a model hits the
+  upstream 6004 quota cap, retry on another model using a manual chain or
+  auto free-first selection, at most 3 hops per request, cycle-safe, filtering
+  virtual aliases and respecting the API key model allow-list. Usage is
+  attributed to the serving model while `requested_model` keeps the original.
+  Editable under Settings → Model 6004 fallback; off by default.
 - Inbound IP/CIDR blacklist: matching `ip_blacklist` entries get
   403 `ip_blocked` on `/v1` and `/mcp`, while `/health` and the panel stay
   exempt. `trusted_proxies` controls whose `X-Real-IP` / `X-Forwarded-For`
@@ -135,19 +136,36 @@ Keep a Changelog and the project uses semantic versioning.
   validates and stages an archive; the gateway applies it on the next start,
   replacing (not merging) data and keeping `backup-previous.zip`. Editable
   under Settings → Full backup / restore.
-- CodeArts connection-layer failures (transport errors and egress-marked
-  502/503/504) now rotate accounts with only a `last_error` note instead of a
-  cooldown or strike; one network blip no longer parks the pool.
-- CodeArts model-permission errors (TM.000010051 / not registered / benefit
-  not found) now mark only the (account, model) pair with a 30-minute TTL,
-  cleared on a successful call; the account itself is no longer disabled or
-  cooled, and an all-accounts-marked model returns a readable reason.
-- CodeArts cooldown parameters are configurable:
-  `soft_cooldown_seconds` / `err_cooldown_seconds` / `err_threshold` keep the
-  60/600/3 defaults; `credit_cooldown_seconds` and `auth_cooldown_seconds`
-  default to 0 (credit park and terminal auth unchanged), and when configured
-  switch to a recoverable timed cooldown and exponential backoff (capped by
-  `auth_cooldown_max_seconds`). Editable in both CodeArts settings sections.
+
+## [2.11.0] - 2026-12-01
+
+### 中文
+
+#### 修复
+
+- 国际版模型别名默认改为 `auto`：实时 `/v3/config` 存在原版模型时直发原版
+  （限免期间不再被强制改写到付费 `-sg` 变体）；原版下架时自动回退 `-sg`。
+  `WB_INTL_MODEL_ALIAS=0/1` 仍可强制关闭/开启。
+- 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
+  （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
+  `x0.00` 占位价保护。
+- 注意：若 `affinity_model_pool_sizes` 按 `intl/deepseek-v4.1-flash-sg` 配置，
+  auto 模式解析回原版后该键不再匹配，需改为 `intl/deepseek-v4.1-flash`
+  （两种拼写可并存）。
+
+### English
+
+#### Fixed
+
+- The intl model alias now defaults to `auto`: when the live `/v3/config`
+  still advertises the base model it is sent verbatim (limited-time free
+  periods no longer force the paid `-sg` variant); when the base model is
+  delisted it falls back to `-sg`. `WB_INTL_MODEL_ALIAS=0/1` still forces
+  off/on.
+- Live remote catalog credits (`source=remote`) are now the single source of
+  truth for multipliers, so upstream price changes (including free promotions
+  and restorations) propagate immediately; local desktop cache and the bundled
+  snapshot keep the #774 `x0.00` placeholder protection.
 - Note: `affinity_model_pool_sizes` keys spelled `intl/deepseek-v4.1-flash-sg`
   stop matching once auto resolves back to the base id; re-key them as
   `intl/deepseek-v4.1-flash` (both spellings can coexist).
