@@ -422,8 +422,8 @@ func TestCatalogMergeRealmIsolationAndReasoning(t *testing.T) {
 			"reasoning": map[string]any{"effort": "high", "summary": "auto"},
 		}},
 	}
-	intl := mergeCatalog(remote, realmIntl, true)
-	cn := mergeCatalog(remote, realmCN, true)
+	intl := mergeCatalog(remote, realmIntl, true, "cache")
+	cn := mergeCatalog(remote, realmCN, true, "cache")
 	intlIDs := catalogEntryIDs(intl)
 	cnIDs := catalogEntryIDs(cn)
 	if !containsString(intlIDs, "remote-only") {
@@ -447,7 +447,7 @@ func TestCatalogMergeRealmIsolationAndReasoning(t *testing.T) {
 	// Known-paid price survives a placeholder x0.00 from the live catalogue.
 	entries := mergeCatalog([]catalogEntry{{ID: "deepseek-v4.1-flash", Meta: map[string]any{
 		"credits": "x0.00",
-	}}}, realmIntl, true)
+	}}}, realmIntl, true, "cache")
 	for _, entry := range entries {
 		if entry.ID == "deepseek-v4.1-flash" {
 			if got := metaText(entry.Meta["credits"]); got != "x0.11" {
@@ -1662,5 +1662,38 @@ func TestCatalogRefreshFallsBackToNextRepresentativeAccount(t *testing.T) {
 	}
 	if len(seen) < 2 || seen[0] != "uid-intl" || seen[len(seen)-1] != "uid-zzz" {
 		t.Fatalf("representative order = %v, want first failure then uid-zzz", seen)
+	}
+}
+
+func TestMergeCatalogRemoteCreditsAreTruth(t *testing.T) {
+	remoteLive := []catalogEntry{{ID: "deepseek-v4.1-flash", Meta: map[string]any{"credits": "x0.00"}}}
+
+	// remote source: live x0.00 wins over the bundled paid price.
+	remote := mergeCatalog(remoteLive, realmIntl, true, "remote")
+	if got := metaText(remote[0].Meta["credits"]); got != "x0.00" {
+		t.Fatalf("remote credits = %q, want x0.00", got)
+	}
+
+	// cache source keeps the v1 #774 placeholder protection.
+	cache := mergeCatalog(remoteLive, realmIntl, true, "cache")
+	if got := metaText(cache[0].Meta["credits"]); got != "x0.11" {
+		t.Fatalf("cache credits = %q, want bundled x0.11", got)
+	}
+
+	// remote with no credits field falls back to the bundled price.
+	unpriced := mergeCatalog([]catalogEntry{{ID: "deepseek-v4.1-flash", Meta: map[string]any{}}}, realmIntl, true, "remote")
+	if got := metaText(unpriced[0].Meta["credits"]); got != "x0.11" {
+		t.Fatalf("remote fallback = %q, want bundled x0.11", got)
+	}
+	unknown := mergeCatalog([]catalogEntry{{ID: "unknown-live", Meta: map[string]any{}}}, realmIntl, true, "remote")
+	for _, entry := range unknown {
+		if entry.ID == "unknown-live" {
+			if got := metaText(entry.Meta["credits"]); got != "" {
+				t.Fatalf("unpriced live model credits = %q, want empty", got)
+			}
+			if free := creditsIsFree(entry.Meta["credits"]); free {
+				t.Fatal("unpriced live model must not be marked free")
+			}
+		}
 	}
 }

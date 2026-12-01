@@ -437,7 +437,14 @@ func variantBase(modelID string) string {
 	return ""
 }
 
-func mergeCatalog(primary []catalogEntry, realm string, extras bool) []catalogEntry {
+// mergeCatalog overlays the live primary entries on the bundled snapshot.
+// source names where the primary list came from: "remote" is a fresh
+// /v3/config fetch whose credits are the single source of truth (upstream
+// price promotions must propagate without a release), while "cache",
+// "legacy", and "bundled" fall back to the #774 guard that keeps a live
+// x0.00 placeholder from downgrading a model the bundled table knows is
+// paid (v1 issue #774).
+func mergeCatalog(primary []catalogEntry, realm string, extras bool, source string) []catalogEntry {
 	realm = realmOrDefault(realm)
 	primaryIDs := make(map[string]bool, len(primary))
 	for _, item := range primary {
@@ -478,8 +485,10 @@ func mergeCatalog(primary []catalogEntry, realm string, extras bool) []catalogEn
 		// bundled table still knows the selectable effort list.
 		baseReasoning := base["reasoning"]
 		// A live x0.00 placeholder must not downgrade a model the bundled
-		// table knows is paid (v1 issue #774).
-		if creditsIsFree(live["credits"]) && metaText(base["credits"]) != "" && !creditsIsFree(base["credits"]) {
+		// table knows is paid (v1 issue #774) — unless the live list is a
+		// fresh remote fetch, where upstream is the pricing truth.
+		if source != "remote" &&
+			creditsIsFree(live["credits"]) && metaText(base["credits"]) != "" && !creditsIsFree(base["credits"]) {
 			delete(live, "credits")
 		}
 		for key, value := range live {
@@ -606,7 +615,7 @@ func (p *Provider) Models(ctx context.Context, force bool) ([]Model, error) {
 			p.applyProOnlyModels()
 			return p.modelEntries(previous.entries), nil
 		}
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 		source = "bundled"
 		now = p.catalogNowTime()
 	}
@@ -709,7 +718,7 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 			for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
 				live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 			}
-			entries := mergeCatalog(live, p.realm, true)
+			entries := mergeCatalog(live, p.realm, true, "remote")
 			entries = applyActiveModelPromotions(entries, payload, p.catalogNowTime())
 			if len(entries) == 0 {
 				continue
@@ -784,7 +793,7 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 		for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
 			live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 		}
-		entries := mergeCatalog(live, p.realm, true)
+		entries := mergeCatalog(live, p.realm, true, "cache")
 		return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "cache", fileMTime, true
 	}
 
@@ -802,7 +811,7 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 	for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
 		live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 	}
-	entries := mergeCatalog(live, p.realm, false)
+	entries := mergeCatalog(live, p.realm, false, "legacy")
 	return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "legacy", fileMTime, true
 }
 
@@ -1446,7 +1455,7 @@ func (p *Provider) FreeModelIDs() []string {
 	}
 	entries := p.snapshotCatalog().entries
 	if len(entries) == 0 {
-		entries = mergeCatalog(nil, p.realm, false)
+		entries = mergeCatalog(nil, p.realm, false, "bundled")
 	}
 	set := make(map[string]bool)
 	for _, entry := range entries {
