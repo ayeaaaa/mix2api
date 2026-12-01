@@ -3050,6 +3050,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '保存 MCP 设置': 'Save MCP settings',
     'MCP 端点已启用': 'MCP endpoint enabled',
     'MCP 端点已关闭': 'MCP endpoint disabled',
+    '全量备份 / 恢复': 'Full backup / restore',
+    '下载全量备份': 'Download full backup',
+    '上传恢复包': 'Upload restore archive',
+    '备份已下载': 'Backup downloaded',
+    '恢复包已校验，重启网关后生效': 'Restore archive validated; restart the gateway to apply',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3849,6 +3854,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "保存 MCP 设置": "儲存 MCP 設定",
     "MCP 端点已启用": "MCP 端點已啟用",
     "MCP 端点已关闭": "MCP 端點已關閉",
+    "全量备份 / 恢复": "完整備份 / 還原",
+    "下载全量备份": "下載完整備份",
+    "上传恢复包": "上傳還原包",
+    "备份已下载": "備份已下載",
+    "恢复包已校验，重启网关后生效": "還原包已驗證，重啟閘道後生效",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -8614,6 +8624,25 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <textarea id="setAffinityModelPools" class="mono" rows="3" style="width:100%;max-width:640px" placeholder='{"intl/deepseek-v4.1-flash-sg":3}'></textarea>
         <p style="font-size:12px;color:var(--dim)">按 realm/model 配置 1–64 个优先账号，0 或删除条目关闭。只影响无显式会话 ID 的请求，不改变账号开关、权限或限额；默认不收敛账号池。</p>
         <button onclick="saveAffinityRouting(this)">保存缓存调度</button>
+      </section>
+
+      <section data-cat="system">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">全量备份 / 恢复</h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            备份 ZIP 包含账号、设置、API Key、完整用量流水和通知配置，<b>含明文凭证</b>，只允许面板会话下载，临时文件 0600、不缓存、不写日志。
+            恢复包会先校验，暂存后<b>重启网关</b>生效；恢复前会自动保留一份 <code>backup-previous.zip</code>，恢复采用替换而非合并。
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button onclick="downloadBackup(this)">下载全量备份</button>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+            上传恢复包
+            <input id="restoreBackupFile" type="file" accept=".zip,application/zip" onchange="restoreBackup(this)"
+                   style="font-size:12px;color:var(--dim)">
+          </label>
+          <span id="backupHint" style="font-size:12px;color:var(--dim)"></span>
+        </div>
       </section>
 
       <section data-cat="system">
@@ -18492,6 +18521,57 @@ async function saveMCP(btn){
     toast('保存失败: ' + e.message, 'bad');
   }finally{
     if(btn) btn.disabled = false;
+  }
+}
+
+async function downloadBackup(btn){
+  if(btn) btn.disabled = true;
+  try{
+    const r = await fetch('/settings/backup', {headers: authHeaders(), cache: 'no-store'});
+    if(r.status === 401 || r.status === 403){ panelSessionLost(); throw new Error('unauthorized'); }
+    if(!r.ok) throw new Error((await r.text()) || r.status);
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mix2api-backup-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('备份已下载', 'ok');
+  }catch(e){
+    toast('下载失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function restoreBackup(input){
+  const file = input && input.files && input.files[0];
+  if(!file) return;
+  if(!confirm('恢复会替换当前账号、设置、API Key、用量和通知配置；会先保留 previous 快照，重启后生效。继续？')){
+    input.value = '';
+    return;
+  }
+  const hint = document.getElementById('backupHint');
+  if(hint) hint.textContent = '正在校验恢复包…';
+  try{
+    const r = await fetch('/settings/restore', {
+      method: 'POST', headers: authHeaders({'Content-Type': 'application/zip'}), body: file,
+    });
+    const text = await r.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch(e) { data = {}; }
+    if(r.status === 401 || r.status === 403){ panelSessionLost(); throw new Error('unauthorized'); }
+    if(!r.ok) throw new Error((data.error && data.error.message) || text || r.status);
+    if(hint) hint.textContent = '恢复包已校验并暂存；重启网关后生效';
+    toast('恢复包已校验，重启网关后生效', 'ok');
+  }catch(e){
+    if(hint) hint.textContent = '';
+    toast('恢复失败: ' + e.message, 'bad');
+  }finally{
+    input.value = '';
   }
 }
 

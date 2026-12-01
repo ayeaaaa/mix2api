@@ -49,6 +49,11 @@ Keep a Changelog and the project uses semantic versioning.
   JSON-RPC 子集，提供模型列表、生图、改图、生视频、查视频、PNG 去水印
   六个工具；复用现有媒体/模型链路与 API Key、账号、额度边界，不新建计费。
   设置页「MCP 服务端点」可开关。
+- 新增面板全量备份/恢复：`GET /settings/backup` 下载 ZIP（账号、设置、
+  API Key、完整用量、通知配置；含明文凭证，仅面板会话可用，临时文件 0600、
+  不缓存），`POST /settings/restore` 校验后暂存，重启网关时替换数据并保留
+  一份 `backup-previous.zip`；恢复采用替换而非合并。设置页「全量备份 / 恢复」
+  可操作。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -123,6 +128,13 @@ Keep a Changelog and the project uses semantic versioning.
   edit image, generate video, get video, PNG watermark strip). It reuses the
   existing media/model chain and API-key, account and quota boundaries; no
   second billing path. Editable under Settings → MCP endpoint.
+- Panel full backup/restore: `GET /settings/backup` streams a ZIP containing
+  accounts, settings, API keys, the full usage ledger and notification config.
+  It contains plaintext credentials, is panel-session-only, uses a 0600
+  temporary file and no-store/no-cache headers. `POST /settings/restore`
+  validates and stages an archive; the gateway applies it on the next start,
+  replacing (not merging) data and keeping `backup-previous.zip`. Editable
+  under Settings → Full backup / restore.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.

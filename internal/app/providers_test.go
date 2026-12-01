@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/backup"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/codearts"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/workbuddy"
 )
@@ -285,5 +286,48 @@ func TestBuildDoesNotCreateUnusedUsageDir(t *testing.T) {
 	}
 	if info, err := os.Stat(usageDir); err == nil {
 		t.Fatalf("unused usage directory was created: isDir=%v", info.IsDir())
+	}
+}
+
+func TestBuildAppliesPendingRestoreBeforeProviders(t *testing.T) {
+	root := t.TempDir()
+	accounts := filepath.Join(root, "accounts")
+	usage := filepath.Join(root, "usage")
+	sourceAccounts := filepath.Join(root, "source-accounts")
+	sourceUsage := filepath.Join(root, "source-usage")
+	for _, dir := range []string{accounts, usage, sourceAccounts, sourceUsage} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(accounts, "settings.json"), []byte(`{"restored":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceAccounts, "settings.json"), []byte(`{"restored":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceUsage, "usage.jsonl"), []byte(`{"at":1}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := backup.Create(sourceAccounts, sourceUsage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(archive)
+	if err := backup.Stage(archive, accounts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(Paths{AccountsDir: accounts, UsageDir: usage}); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(accounts, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"restored":true}` {
+		t.Fatalf("settings not restored before providers: %s", body)
+	}
+	if _, err := os.Stat(filepath.Join(accounts, backup.PreviousName)); err != nil {
+		t.Fatalf("previous snapshot missing: %v", err)
 	}
 }

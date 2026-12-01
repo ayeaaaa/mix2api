@@ -181,6 +181,8 @@ func dashboardRoutes() []dashboardRoute {
 		post("/scheduler/toggle"),
 		post("/scheduler/trigger"),
 		get("/settings", false),
+		get("/settings/backup", false),
+		post("/settings/restore"),
 		post("/settings/restriction/reset"),
 		get("/settings/reveal", false),
 		post("/settings/save"),
