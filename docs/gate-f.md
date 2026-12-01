@@ -445,6 +445,13 @@ protection remains for non-promoted models. `make check` and `make race` pass.
 Published as `v2.10.4` at `03edbeb`; evidence:
 `docs/smoke/2026-12-01-release-2.10.4.md`. No media or Windows SCM gate changed.
 
+**v2.10.5 addendum:** account-abnormal notifications now require a non-empty
+`last_error` before treating a non-zero `err_count` as active consecutive
+errors, preventing stale CodeArts counters from repeating alerts after a
+successful token refresh. Cooling alerts are unchanged. `make check` and
+`make race` pass. Published as `v2.10.5` at `1ed53c7`; evidence:
+`docs/smoke/2026-12-01-release-2.10.5.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
