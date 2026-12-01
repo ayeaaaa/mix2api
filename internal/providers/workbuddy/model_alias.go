@@ -46,13 +46,12 @@ func intlModelAlias(name, realm string) string {
 	return name
 }
 
-// Provider holds the live model-id set from the last successful remote
-// /v3/config fetch (guarded by catalogStateMu). It stores the raw upstream
-// ids before curation/merge, because the curated list also blends in the
-// bundled snapshot, which always contains the logical id.
-
-// setLiveModelIDs records the raw remote catalogue model ids. An empty or
-// nil slice clears the state so a cold process keeps the legacy fallback.
+// resolveIntlModelAlias is the outbound model resolver for this provider.
+// setLiveModelIDs records the raw remote catalogue model ids. It stores the
+// ids /v3/config itself advertised (before merge with the bundled snapshot)
+// so the provider-aware alias knows what the live upstream still accepts.
+// An empty or nil slice clears the state so a cold process keeps the legacy
+// fallback.
 func (p *Provider) setLiveModelIDs(ids []string) {
 	if p == nil {
 		return

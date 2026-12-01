@@ -15,6 +15,9 @@ Keep a Changelog and the project uses semantic versioning.
 - 实时远端目录（`source=remote`）的 `credits` 成为倍率唯一真相，上游调价
   （含免费/恢复付费）即时同步；本地桌面缓存与内置快照仍保留 #774 的
   `x0.00` 占位价保护。
+- 注意：若 `affinity_model_pool_sizes` 按 `intl/deepseek-v4.1-flash-sg` 配置，
+  auto 模式解析回原版后该键不再匹配，需改为 `intl/deepseek-v4.1-flash`
+  （两种拼写可并存）。
 
 ### English
 
@@ -29,6 +32,9 @@ Keep a Changelog and the project uses semantic versioning.
   truth for multipliers, so upstream price changes (including free promotions
   and restorations) propagate immediately; local desktop cache and the bundled
   snapshot keep the #774 `x0.00` placeholder protection.
+- Note: `affinity_model_pool_sizes` keys spelled `intl/deepseek-v4.1-flash-sg`
+  stop matching once auto resolves back to the base id; re-key them as
+  `intl/deepseek-v4.1-flash` (both spellings can coexist).
 
 ## [2.10.5] - 2026-12-01
 

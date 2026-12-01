@@ -92,3 +92,42 @@ func TestCatalogRemoteFetchFeedsAutoAlias(t *testing.T) {
 		t.Fatalf("unrelated alias = %q", got)
 	}
 }
+
+func TestCatalogRemoteDelistedBaseFallsBackToSG(t *testing.T) {
+	t.Setenv("WB_INTL_MODEL_ALIAS", "auto")
+	provider, _ := newCatalogProvider(t, realmIntl, nil, map[string]any{
+		"uid":         "delisted-remote",
+		"accessToken": "token-delisted-remote",
+		"realm":       realmIntl,
+	})
+	payload := catalogPayload([]string{"deepseek-v4.1-flash-sg", "hy3"}, map[string]map[string]any{
+		"deepseek-v4.1-flash-sg": {"credits": "x0.11"},
+		"hy3":                    {"credits": "x0.00"},
+	}, nil)
+	provider.catalogDoer = catalogDoerFunc(func(context.Context, *http.Request, string) (*http.Response, error) {
+		return catalogHTTPResponse(http.StatusOK, payload), nil
+	})
+
+	if _, err := provider.Models(context.Background(), true); err != nil {
+		t.Fatalf("Models: %v", err)
+	}
+	if got := provider.resolveIntlModelAlias("deepseek-v4.1-flash"); got != "deepseek-v4.1-flash-sg" {
+		t.Fatalf("delisted base alias = %q, want -sg", got)
+	}
+}
+
+func TestUnsetEnvDefaultsToAuto(t *testing.T) {
+	t.Setenv("WB_INTL_MODEL_ALIAS", "")
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "alias-default", realmIntl, map[string]any{
+		"product": productDesktop, "platform": "CLI",
+	})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{})
+	if got := provider.resolveIntlModelAlias("deepseek-v4.1-flash"); got != "deepseek-v4.1-flash-sg" {
+		t.Fatalf("unset-env cold alias = %q, want -sg (auto fallback)", got)
+	}
+	provider.setLiveModelIDs([]string{"deepseek-v4.1-flash"})
+	if got := provider.resolveIntlModelAlias("deepseek-v4.1-flash"); got != "deepseek-v4.1-flash" {
+		t.Fatalf("unset-env live alias = %q, want original (auto)", got)
+	}
+}
