@@ -93,6 +93,17 @@ func TestCreateValidateAndRestore(t *testing.T) {
 	}
 }
 
+func TestCopyLimitedRejectsOverflow(t *testing.T) {
+	var out bytes.Buffer
+	if n, err := copyLimited(&out, strings.NewReader("1234"), 4); err != nil || n != 4 {
+		t.Fatalf("exact limit copy = %d/%v, want 4/nil", n, err)
+	}
+	out.Reset()
+	if _, err := copyLimited(&out, strings.NewReader("12345"), 4); err == nil {
+		t.Fatal("copy beyond the limit was accepted")
+	}
+}
+
 func TestValidateRejectsUnsafeArchive(t *testing.T) {
 	root := t.TempDir()
 	archive := filepath.Join(root, "bad.zip")
@@ -111,6 +122,25 @@ func TestValidateRejectsUnsafeArchive(t *testing.T) {
 	}
 	if _, err := Validate(archive); err == nil {
 		t.Fatal("path traversal archive accepted")
+	}
+}
+
+func TestValidateRejectsMalformedSettings(t *testing.T) {
+	root := t.TempDir()
+	archive := filepath.Join(root, "bad-settings.zip")
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	manifest, _ := json.Marshal(Manifest{Format: Format, Version: Version})
+	entry, _ := writer.Create(ManifestName)
+	_, _ = entry.Write(manifest)
+	entry, _ = writer.Create("accounts/settings.json")
+	_, _ = entry.Write([]byte(`not json`))
+	_ = writer.Close()
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Validate(archive); err == nil {
+		t.Fatal("archive with malformed accounts/settings.json accepted")
 	}
 }
 

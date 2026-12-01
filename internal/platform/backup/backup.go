@@ -26,6 +26,7 @@ const (
 	MaxArchiveBytes     = int64(1 << 30)
 	MaxUncompressed     = int64(2 << 30)
 	MaxFiles            = 100000
+	maxSettingsBytes    = int64(16 << 20)
 	stagingAccountsName = ".restore-staging-accounts"
 	stagingUsageName    = ".restore-staging-usage"
 )
@@ -208,7 +209,7 @@ func Validate(archive string) (Manifest, error) {
 	}
 	var manifest Manifest
 	seen := map[string]bool{}
-	var total int64
+	var total uint64
 	haveSettings := false
 	for _, file := range reader.File {
 		name := file.Name
@@ -236,10 +237,11 @@ func Validate(archive string) (Manifest, error) {
 		if file.FileInfo().IsDir() {
 			continue
 		}
-		total += int64(file.UncompressedSize64)
-		if total > MaxUncompressed {
+		if file.UncompressedSize64 > uint64(MaxUncompressed) ||
+			total > uint64(MaxUncompressed)-file.UncompressedSize64 {
 			return Manifest{}, errors.New("backup: archive expands beyond the size limit")
 		}
+		total += file.UncompressedSize64
 		if clean == ManifestName {
 			body, err := readMember(file, 64<<10)
 			if err != nil {
@@ -251,6 +253,17 @@ func Validate(archive string) (Manifest, error) {
 			continue
 		}
 		if clean == "accounts/settings.json" {
+			body, err := readMember(file, maxSettingsBytes)
+			if err != nil {
+				return Manifest{}, fmt.Errorf("backup: read settings: %w", err)
+			}
+			if int64(len(body)) > maxSettingsBytes {
+				return Manifest{}, errors.New("backup: accounts/settings.json is too large")
+			}
+			var settings map[string]any
+			if err := json.Unmarshal(body, &settings); err != nil || settings == nil {
+				return Manifest{}, errors.New("backup: accounts/settings.json is not a valid JSON object")
+			}
 			haveSettings = true
 		}
 	}
@@ -350,6 +363,7 @@ func ApplyPending(accountsDir, usageDir string) error {
 	if err != nil {
 		return err
 	}
+	var written int64
 	for _, file := range reader.File {
 		name := path.Clean(file.Name)
 		if name == ManifestName || file.FileInfo().IsDir() {
@@ -384,7 +398,8 @@ func ApplyPending(accountsDir, usageDir string) error {
 			_ = reader.Close()
 			return err
 		}
-		_, copyErr := io.Copy(destination, source)
+		writtenNow, copyErr := copyLimited(destination, source, MaxUncompressed-written)
+		written += writtenNow
 		closeSource := source.Close()
 		closeDestination := destination.Close()
 		if copyErr != nil {
@@ -439,6 +454,20 @@ func replaceTree(target, staging string) error {
 		}
 	}
 	return nil
+}
+
+// copyLimited copies at most limit bytes and reports an error when the source
+// has more. It enforces the real decompressed size; ZIP headers are advisory
+// and can be forged.
+func copyLimited(dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	if limit < 0 {
+		return 0, errors.New("backup: invalid size limit")
+	}
+	n, err := io.Copy(dst, io.LimitReader(src, limit+1))
+	if n > limit {
+		return n, errors.New("backup: archive expands beyond the size limit")
+	}
+	return n, err
 }
 
 func within(root, target string) bool {
