@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.10.5] - 2026-12-01
+
+### 中文
+
+#### 修复
+
+- 通知监控不再把 token 刷新后残留的 `err_count` 当成活跃连续错误；只有
+  `last_error` 非空时才会触发 `consecutive_errors` 告警，避免 CodeArts 账号
+  每 30 分钟重复提醒。冷却告警逻辑不变。
+
+#### 验证
+
+- `make check`、`make race` 通过。
+
+### English
+
+#### Fixed
+
+- The notification monitor no longer treats a stale `err_count` left after a
+  successful token refresh as an active consecutive error; `consecutive_errors`
+  only alerts while `last_error` is non-empty, preventing repeated CodeArts
+  account-abnormal notifications every 30 minutes. Cooling alerts are unchanged.
+
+#### Verification
+
+- `make check` and `make race` pass.
+
 ## [2.10.4] - 2026-12-01
 
 ### 中文
