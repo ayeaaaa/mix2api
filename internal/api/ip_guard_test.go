@@ -22,6 +22,8 @@ func TestRequestClientIPTrustedProxy(t *testing.T) {
 		{name: "direct peer", remote: "203.0.113.9:1234", realIP: "198.51.100.7", want: "203.0.113.9"},
 		{name: "loopback proxy real-ip", remote: "127.0.0.1:1234", realIP: "198.51.100.7", want: "198.51.100.7"},
 		{name: "trusted proxy xff", remote: "10.1.2.3:1234", forwarded: "198.51.100.7, 10.1.2.3", want: "198.51.100.7"},
+		{name: "trusted proxy xff ignores spoofed left", remote: "10.1.2.3:1234", forwarded: "198.51.100.7, 203.0.113.9", want: "203.0.113.9"},
+		{name: "trusted proxy xff with port", remote: "10.1.2.3:1234", forwarded: "198.51.100.7:5555", want: "198.51.100.7"},
 		{name: "untrusted proxy ignores xff", remote: "203.0.113.9:1234", forwarded: "198.51.100.7", want: "203.0.113.9"},
 		{name: "bad remote", remote: "not-an-ip", want: ""},
 	}
