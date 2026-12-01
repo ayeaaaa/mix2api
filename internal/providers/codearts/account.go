@@ -180,6 +180,10 @@ type Account struct {
 	// it and a TTL bounds it, so package/benefit rotation heals itself.
 	modelUnusable map[string]modelUnavailability
 
+	// authErrCount counts consecutive auth failures for the exponential
+	// backoff path. Runtime-only; NoteSuccess resets it.
+	authErrCount int
+
 	// creditMu guards the account-wide high-water mark used to settle the
 	// cumulative used-credit delta reported by CodeArts. It is separate from
 	// mu so sampling and settlement never block dispatch or stream reads.

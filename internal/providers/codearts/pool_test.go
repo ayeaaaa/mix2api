@@ -1324,3 +1324,117 @@ func TestPoolAddRejectsWrongStation(t *testing.T) {
 		t.Fatal("intl pool accepted mainland auth")
 	}
 }
+
+func TestNoteErrorUsesConfiguredCooldowns(t *testing.T) {
+	dir := t.TempDir()
+	writeTestAuth(t, dir, "u1", "")
+	p := newTestPool(t, dir, Config{
+		SoftCooldownSeconds: 5,
+		ErrCooldownSeconds:  7,
+		ErrThreshold:        2,
+	})
+	now := time.Now()
+	p.now = func() time.Time { return now }
+
+	// Soft failure cools for the configured 5s, not the hardcoded 60s.
+	if err := p.NoteError(p.Get("u1"), "soft", true, false); err != nil {
+		t.Fatalf("NoteError soft: %v", err)
+	}
+	if want := unixSeconds(now.Add(5 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("soft cool_until = %v, want %v", p.Get("u1").State.CoolUntil, want)
+	}
+	p.ClearCooldown("u1")
+
+	// Threshold 2: first ordinary failure strikes, second cools for 7s.
+	if err := p.NoteError(p.Get("u1"), "boom", false, false); err != nil {
+		t.Fatalf("NoteError 1: %v", err)
+	}
+	if p.Get("u1").State.ErrCount != 1 || p.Get("u1").State.CoolUntil != 0 {
+		t.Fatalf("after first strike: %+v", p.Get("u1").State)
+	}
+	if err := p.NoteError(p.Get("u1"), "boom again", false, false); err != nil {
+		t.Fatalf("NoteError 2: %v", err)
+	}
+	if want := unixSeconds(now.Add(7 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("err cool_until = %v, want %v", p.Get("u1").State.CoolUntil, want)
+	}
+	if p.Get("u1").State.ErrCount != 0 {
+		t.Fatalf("counter not reset after cooldown: %+v", p.Get("u1").State)
+	}
+}
+
+func TestNoteErrorZeroSoftCooldownOnlyRecords(t *testing.T) {
+	dir := t.TempDir()
+	writeTestAuth(t, dir, "u1", "")
+	// A non-all-zero config marks the pool as "configured", so soft=0 is an
+	// explicit "no cooldown" rather than the unset sentinel.
+	p := newTestPool(t, dir, Config{SoftCooldownSeconds: 0, ErrThreshold: 3})
+	if err := p.NoteError(p.Get("u1"), "soft blip", true, false); err != nil {
+		t.Fatalf("NoteError: %v", err)
+	}
+	state := p.Get("u1").State
+	if state.CoolUntil != 0 || state.ErrCount != 0 || state.LastError == "" {
+		t.Fatalf("soft=0 state = %+v, want last_error only", state)
+	}
+}
+
+func TestNoteTimedCooldownAndAuthBackoff(t *testing.T) {
+	dir := t.TempDir()
+	writeTestAuth(t, dir, "u1", "")
+	p := newTestPool(t, dir, Config{
+		AuthCooldownSeconds:    30,
+		AuthCooldownMaxSeconds: 90,
+	})
+	now := time.Now()
+	p.now = func() time.Time { return now }
+
+	if err := p.NoteTimedCooldown(p.Get("u1"), "credit exhausted", 120*time.Second); err != nil {
+		t.Fatalf("NoteTimedCooldown: %v", err)
+	}
+	if want := unixSeconds(now.Add(120 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("timed cool_until = %v, want %v", p.Get("u1").State.CoolUntil, want)
+	}
+	if p.Get("u1").State.ErrCount != 0 || p.Get("u1").State.Disabled {
+		t.Fatalf("timed cooldown struck or disabled: %+v", p.Get("u1").State)
+	}
+	p.ClearCooldown("u1")
+
+	// First auth failure: 30s backoff; second: 60s; account never disabled.
+	if err := p.NoteAuthFailure(p.Get("u1"), "auth failed"); err != nil {
+		t.Fatalf("NoteAuthFailure 1: %v", err)
+	}
+	if want := unixSeconds(now.Add(30 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("auth backoff 1 = %v, want %v", p.Get("u1").State.CoolUntil, want)
+	}
+	p.ClearCooldown("u1")
+	if err := p.NoteAuthFailure(p.Get("u1"), "auth failed again"); err != nil {
+		t.Fatalf("NoteAuthFailure 2: %v", err)
+	}
+	if want := unixSeconds(now.Add(60 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("auth backoff 2 = %v, want %v", p.Get("u1").State.CoolUntil, want)
+	}
+	if p.Get("u1").State.Disabled {
+		t.Fatalf("auth backoff disabled the account: %+v", p.Get("u1").State)
+	}
+	// A capped backoff never exceeds auth_cooldown_max.
+	for i := 0; i < 5; i++ {
+		p.ClearCooldown("u1")
+		if err := p.NoteAuthFailure(p.Get("u1"), "auth failed"); err != nil {
+			t.Fatalf("NoteAuthFailure %d: %v", i+3, err)
+		}
+	}
+	if got := p.Get("u1").State.CoolUntil - unixSeconds(now); got > 90 {
+		t.Fatalf("auth backoff exceeded cap: %v > 90", got)
+	}
+	// Success resets the backoff counter.
+	if err := p.NoteSuccess(p.Get("u1")); err != nil {
+		t.Fatalf("NoteSuccess: %v", err)
+	}
+	p.ClearCooldown("u1")
+	if err := p.NoteAuthFailure(p.Get("u1"), "auth failed"); err != nil {
+		t.Fatalf("NoteAuthFailure after success: %v", err)
+	}
+	if want := unixSeconds(now.Add(30 * time.Second)); p.Get("u1").State.CoolUntil != want {
+		t.Fatalf("backoff after success = %v, want 30s restart", p.Get("u1").State.CoolUntil)
+	}
+}

@@ -25,6 +25,10 @@ func TestConfigDefaults(t *testing.T) {
 		CreditsAutoClaim:        true,
 		CreditsExpiringPriority: true,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 
 	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
@@ -55,6 +59,10 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		CreditsAutoClaim:        false,
 		CreditsExpiringPriority: false,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -75,6 +83,10 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		CreditsAutoClaim:        true,
 		CreditsExpiringPriority: true,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -102,6 +114,10 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 		CreditsAutoClaim:        true,
 		CreditsExpiringPriority: true,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -246,6 +262,10 @@ func TestConfigSaveClampsAndPreservesUnknownKeys(t *testing.T) {
 		CreditsAutoClaim:        false,
 		CreditsExpiringPriority: false,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)
@@ -333,6 +353,10 @@ func TestConfigSaveInvalidValuesFallBackToDefaults(t *testing.T) {
 		CreditsAutoClaim:        true,
 		CreditsExpiringPriority: true,
 		CheckinRetryMinutes:     30,
+		SoftCooldownSeconds:     60,
+		ErrCooldownSeconds:      600,
+		ErrThreshold:            3,
+		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)
@@ -385,5 +409,69 @@ func TestConfigUsesStationSettingsKey(t *testing.T) {
 	}
 	if _, ok := settings["codearts-intl"]; !ok {
 		t.Fatalf("codearts-intl section missing: %#v", settings)
+	}
+}
+
+func TestConfigCooldownDefaultsAndClamping(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+
+	cfg := LoadConfig(store)
+	if cfg.SoftCooldownSeconds != 60 || cfg.ErrCooldownSeconds != 600 ||
+		cfg.ErrThreshold != 3 || cfg.CreditCooldownSeconds != 0 ||
+		cfg.AuthCooldownSeconds != 0 || cfg.AuthCooldownMaxSeconds != 1800 {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+
+	saved, err := SaveConfig(store, map[string]any{
+		"soft_cooldown_seconds":     5,
+		"err_cooldown_seconds":      7,
+		"err_threshold":             2,
+		"credit_cooldown_seconds":   120,
+		"auth_cooldown_seconds":     30,
+		"auth_cooldown_max_seconds": 90,
+	})
+	if err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	if saved.SoftCooldownSeconds != 5 || saved.ErrCooldownSeconds != 7 ||
+		saved.ErrThreshold != 2 || saved.CreditCooldownSeconds != 120 ||
+		saved.AuthCooldownSeconds != 30 || saved.AuthCooldownMaxSeconds != 90 {
+		t.Fatalf("saved = %+v", saved)
+	}
+
+	// Out-of-range values clamp; unknown keys are ignored.
+	clamped, err := SaveConfig(store, map[string]any{
+		"soft_cooldown_seconds":     99999,
+		"err_cooldown_seconds":      -1,
+		"err_threshold":             0,
+		"credit_cooldown_seconds":   "not a number",
+		"auth_cooldown_seconds":     nil,
+		"auth_cooldown_max_seconds": 99999,
+		"unknown_key":               true,
+	})
+	if err != nil {
+		t.Fatalf("SaveConfig clamp: %v", err)
+	}
+	if clamped.SoftCooldownSeconds != 3600 {
+		t.Fatalf("soft = %v, want 3600", clamped.SoftCooldownSeconds)
+	}
+	if clamped.ErrCooldownSeconds != 0 {
+		t.Fatalf("err cooldown = %v, want 0", clamped.ErrCooldownSeconds)
+	}
+	if clamped.ErrThreshold != 1 {
+		t.Fatalf("threshold = %v, want 1", clamped.ErrThreshold)
+	}
+	if clamped.CreditCooldownSeconds != 0 {
+		t.Fatalf("credit = %v, want 0", clamped.CreditCooldownSeconds)
+	}
+	if clamped.AuthCooldownSeconds != 0 {
+		t.Fatalf("auth = %v, want 0", clamped.AuthCooldownSeconds)
+	}
+	if clamped.AuthCooldownMaxSeconds != 86400 {
+		t.Fatalf("auth max = %v, want 86400", clamped.AuthCooldownMaxSeconds)
+	}
+	if _, present := configValues(clamped)["unknown_key"]; present {
+		t.Fatal("unknown key leaked into stored config")
 	}
 }

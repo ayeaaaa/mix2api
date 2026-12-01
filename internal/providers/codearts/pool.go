@@ -670,6 +670,12 @@ func (p *Pool) expiringPriorityEnabled() bool {
 	return enabled
 }
 
+// authCooldownConfigured reports whether the operator enabled the recoverable
+// auth backoff path (auth_cooldown_seconds > 0).
+func (p *Pool) authCooldownConfigured() bool {
+	return p.cooldownConfig().auth > 0
+}
+
 // BindSession records session affinity for the next Pick. The map is bounded;
 // the oldest entries are evicted when it grows.
 func (p *Pool) BindSession(sessionKey, uid string) {
@@ -777,11 +783,12 @@ func (p *Pool) NoteSuccess(a *Account) error {
 	defer p.stateMu.Unlock()
 
 	a.mu.Lock()
-	changed := a.State.ErrCount != 0 || a.State.CoolUntil != 0 || a.State.LastError != ""
+	changed := a.State.ErrCount != 0 || a.State.CoolUntil != 0 || a.State.LastError != "" || a.authErrCount != 0
 	if changed {
 		a.State.ErrCount = 0
 		a.State.CoolUntil = 0
 		a.State.LastError = ""
+		a.authErrCount = 0
 	}
 	a.mu.Unlock()
 	if !changed {
@@ -833,6 +840,7 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 		return errors.New("codearts: pool is nil")
 	}
 	now := p.nowTime()
+	cooldowns := p.cooldownConfig()
 
 	return p.mutateState(func() {
 		a.mu.Lock()
@@ -846,14 +854,123 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 				a.State.Reason = redacted
 			}
 		case soft:
-			a.State.CoolUntil = unixSeconds(now.Add(noteSoftCooldown))
+			if cooldowns.soft > 0 {
+				a.State.CoolUntil = unixSeconds(now.Add(time.Duration(cooldowns.soft * float64(time.Second))))
+			}
 		default:
 			a.State.ErrCount++
-			if a.State.ErrCount >= noteErrThreshold {
-				a.State.CoolUntil = unixSeconds(now.Add(noteErrCooldown))
+			if a.State.ErrCount >= cooldowns.errThreshold {
+				if cooldowns.err > 0 {
+					a.State.CoolUntil = unixSeconds(now.Add(time.Duration(cooldowns.err * float64(time.Second))))
+				}
 				a.State.ErrCount = 0
 			}
 		}
+		a.mu.Unlock()
+	})
+}
+
+// cooldownConfig snapshots the operator-configured cooldown parameters under
+// the pool lock. soft/err of 0 mean "record the failure, cool nothing".
+type cooldownParameters struct {
+	soft         float64
+	err          float64
+	errThreshold int
+	credit       float64
+	auth         float64
+	authMax      float64
+}
+
+func (p *Pool) cooldownConfig() cooldownParameters {
+	if p == nil {
+		return cooldownParameters{soft: noteSoftCooldown.Seconds(), err: noteErrCooldown.Seconds(), errThreshold: noteErrThreshold, authMax: 1800}
+	}
+	p.mu.RLock()
+	cfg := p.cfg
+	p.mu.RUnlock()
+	if cfg.SoftCooldownSeconds == 0 && cfg.ErrCooldownSeconds == 0 &&
+		cfg.ErrThreshold == 0 && cfg.CreditCooldownSeconds == 0 &&
+		cfg.AuthCooldownSeconds == 0 && cfg.AuthCooldownMaxSeconds == 0 {
+		// A hand-constructed zero Config (tests, embedders) means "not
+		// configured": keep the v1 constants. A normalizeConfig-produced
+		// Config always carries soft/err/threshold defaults, so this
+		// sentinel can never mask an explicit "no cooldown" setting.
+		return cooldownParameters{
+			soft:         noteSoftCooldown.Seconds(),
+			err:          noteErrCooldown.Seconds(),
+			errThreshold: noteErrThreshold,
+			authMax:      1800,
+		}
+	}
+	return cooldownParameters{
+		soft:         cfg.SoftCooldownSeconds,
+		err:          cfg.ErrCooldownSeconds,
+		errThreshold: cfg.ErrThreshold,
+		credit:       cfg.CreditCooldownSeconds,
+		auth:         cfg.AuthCooldownSeconds,
+		authMax:      cfg.AuthCooldownMaxSeconds,
+	}
+}
+
+// NoteTimedCooldown records a failure with an explicit recoverable cooldown,
+// resetting the strike counter without disabling the account. The credit
+// exhaustion path uses it when credit_cooldown_seconds is configured.
+func (p *Pool) NoteTimedCooldown(a *Account, message string, cooldown time.Duration) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("codearts: pool is nil")
+	}
+	now := p.nowTime()
+	return p.mutateState(func() {
+		a.mu.Lock()
+		a.State.LastError = truncateRunes(redactText(message, codeartsSecretValues(a.Auth)), maxStateNoteRunes)
+		a.State.CoolUntil = unixSeconds(now.Add(cooldown))
+		a.State.ErrCount = 0
+		a.mu.Unlock()
+	})
+}
+
+// authBackoffCap bounds the exponential multiplier so the backoff stops
+// growing after a handful of consecutive auth failures.
+const authBackoffCap = 6
+
+// NoteAuthFailure records an authentication failure with exponential backoff
+// (auth_cooldown_seconds × 2^(n-1), capped at auth_cooldown_max_seconds) in
+// place of the terminal disable. The counter is runtime-only and resets on
+// NoteSuccess.
+func (p *Pool) NoteAuthFailure(a *Account, message string) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("codearts: pool is nil")
+	}
+	now := p.nowTime()
+	cooldowns := p.cooldownConfig()
+	base := time.Duration(cooldowns.auth * float64(time.Second))
+	if base <= 0 {
+		base = noteSoftCooldown
+	}
+	maximum := time.Duration(cooldowns.authMax * float64(time.Second))
+	if maximum <= 0 {
+		maximum = base
+	}
+
+	return p.mutateState(func() {
+		a.mu.Lock()
+		a.State.LastError = truncateRunes(redactText(message, codeartsSecretValues(a.Auth)), maxStateNoteRunes)
+		a.authErrCount++
+		multiplier := a.authErrCount
+		if multiplier > authBackoffCap {
+			multiplier = authBackoffCap
+		}
+		backoff := base * time.Duration(1<<uint(multiplier-1))
+		if backoff > maximum {
+			backoff = maximum
+		}
+		a.State.CoolUntil = unixSeconds(now.Add(backoff))
 		a.mu.Unlock()
 	})
 }

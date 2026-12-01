@@ -239,17 +239,30 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 			// failure kinds update state before Release so cooling is visible
 			// before another request can acquire.
 			p.pool.Release(account)
-			if markErr := account.MarkCreditExhausted(); markErr != nil {
+			if cooldowns := p.pool.cooldownConfig(); cooldowns.credit > 0 {
+				// Operator opted into a recoverable timed cooldown instead of
+				// parking the account until the next credit refresh.
+				_ = p.pool.NoteTimedCooldown(account, attemptErr.Error(),
+					time.Duration(cooldowns.credit*float64(time.Second)))
+			} else if markErr := account.MarkCreditExhausted(); markErr != nil {
 				// The account is still excluded for this request; the state
 				// write failure is not worth failing the failover over.
 				_ = markErr
 			}
 			exclude[uid] = true
 		case KindAuth:
-			// v1 notes terminal errors before releasing, so a concurrent
-			// request cannot acquire the account before it is disabled.
-			_ = p.pool.NoteError(account, attemptErr.Error(), false, true)
-			p.pool.Release(account)
+			if p.pool.authCooldownConfigured() {
+				// Operator opted into exponential backoff instead of the
+				// terminal disable: transient credential rejections stay
+				// recoverable.
+				_ = p.pool.NoteAuthFailure(account, attemptErr.Error())
+				p.pool.Release(account)
+			} else {
+				// v1 notes terminal errors before releasing, so a concurrent
+				// request cannot acquire the account before it is disabled.
+				_ = p.pool.NoteError(account, attemptErr.Error(), false, true)
+				p.pool.Release(account)
+			}
 			exclude[uid] = true
 		case KindRateLimited, KindConcurrency:
 			_ = p.pool.NoteError(account, attemptErr.Error(), true, false)
