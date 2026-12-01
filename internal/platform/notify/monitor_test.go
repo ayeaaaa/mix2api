@@ -1263,3 +1263,37 @@ func TestMonitorAttemptBackoffPreventsTickStorm(t *testing.T) {
 		t.Fatalf("analytics calls after backoff = %d, want 2", got)
 	}
 }
+
+func TestMonitorAccountAbnormalIgnoresStaleErrorCount(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+	provider := &monitorProviderStub{
+		id: "codearts", realm: "codearts",
+		accounts: []providers.NotificationAccount{
+			{UID: "stale-count", Realm: "codearts", ConsecutiveErrors: 1},
+			{UID: "active-error", Realm: "codearts", ConsecutiveErrors: 1, LastError: "upstream 500"},
+		},
+	}
+	svc := NewService(Options{
+		AccountsDir: t.TempDir(),
+		Providers:   []providers.Provider{provider},
+		QueueSize:   8,
+		Now:         func() time.Time { return now },
+	})
+	enableMonitorNotifications(t, svc, nil)
+
+	svc.CheckAccounts(context.Background())
+	events := drainMonitorEvents(t, svc)
+	abnormal := eventOfType(events, EventAccountAbnormal)
+	if abnormal == nil {
+		t.Fatalf("abnormal event missing: %#v", events)
+	}
+	if got := intField(abnormal.Data["count"]); got != 1 {
+		t.Fatalf("abnormal count = %v, want only the active error", got)
+	}
+	if !strings.Contains(abnormal.Body, "active-error") {
+		t.Fatalf("active error missing from body: %q", abnormal.Body)
+	}
+	if strings.Contains(abnormal.Body, "stale-count") {
+		t.Fatalf("cleared error count still alerted: %q", abnormal.Body)
+	}
+}

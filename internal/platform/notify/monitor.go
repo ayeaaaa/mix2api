@@ -558,7 +558,11 @@ func abnormalReasons(account providers.NotificationAccount) []string {
 	if account.Cooling {
 		reasons = append(reasons, "cooling")
 	}
-	if account.ConsecutiveErrors > 0 {
+	// A token refresh clears LastError but intentionally leaves the v1
+	// err_count scheduler history in place. Without an active error message,
+	// that counter is stale and must not keep alerting while the panel shows
+	// the account as healthy.
+	if account.ConsecutiveErrors > 0 && strings.TrimSpace(account.LastError) != "" {
 		reasons = append(reasons, "consecutive_errors")
 	}
 	return uniqueSorted(reasons)
