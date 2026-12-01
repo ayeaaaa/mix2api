@@ -32,6 +32,11 @@ Keep a Changelog and the project uses semantic versioning.
   403 `ip_blocked`，`/health` 与面板保持豁免；`trusted_proxies` 只有可信
   反代（回环默认可信）的 `X-Real-IP` / `X-Forwarded-For` 会被采信。
   设置页「入站 IP 黑名单」可编辑。
+- 新增 Claude 直连兼容（默认关闭）：`claude-opus-*` → `deepseek-v4-pro`，
+  `claude-sonnet-*` / `claude-haiku-*` → `deepseek-v4.1-flash`；响应回显真实
+  模型 ID，API Key 白名单同时接受别名和真实 ID。可选的推理档位归一化把
+  `xhigh` / `ultra` 改成 `max`，仅在模型未声明该档位时生效。设置页
+  「Claude 直连兼容」可开关。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -84,6 +89,12 @@ Keep a Changelog and the project uses semantic versioning.
   exempt. `trusted_proxies` controls whose `X-Real-IP` / `X-Forwarded-For`
   is honored (loopback is trusted by default). Editable under Settings →
   Inbound IP blacklist.
+- Claude direct compatibility (off by default): `claude-opus-*` maps to
+  `deepseek-v4-pro`, while `claude-sonnet-*` / `claude-haiku-*` map to
+  `deepseek-v4.1-flash`; responses echo the real model ID and API key
+  allow-lists accept either spelling. Optional effort normalization rewrites
+  `xhigh` / `ultra` to `max` only when the model does not declare that level.
+  Editable under Settings → Claude direct compatibility.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.

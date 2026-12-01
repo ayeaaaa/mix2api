@@ -210,7 +210,11 @@ func (s *Server) staticAPIKeyPasses(r *http.Request) bool {
 // either way keep matching a qualified request. Unrestricted keys are a no-op.
 func (s *Server) keyModelFailureForRef(r *http.Request, ref modelRef) *apiFailure {
 	entry := KeyEntryFromContext(r)
-	if entry == nil || keys.AllowsModelAny(*entry, ref.Canonical, ref.Upstream) {
+	allowed := []string{ref.Canonical, ref.Upstream}
+	if strings.TrimSpace(ref.Client) != "" {
+		allowed = append(allowed, ref.Client)
+	}
+	if entry == nil || keys.AllowsModelAny(*entry, allowed...) {
 		return nil
 	}
 	// Error text uses the client's original spelling when it survives the

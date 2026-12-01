@@ -1656,6 +1656,9 @@ func (p *Provider) normalizeChatBody(body map[string]any, model string) error {
 	}
 	reasoning := p.reasoningMetaForModel(model)
 	if settingflags.DefaultTrue(p.settingsSnapshot(), "reasoning_effort_map") {
+		if settingflags.DefaultFalse(p.settingsSnapshot(), "effort_aliases_enabled") {
+			mapChatEffortAliases(body, reasoning)
+		}
 		mapChatReasoningEffort(body, reasoning)
 	}
 	translateChatMaxTokens(body)
@@ -2344,6 +2347,51 @@ func mapChatReasoningEffort(body map[string]any, reasoning map[string]any) {
 		return
 	}
 	body[key] = replacement
+}
+
+// mapChatEffortAliases accepts Claude Desktop's xhigh/ultra vocabulary without
+// overriding a model that explicitly declares those levels. Mapping happens
+// before mapChatReasoningEffort so the normal unsupported-effort path is not
+// triggered first.
+func mapChatEffortAliases(body map[string]any, reasoning map[string]any) {
+	if body == nil || reasoning == nil {
+		return
+	}
+	key := ""
+	for _, candidate := range []string{"reasoning_effort", "reasoningEffort"} {
+		if _, exists := body[candidate]; exists {
+			key = candidate
+			break
+		}
+	}
+	if key == "" {
+		return
+	}
+	requested, ok := body[key].(string)
+	if !ok {
+		return
+	}
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	if requested != "xhigh" && requested != "ultra" {
+		return
+	}
+	efforts := chatStringList(reasoning["supportedEfforts"])
+	if len(efforts) == 0 {
+		return
+	}
+	hasMax := false
+	for _, effort := range efforts {
+		if strings.EqualFold(effort, requested) {
+			return
+		}
+		if strings.EqualFold(effort, "max") {
+			hasMax = true
+		}
+	}
+	if !hasMax {
+		return
+	}
+	body[key] = "max"
 }
 
 func chatFallbackEffort(reasoning map[string]any) string {

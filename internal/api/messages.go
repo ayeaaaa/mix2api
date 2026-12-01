@@ -638,7 +638,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicError(w, failure.Status, failure.Message, "invalid_request_error", time.Time{})
 		return
 	}
-	if ref.Qualified {
+	ref = s.applyClientModelAlias(ref)
+	if ref.Qualified || ref.Alias {
 		payload["model"] = ref.Upstream
 	}
 	chat, err := messagesToChatWithDefault(payload, s.defaultMaxOutputTokens)

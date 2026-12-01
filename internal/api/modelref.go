@@ -13,6 +13,11 @@ type modelRef struct {
 	Upstream  string
 	Canonical string
 	Qualified bool
+
+	// Client is the original client spelling when a compatibility alias
+	// (claude-*) was resolved; it lets the key allow-list accept either name.
+	Client string
+	Alias  bool
 }
 
 // parseModelRef splits raw at the first slash. The candidate exit is matched
@@ -51,6 +56,9 @@ func canonicalModelID(exit, upstream string) string {
 
 // Requested returns the model ID the client asked for.
 func (r modelRef) Requested() string {
+	if r.Alias {
+		return r.Canonical
+	}
 	if r.Qualified {
 		return r.Canonical
 	}
