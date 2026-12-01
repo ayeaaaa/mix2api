@@ -2617,6 +2617,11 @@ func TestChatPrefixSessionAffinityWithoutHeader(t *testing.T) {
 	}
 
 	calls := fake.snapshot()
+	for _, call := range calls {
+		var body map[string]any
+		_ = json.Unmarshal(call.Body, &body)
+		t.Logf("DEBUG call model=%q", metaText(body["model"]))
+	}
 	if len(calls) != 2 {
 		t.Fatalf("upstream calls = %d, want 2", len(calls))
 	}
@@ -3357,5 +3362,56 @@ func TestChatModelFallbackAutoFreeFirst(t *testing.T) {
 	defer stream.Close()
 	if usage := chatStreamUsage(t, stream); usage.Model != "hy3" {
 		t.Fatalf("auto fallback model = %q, want free hy3 first", usage.Model)
+	}
+}
+
+func TestChatModelFallbackDoesNotCycle(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "fallback-cycle-a", realmIntl, map[string]any{"product": productDesktop})
+	writeChatAccount(t, dir, "fallback-cycle-b", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"model_fallback": map[string]any{
+			"enabled": true,
+			"chains": map[string]any{
+				"deepseek-v4.1-flash": []any{"glm-5.3"},
+				"glm-5.3":             []any{"deepseek-v4.1-flash"},
+			},
+		},
+	})
+	fake := modelFallbackFake(t, "")
+	provider.chatBaseURL = newChatTestServer(t, fake).URL
+	// Advance the pool clock past the 60s model cooldown between attempts so
+	// the old implementation can be caught revisiting a model in a cycle.
+	var ticks int64
+	pool := provider.Pool()
+	pool.mu.Lock()
+	pool.now = func() time.Time {
+		ticks++
+		return time.Now().Add(time.Duration(ticks) * 2 * time.Minute)
+	}
+	pool.mu.Unlock()
+	if _, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})); err == nil {
+		t.Fatal("cycling fallback unexpectedly succeeded")
+	}
+	calls := fake.snapshot()
+	if len(calls) != 4 {
+		t.Fatalf("calls = %d, want two accounts x original+one fallback (no cycle)", len(calls))
+	}
+	order := []string{}
+	for _, call := range calls {
+		var body map[string]any
+		if err := json.Unmarshal(call.Body, &body); err != nil {
+			t.Fatalf("decode call body: %v", err)
+		}
+		model := strings.ToLower(metaText(body["model"]))
+		if len(order) == 0 || order[len(order)-1] != model {
+			order = append(order, model)
+		}
+	}
+	if len(order) != 2 {
+		t.Fatalf("fallback model order = %v, want original then one fallback", order)
 	}
 }
