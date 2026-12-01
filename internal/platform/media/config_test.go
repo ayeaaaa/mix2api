@@ -9,7 +9,7 @@ import (
 
 func TestMediaConfigDefaultsAndValidation(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"media":{"enabled":"yes","realm":"bogus","identity":"robot","image_max_per_minute":0,"video_max_seconds":999,"daily_credits_per_key":-1,"video_concurrency":100}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"media":{"enabled":"yes","realm":"bogus","identity":"robot","image_max_per_minute":0,"video_max_seconds":999,"daily_credits_per_key":-1,"video_concurrency":100,"strip_watermark_enabled":"yes"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Load(dir)
@@ -22,9 +22,10 @@ func TestMediaConfigDefaultsAndValidation(t *testing.T) {
 		"enabled": true, "realm": "intl", "identity": "cli",
 		"image_max_per_minute": 12, "video_max_seconds": 30,
 		"daily_credits_per_key": 500, "video_concurrency": 4,
+		"strip_watermark_enabled": true,
 	}}, nil)
 	if !stored.Enabled || stored.Realm != "intl" || stored.Identity != "cli" || stored.ImageMaxPerMinute != 12 ||
-		stored.VideoMaxSeconds != 30 || stored.DailyCreditsPerKey != 500 || stored.VideoConcurrency != 4 {
+		stored.VideoMaxSeconds != 30 || stored.DailyCreditsPerKey != 500 || stored.VideoConcurrency != 4 || !stored.StripWatermark {
 		t.Fatalf("stored config = %#v", stored)
 	}
 
@@ -41,13 +42,14 @@ func TestMediaConfigDefaultsAndValidation(t *testing.T) {
 		{"video_concurrency": 9},
 		{"daily_credits_per_key": 100001},
 		{"video_concurrency": 1.5},
+		{"strip_watermark_enabled": "yes"},
 	} {
 		if _, err := ValidatePatch(patch); err == nil {
 			t.Fatalf("patch %#v accepted", patch)
 		}
 	}
-	clean, err := ValidatePatch(map[string]any{"enabled": true, "realm": "intl", "video_concurrency": 8})
-	if err != nil || clean["video_concurrency"] != 8 {
+	clean, err := ValidatePatch(map[string]any{"enabled": true, "realm": "intl", "video_concurrency": 8, "strip_watermark_enabled": true})
+	if err != nil || clean["video_concurrency"] != 8 || clean["strip_watermark_enabled"] != true {
 		t.Fatalf("valid patch = %#v err=%v", clean, err)
 	}
 

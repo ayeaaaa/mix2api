@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,6 +46,9 @@ func (h *MediaHandlers) Register(mux *http.ServeMux) {
 	}
 	for _, path := range []string{"/v1/images/edits", "/images/edits"} {
 		mux.Handle(path, gate(h.handleImage(true)))
+	}
+	for _, path := range []string{"/v1/images/strip-watermark", "/images/strip-watermark"} {
+		mux.Handle(path, gate(h.handleStripWatermark))
 	}
 	for _, path := range []string{"/v1/videos", "/videos"} {
 		mux.Handle(path, gate(h.handleVideoSubmit))
@@ -110,6 +114,74 @@ func (h *MediaHandlers) handleImage(edit bool) http.HandlerFunc {
 		}
 		writeJSONResponse(w, http.StatusOK, response)
 	}
+}
+
+func (h *MediaHandlers) handleStripWatermark(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeV1Error(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
+		return
+	}
+	if !h.Service.Config().StripWatermark {
+		http.NotFound(w, r)
+		return
+	}
+	payload, failure := readMediaPayload(w, r, h.server.mediaPayloadLimit())
+	if failure != nil {
+		writeFailure(w, failure)
+		return
+	}
+	raw := strings.TrimSpace(stringPayload(payload, "image"))
+	if raw == "" {
+		raw = strings.TrimSpace(stringPayload(payload, "b64_json"))
+	}
+	data, failure := decodeWatermarkImage(raw)
+	if failure != nil {
+		writeFailure(w, failure)
+		return
+	}
+	out, result, err := media.StripBottomWhitePNG(data)
+	if err != nil {
+		switch {
+		case errors.Is(err, media.ErrNotPNG):
+			writeV1Error(w, http.StatusBadRequest, "invalid_request_error", "image must be a PNG")
+		case errors.Is(err, media.ErrImageTooLarge):
+			writeV1Error(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "image dimensions exceed the local limit")
+		default:
+			writeV1Error(w, http.StatusBadRequest, "invalid_request_error", "could not process PNG")
+		}
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"created":      time.Now().Unix(),
+		"mime_type":    "image/png",
+		"image":        "data:image/png;base64," + base64.StdEncoding.EncodeToString(out),
+		"width":        result.Width,
+		"height":       result.Height,
+		"cropped_rows": result.CroppedRows,
+	})
+}
+
+func decodeWatermarkImage(raw string) ([]byte, *apiFailure) {
+	if raw == "" {
+		return nil, localFailure(http.StatusBadRequest, "image is required (data:image/png;base64,... or base64)")
+	}
+	encoded := raw
+	if strings.HasPrefix(strings.ToLower(encoded), "data:") {
+		comma := strings.IndexByte(encoded, ',')
+		if comma < 0 {
+			return nil, localFailure(http.StatusBadRequest, "invalid image data URL")
+		}
+		header := strings.ToLower(strings.TrimSpace(encoded[:comma]))
+		if !strings.Contains(header, "image/png") {
+			return nil, localFailure(http.StatusBadRequest, "image must be a PNG")
+		}
+		encoded = encoded[comma+1:]
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return nil, localFailure(http.StatusBadRequest, "image is not valid base64")
+	}
+	return data, nil
 }
 
 func (h *MediaHandlers) handleVideoSubmit(w http.ResponseWriter, r *http.Request) {

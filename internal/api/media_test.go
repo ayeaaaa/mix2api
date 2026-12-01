@@ -1,10 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -740,5 +745,69 @@ func TestReloadedJSONNumberSeconds(t *testing.T) {
 	body := decodeBody(t, rec)
 	if body["seconds"] != "10" {
 		t.Fatalf("seconds = %#v", body["seconds"])
+	}
+}
+
+func watermarkTestPNG(t *testing.T, width, height, whiteBottom int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			if y >= height-whiteBottom {
+				img.SetNRGBA(x, y, color.NRGBA{255, 255, 255, 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{20, 40, 60, 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestStripWatermarkEndpoint(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.StripWatermark = true
+	fixture := newMediaFixture(t, cfg, nil)
+	data := watermarkTestPNG(t, 12, 20, 6)
+	payload, _ := json.Marshal(map[string]any{
+		"image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(data),
+	})
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/strip-watermark", string(payload), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body)
+	}
+	body := decodeBody(t, rec)
+	if fmt.Sprint(body["width"]) != "12" || fmt.Sprint(body["height"]) != "14" || fmt.Sprint(body["cropped_rows"]) != "6" {
+		t.Fatalf("body = %#v", body)
+	}
+	imageText, _ := body["image"].(string)
+	if !strings.HasPrefix(imageText, "data:image/png;base64,") {
+		t.Fatalf("image = %q", imageText)
+	}
+	if len(fixture.Provider.opened()) != 0 {
+		t.Fatal("watermark request reached a provider")
+	}
+}
+
+func TestStripWatermarkEndpointDisabled(t *testing.T) {
+	fixture := newMediaFixture(t, media.DefaultConfig(), nil)
+	payload, _ := json.Marshal(map[string]any{"image": "aGk="})
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/strip-watermark", string(payload), nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("disabled status=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestStripWatermarkEndpointRejectsNonPNG(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.StripWatermark = true
+	fixture := newMediaFixture(t, cfg, nil)
+	payload, _ := json.Marshal(map[string]any{"image": base64.StdEncoding.EncodeToString([]byte("not a png"))})
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/strip-watermark", string(payload), nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-png status=%d body=%s", rec.Code, rec.Body)
 	}
 }

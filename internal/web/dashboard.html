@@ -3044,6 +3044,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     'Claude 兼容设置已保存': 'Claude compatibility settings saved',
     '累计积分额度': 'Cumulative credit limit',
     '积分上限': 'Credit cap',
+    '开启图片去水印（仅 PNG，本地裁底部纯白）': 'Enable image watermark strip (PNG only, crops bottom white margin locally)',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3837,6 +3838,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "Claude 兼容设置已保存": "Claude 相容設定已儲存",
     "累计积分额度": "累計積分額度",
     "积分上限": "積分上限",
+    "开启图片去水印（仅 PNG，本地裁底部纯白）": "啟用圖片去浮水印（僅 PNG，本機裁底部純白）",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -6730,6 +6732,10 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:58px">
           <input id="setMediaEnabled" type="checkbox" style="width:16px;height:16px">
           开启生图 / 生视频路由
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:58px">
+          <input id="setMediaStripWatermark" type="checkbox" style="width:16px;height:16px">
+          开启图片去水印（仅 PNG，本地裁底部纯白）
         </label>
         <div style="min-width:150px">
           <div style="font-size:12px;color:var(--dim);margin-bottom:4px">媒体出口</div>
@@ -17918,6 +17924,8 @@ function applyMediaSettings(media){
   const cfg = media || {};
   const enabled = document.getElementById('setMediaEnabled');
   if(enabled) enabled.checked = cfg.enabled === true;
+  const strip = document.getElementById('setMediaStripWatermark');
+  if(strip) strip.checked = cfg.strip_watermark_enabled === true;
   const realm = document.getElementById('setMediaRealm');
   if(realm && cfg.realm) realm.value = cfg.realm;
   const identity = document.getElementById('setMediaIdentity');
@@ -17946,6 +17954,7 @@ async function saveMediaConfig(btn){
   const payload = {
     media: {
       enabled: !!(document.getElementById('setMediaEnabled') || {}).checked,
+      strip_watermark_enabled: !!(document.getElementById('setMediaStripWatermark') || {}).checked,
       realm: (document.getElementById('setMediaRealm') || {}).value || 'cn',
       identity: (document.getElementById('setMediaIdentity') || {}).value || 'desktop',
       image_max_per_minute: num('setMediaImageRate', 6),

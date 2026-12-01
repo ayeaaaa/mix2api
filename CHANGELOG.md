@@ -40,6 +40,10 @@ Keep a Changelog and the project uses semantic versioning.
 - 新增 Key 累计积分额度：`credit_limit` 按 Key 汇总用量流水中的
   `credit`，达到上限后在并发槽之前返回 403 `permission_error`；默认 0
   （不限），用量统计失败时放行。API Key 编辑卡可设置。
+- 新增本地图片去水印端点 `POST /v1/images/strip-watermark`（默认关闭）：
+  仅接受 PNG，本地裁掉底部纯白留白，不调用上游、不消耗积分；支持
+  `data:image/png;base64,...` 或裸 base64，返回裁剪后的 PNG 与尺寸。
+  设置页「媒体能力」可开启。
 - CodeArts 连接层错误（传输失败与 502/503/504 egress）只换号并记录
   `last_error`，不再给账号打冷却或连错计数；一次网络抖动不再冻结整池。
 - CodeArts 模型权限类错误（TM.000010051 / 未注册 / 福利未领取）只标记
@@ -103,6 +107,11 @@ Keep a Changelog and the project uses semantic versioning.
   403 `permission_error` before taking a concurrency slot once the budget is
   reached. Zero (the default) means unlimited; usage read failures fail open.
   Editable in the API key card.
+- Local image watermark strip endpoint `POST /v1/images/strip-watermark`
+  (off by default): PNG only, crops trailing opaque-white rows locally with
+  no upstream call and no credit spend. Accepts a
+  `data:image/png;base64,...` URL or bare base64 and returns the cropped PNG
+  plus dimensions. Editable under Settings → Media.
 - CodeArts connection-layer failures (transport errors and egress-marked
   502/503/504) now rotate accounts with only a `last_error` note instead of a
   cooldown or strike; one network blip no longer parks the pool.
