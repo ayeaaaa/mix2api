@@ -2567,6 +2567,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '停用': 'Disabled',
     '正常': 'Healthy',
     '冷却中': 'Cooling down',
+    '模型受限': 'Model restricted',
     '已停用': 'Disabled',
     '已签到': 'Checked in',
     '清冷却': 'Clear cooldown',
@@ -3793,6 +3794,7 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '端口必须是整数': 'Port must be an integer'
   };
   var HANT_PHRASES = {
+    "模型受限": "模型受限",
     "API 等价花费": "API 等價花費",
     "API 等价": "API 等價",
     " · 周期已过": " · 週期已過",
@@ -10017,6 +10019,11 @@ function renderCodeartsAccounts(r, realm){
       status = '<span class="badge warn mini">限额</span>'
         + '<div style="font-size:11px;color:var(--dim)">'
         + escapeHtml(guardLabels[a.guard] || a.guard) + ' 已达阈值</div>';
+    }
+    if(a.model_unusable && a.model_unusable.length){
+      const modelList = a.model_unusable
+        .map(x => ((x.model || '') + ': ' + (x.reason || ''))).join('\n');
+      status += ' <span class="badge warn mini" title="' + escapeHtml(modelList) + '">模型受限</span>';
     }
     const token = escapeHtml((a.token_remaining || "—") + (a.expires_at ? " · " + a.expires_at : ""));
     const credits = (a.credits && a.credits.remain != null)

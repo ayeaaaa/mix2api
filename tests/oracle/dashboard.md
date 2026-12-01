@@ -16,7 +16,7 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `d5aca2189312c911b440788fb51ee8bdab6b6f7b6ea4b5bab725f8ed8b5d6f14` |
+| v2 SHA-256 | `e860fcd511fa7a12a428ea0c8d87a8d44a3659911ddc61532998f350082422b5` |
 | v1 size | 1,284,387 bytes |
 | v2 size | 1,489,476 bytes |
 | Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |

@@ -171,6 +171,9 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 				transport.NoteEgressSuccess(account.ProxyURL())
 			}
 			_ = p.pool.NoteSuccess(account)
+			// The account just served this model: any earlier per-model
+			// conclusion is stale.
+			account.MarkModelUsable(build.Model)
 			boundUID, _ := account.currentUID()
 			if s, ok := stream.(*CodeArtsStream); ok {
 				s.affinity = route.Diagnostics(policy, boundUID)
@@ -197,6 +200,18 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 		}
 		if egressBackoff && apiErr.Egress {
 			transport.NoteEgressTransient(account.ProxyURL())
+		}
+
+		// A model-permission rejection is a fact about this (account, model)
+		// pair, not the account: mark the pair and rotate without touching
+		// account-wide state. It is checked before the egress branch because
+		// the upstream sometimes wraps these business errors in 502/503.
+		if reason := codeArtsModelUnavailableReason(attemptErr); reason != "" {
+			account.MarkModelUnusable(build.Model, reason, modelUnusableTTL, p.nowTime())
+			p.pool.Release(account)
+			exclude[uid] = true
+			lastErr = attemptErr
+			continue
 		}
 
 		// Connection-layer failures (transport errors and egress-marked
@@ -272,7 +287,7 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 			Message: allCreditsExhaustedMessage,
 		}
 	}
-	return nil, p.noAccountError()
+	return nil, p.noAccountError(build.Model)
 }
 
 // openChatAccount performs one selected account's request. The caller owns the
@@ -446,6 +461,31 @@ func isCodeArtsModelIDError(err error) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(apiErr.Message), "inferhub.002002009")
+}
+
+// codeArtsModelUnavailableReason classifies an upstream failure as "this
+// account cannot call this model" and returns the human reason; anything
+// else returns "". These conclusions are per (account, model): recording them
+// as account-level errors would cool the whole pool for one model's denial.
+func codeArtsModelUnavailableReason(err error) string {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return ""
+	}
+	message := strings.ToLower(apiErr.Message)
+	switch {
+	case strings.Contains(message, "tm.000010051") ||
+		strings.Contains(apiErr.Message, "无权调用该模型"):
+		return "当前账号无权调用该模型"
+	case strings.Contains(message, "inferhub.002002009") ||
+		strings.Contains(message, "not registered"):
+		return "模型未在当前账号注册"
+	case strings.Contains(message, "4004.200") ||
+		strings.Contains(message, "benefit not found"):
+		return "限时福利未领取或已过期"
+	default:
+		return ""
+	}
 }
 
 // sendChatAttempt sends one POST, classifies non-2xx responses, and preflights
@@ -1842,7 +1882,7 @@ func (p *Provider) allKnownCreditsExhausted() bool {
 
 // noAccountError builds v1's readable no-account explanation with at most two
 // account reasons. The generic API maps it to v1's 502, not 503.
-func (p *Provider) noAccountError() error {
+func (p *Provider) noAccountError(model string) error {
 	now := p.pool.nowTime()
 	reasons := make([]string, 0, 2)
 	for _, account := range p.pool.Accounts() {
@@ -1855,6 +1895,7 @@ func (p *Provider) noAccountError() error {
 		disabled := account.State.Disabled || account.State.ManualDisabled
 		credit := account.creditExhaustedLocked()
 		cooling := !disabled && !credit && account.State.CoolUntil > unixSeconds(now)
+		modelReason, modelBlocked := account.modelUnusableLocked(model, now)
 		reason := account.State.Reason
 		if reason == "" {
 			reason = account.State.LastError
@@ -1872,6 +1913,8 @@ func (p *Provider) noAccountError() error {
 			reasons = append(reasons, nickname+" 已停用："+reason)
 		case credit:
 			reasons = append(reasons, nickname+" 积分已耗尽")
+		case modelBlocked:
+			reasons = append(reasons, nickname+" 无此模型权限："+modelReason)
 		case cooling:
 			if strings.TrimSpace(lastError) == "" {
 				lastError = "稍后重试"

@@ -28,6 +28,11 @@ const (
 	noteSoftCooldown = 60 * time.Second
 	noteErrThreshold = 3
 	noteErrCooldown  = 600 * time.Second
+
+	// modelUnusableTTL bounds a recorded (account, model) "cannot call"
+	// conclusion: after it expires (or the account restarts) the pair is
+	// retried, so package and benefit rotation heal themselves.
+	modelUnusableTTL = 30 * time.Minute
 )
 
 var (
@@ -516,6 +521,9 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 				!selection.healthy || selection.guard != "" || selection.active >= selection.max {
 				continue
 			}
+			if selection.modelUnusableReason != "" {
+				continue
+			}
 			if egressEnabled && !transport.EgressAllowed(account.ProxyURL()) {
 				continue
 			}
@@ -557,6 +565,9 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 	// v1 uses `capable or candidates`: capability narrows the set only when at
 	// least one eligible candidate claims the model. Otherwise every candidate is
 	// eligible, keeping an unknown or stale catalog from taking the pool offline.
+	// A recorded model-unusable conclusion excludes that (account, model) pair;
+	// when the upstream has rejected every catalog-capable account for the
+	// model there is nothing to fall back to — return instead of retrying.
 	selected := candidates
 	capable := make([]candidate, 0, len(candidates))
 	for _, item := range candidates {
@@ -565,7 +576,17 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 		}
 	}
 	if len(capable) > 0 {
-		selected = capable
+		usable := make([]candidate, 0, len(capable))
+		for _, item := range capable {
+			if _, blocked := item.account.ModelUnusable(model, now); !blocked {
+				usable = append(usable, item)
+			}
+		}
+		if len(usable) > 0 {
+			selected = usable
+		} else {
+			return nil, ErrNoAccount
+		}
 	}
 	if egressEnabled {
 		filtered := make([]candidate, 0, len(selected))
