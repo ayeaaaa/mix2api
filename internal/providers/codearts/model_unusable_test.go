@@ -143,23 +143,53 @@ func TestModelUnusableAllAccountsExcluded(t *testing.T) {
 	}
 }
 
-// A model missing from the account catalog keeps the candidate fallback: the
-// request still dispatches (and here the upstream confirms it works).
+// A model missing from every account catalog keeps the v1 candidate fallback:
+// capability narrows the pool only when some catalog claims the model, so the
+// request still dispatches even though no catalog lists it.
 func TestModelUnusableKeepsCatalogFallback(t *testing.T) {
 	fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
 		t5WriteSuccess(w)
 	})
-	provider, accounts := newT5Provider(t, "u1")
-	// GLM-5.2 is in the catalog; mark a model the catalog never lists.
-	accounts["u1"].MarkModelUnusable("GLM-5.3-Flash", "当前账号无权调用该模型", modelUnusableTTL, time.Now())
+	provider, _ := newT5Provider(t, "u1")
+	// The t5 fixture catalog lists GLM-5.2 / GLM-5.3-Flash / Qwen3-VL-235B;
+	// DeepSeek-V4.1-Flash is in none of them, so the unavailability table has
+	// nothing to say and the candidate fallback must apply.
 	stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
-		"model":    "Qwen3-VL-235B",
+		"model":    "DeepSeek-V4.1-Flash",
 		"messages": t5Messages(t5UserMessage("hi")),
 	}, ""))
 	if err != nil {
 		t.Fatalf("OpenChat: %v", err)
 	}
 	_ = t5CollectFrames(t, stream)
+	if fake.callCount() != 1 {
+		t.Fatalf("calls = %d, want 1", fake.callCount())
+	}
+}
+
+// A successful call must clear a mark recorded concurrently by another
+// request while this one was already in flight — the race the success-branch
+// MarkModelUsable exists for.
+func TestModelUnusableClearedByConcurrentSuccess(t *testing.T) {
+	var accounts map[string]*Account
+	fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+		// Another request hits the permission error and marks the pair while
+		// this request is already talking to the upstream.
+		accounts["u1"].MarkModelUnusable("GLM-5.2", "当前账号无权调用该模型", modelUnusableTTL, time.Now())
+		t5WriteSuccess(w)
+	})
+	provider, accounts := newT5Provider(t, "u1")
+	stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+		"model":    "GLM-5.2",
+		"messages": t5Messages(t5UserMessage("hi")),
+	}, ""))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	_ = t5CollectFrames(t, stream)
+	if reason, ok := accounts["u1"].ModelUnusable("glm-5.2", time.Now()); ok {
+		t.Fatalf("concurrent mark survived the success: %q", reason)
+	}
 	if fake.callCount() != 1 {
 		t.Fatalf("calls = %d, want 1", fake.callCount())
 	}

@@ -373,8 +373,6 @@ func (a *Account) expiringCreditRemainLocked() float64 {
 	return value
 }
 
-// HasModel mirrors v1: an unknown/empty catalog or empty requested model is
-// accepted, otherwise the model id must be present case-insensitively.
 // modelUnavailability is one recorded (model -> conclusion) pair from the
 // upstream explicitly rejecting this account for that model.
 type modelUnavailability struct {
@@ -469,6 +467,8 @@ func (a *Account) modelUnusableSnapshotLocked(now time.Time) []map[string]any {
 	return out
 }
 
+// HasModel mirrors v1: an unknown/empty catalog or empty requested model is
+// accepted, otherwise the model id must be present case-insensitively.
 func (a *Account) HasModel(model string) bool {
 	if a == nil {
 		return false
