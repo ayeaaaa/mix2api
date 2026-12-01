@@ -73,6 +73,10 @@ type APIError struct {
 	// repeat it.
 	Rescueable bool
 
+	// QuotaCapped marks a 6004 model-quota exhaustion, which is the trigger
+	// for the opt-in model fallback chain.
+	QuotaCapped bool
+
 	// RetryAfter and ResetAt are set for rate limits when the upstream names a
 	// recovery clock. They are advisory and not part of providers.HTTPError.
 	RetryAfter time.Duration

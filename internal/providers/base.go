@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -58,6 +59,12 @@ type ChatRequest struct {
 	// AllowedAccounts is the API key's account allow-list. An empty list means
 	// every account; providers exclude non-listed accounts from dispatch.
 	AllowedAccounts []string
+
+	// AllowedModels is the API key's model allow-list (wildcards allowed). An
+	// empty list means every model. Providers that substitute a different
+	// model internally (for example a quota fallback chain) must check the
+	// replacement against this list.
+	AllowedModels []string
 }
 
 // ChatStream is a provider-owned stream of response bytes.
@@ -161,4 +168,28 @@ type Provider interface {
 	// Jobs returns background jobs the core should schedule. Implementations
 	// may return nil.
 	Jobs() []scheduler.Job
+}
+
+// ModelAllowed reports whether an API key's model allow-list permits model.
+// An empty list is unrestricted; blank models never match a restricted list.
+// Patterns use the same shell-style wildcards as the panel (path.Match), and
+// matching is case-insensitive.
+func ModelAllowed(patterns []string, model string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	name := strings.ToLower(strings.TrimSpace(model))
+	if name == "" {
+		return false
+	}
+	for _, pattern := range patterns {
+		pattern = strings.ToLower(strings.TrimSpace(pattern))
+		if pattern == "" {
+			continue
+		}
+		if ok, err := path.Match(pattern, name); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }

@@ -741,6 +741,7 @@ func (s *Server) serveMessagesRequest(w http.ResponseWriter, r *http.Request, pa
 		SessionKey:         request.sessionKey,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
+		AllowedModels:      keyAllowedModels(r),
 	}
 	// The provider payload and ChatRequest above carry the upstream ID. Output
 	// helpers must echo the canonical requested ID instead of an upstream alias.

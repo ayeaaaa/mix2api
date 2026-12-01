@@ -219,6 +219,16 @@ func (p *Provider) openChat(
 	cfg Config,
 	allowFallback bool,
 ) (providers.ChatStream, error) {
+	return p.openChatDepth(ctx, req, cfg, allowFallback, 0)
+}
+
+func (p *Provider) openChatDepth(
+	ctx context.Context,
+	req providers.ChatRequest,
+	cfg Config,
+	allowFallback bool,
+	depth int,
+) (providers.ChatStream, error) {
 	pool := p.Pool()
 	if pool == nil {
 		return nil, newAPIError(KindUnavailable, http.StatusServiceUnavailable, "WorkBuddy account pool is unavailable")
@@ -277,6 +287,7 @@ func (p *Provider) openChat(
 	}
 	var lastErr error
 	var bestRate *APIError
+	sawQuotaCap := false
 	sawTransient := false
 	retriedTransient := false
 	preferPaid := false
@@ -398,6 +409,7 @@ func (p *Provider) openChat(
 				sawTransient = true
 			}
 			if apiErr.Kind == KindRateLimited {
+				sawQuotaCap = sawQuotaCap || apiErr.QuotaCapped
 				bestRate = shorterRateError(bestRate, apiErr)
 			}
 			if apiErr.Kind != KindInvalid && req.SessionKey != "" {
@@ -443,6 +455,21 @@ func (p *Provider) openChat(
 	}
 
 	primaryErr := p.finalChatError(lastErr, bestRate, model, pool)
+	// finalChatError may replace the 6004 error with the pool's admission
+	// window, so remember the quota marker separately.
+	if depth < maxModelFallbackHops && sawQuotaCap {
+		fallback := p.modelFallbackConfig(settings)
+		if fallback.Enabled {
+			visited := map[string]bool{strings.ToLower(model): true}
+			for _, candidate := range p.fallbackCandidates(model, fallback, visited, req.AllowedModels) {
+				next := req
+				next.Model = candidate
+				if stream, err := p.openChatDepth(ctx, next, cfg, false, depth+1); err == nil {
+					return stream, nil
+				}
+			}
+		}
+	}
 	if allowFallback && p.shouldRealmFallback(req, model, primaryErr, cfg) {
 		peer := p.Peer()
 		peerCfg := peer.refreshChatConfig()
@@ -883,6 +910,7 @@ func (p *Provider) chatRateLimitError(bodyText, retryAfterHeader, safeMessage st
 	}
 	apiErr := newAPIError(KindRateLimited, http.StatusTooManyRequests, safeMessage)
 	apiErr.ModelScoped = !accountScoped
+	apiErr.QuotaCapped = chatBodyHasQuotaCap(bodyText)
 	apiErr.RetryAfter = wait
 	apiErr.ResetAt = resetAt
 	if apiErr.ResetAt.IsZero() {

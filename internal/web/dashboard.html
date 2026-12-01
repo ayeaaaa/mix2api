@@ -3025,6 +3025,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '风控连坐暂停（未支持）': 'Restriction hold (unsupported)',
     '探针、退避、超时、并发、粘滞键和风控兼容项。': 'Probes, backoff, timeouts, concurrency, sticky keys, and restriction compatibility.',
     'WorkBuddy 免费模型遇到限流或额度耗尽（如 429/6004）且当前是免费账号时，后续尝试改为同一模型的付费账号；不会替换模型 ID。默认关闭。': 'When a WorkBuddy free model is throttled or its quota is exhausted (for example 429/6004) on a free account, later attempts switch to a paid account for the same model. The model ID is never substituted. Off by default.',
+    '模型 6004 逐级降级': 'Model 6004 fallback chain',
+    '模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。': 'When a model hits the upstream 6004 quota cap, retry on another model using a manual chain or auto free-first fallback; at most 3 hops per request, respecting the API key model allow-list. Off by default.',
+    '注意：自动链可能回退到付费模型并消耗真实积分。': 'Note: the auto chain may fall back to a paid model and spend real credits.',
+    '启用模型降级': 'Enable model fallback',
+    '自动链：先免费模型，再其余可用模型': 'Auto chain: free models first, then the rest',
+    '手工链（每行：原模型=备选1,备选2）': 'Manual chains (one per line: source=target1,target2)',
+    '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
     '已启用：免费模型耗尽后同模型改走付费账号': 'On: free-model exhaustion switches to a paid account for the same model',
@@ -3801,6 +3808,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
   };
   var HANT_PHRASES = {
     "模型受限": "模型受限",
+    "模型 6004 逐级降级": "模型 6004 逐級降級",
+    "启用模型降级": "啟用模型降級",
+    "自动链：先免费模型，再其余可用模型": "自動鏈：先免費模型，再其餘可用模型",
+    "手工链（每行：原模型=备选1,备选2）": "手工鏈（每行：原模型=備選1,備選2）",
+    "保存模型降级": "儲存模型降級",
+    "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
+    "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
     "软冷却（秒，0 不冷却）": "軟冷卻（秒，0 不冷卻）",
     "连错冷却（秒）": "連錯冷卻（秒）",
     "连错阈值（次）": "連錯閾值（次）",
@@ -7683,6 +7697,37 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
             </label>
             <button onclick="saveCreditFallback(this)">保存</button>
           </div>
+        </div>
+      </section>
+
+      <section data-cat="models">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">模型 6004 逐级降级 <em id="setModelFallbackState"></em></h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。
+          </div>
+          <div style="font-size:12px;color:var(--warn);margin-top:4px">
+            注意：自动链可能回退到付费模型并消耗真实积分。
+          </div>
+        </div>
+        <div style="display:grid;gap:10px">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+            <input id="setModelFallbackEnabled" type="checkbox" style="width:16px;height:16px">
+            启用模型降级
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px">
+            <input id="setModelFallbackAuto" type="checkbox" style="width:16px;height:16px">
+            自动链：先免费模型，再其余可用模型
+          </label>
+          <div>
+            <div style="font-size:12px;color:var(--dim);margin-bottom:4px">手工链（每行：原模型=备选1,备选2）</div>
+            <textarea id="setModelFallbackChains" rows="4" spellcheck="false" placeholder="deepseek-v4.1-flash=glm-5.3,hy3"
+                      style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit;font-family:var(--mono,monospace);resize:vertical"></textarea>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
+          <button onclick="saveModelFallback(this)">保存模型降级</button>
+          <span id="setModelFallbackHint" style="font-size:12px;color:var(--dim)"></span>
         </div>
       </section>
 
@@ -18402,6 +18447,24 @@ async function loadSettings(showToast){
 
     const autoSwitch = data.auto_switch_product === true;
       const creditFallback = data.free_model_credit_fallback === true;
+      const modelFallback = data.model_fallback || {};
+      const fallbackEnabled = document.getElementById('setModelFallbackEnabled');
+      if(fallbackEnabled) fallbackEnabled.checked = modelFallback.enabled === true;
+      const fallbackAuto = document.getElementById('setModelFallbackAuto');
+      if(fallbackAuto) fallbackAuto.checked = modelFallback.auto_chain === true;
+      const fallbackChains = document.getElementById('setModelFallbackChains');
+      if(fallbackChains){
+        const lines = [];
+        Object.keys(modelFallback.chains || {}).sort().forEach(function(src){
+          lines.push(src + '=' + (modelFallback.chains[src] || []).join(','));
+        });
+        fallbackChains.value = lines.join('\n');
+      }
+      const fallbackState = document.getElementById('setModelFallbackState');
+      if(fallbackState){
+        fallbackState.textContent = modelFallback.enabled === true ? '(已启用)' : '(未启用)';
+        fallbackState.style.color = modelFallback.enabled === true ? 'var(--accent2)' : 'var(--dim)';
+      }
       const anthropicMsg = data.enable_anthropic_messages === true;
       const filterModelsByKey = data.filter_models_by_key === true;
       const reasoningEffortMap = data.reasoning_effort_map !== false;
@@ -19342,6 +19405,33 @@ async function saveCreditFallback(btn){
   } catch(e) {
     toast('保存失败: ' + e.message, 'bad');
   } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function saveModelFallback(btn){
+  const enabled = !!(document.getElementById('setModelFallbackEnabled') || {}).checked;
+  const auto = !!(document.getElementById('setModelFallbackAuto') || {}).checked;
+  const raw = String((document.getElementById('setModelFallbackChains') || {}).value || '');
+  const chains = {};
+  for(const line of raw.split(/\r?\n/)){
+    const text = line.trim();
+    if(!text) continue;
+    const eq = text.indexOf('=');
+    if(eq <= 0) continue;
+    const source = text.slice(0, eq).trim();
+    const targets = text.slice(eq + 1).split(/[,，]/).map(v => v.trim()).filter(Boolean);
+    if(source && targets.length) chains[source] = targets;
+  }
+  if(btn) btn.disabled = true;
+  try{
+    const r = await postJSON('/settings/save', {model_fallback: {enabled: enabled, auto_chain: auto, chains: chains}});
+    if(r && r.warning) toast(r.warning, 'warn');
+    else toast(enabled ? '已启用模型 6004 降级' : '已关闭模型 6004 降级', 'ok');
+    loadSettings();
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
     if(btn) btn.disabled = false;
   }
 }

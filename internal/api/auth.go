@@ -46,6 +46,15 @@ func keyAllowedAccounts(r *http.Request) []string {
 	return append([]string(nil), entry.Accounts...)
 }
 
+// keyAllowedModels mirrors keyAllowedAccounts for the model allow-list.
+func keyAllowedModels(r *http.Request) []string {
+	entry := KeyEntryFromContext(r)
+	if entry == nil || len(entry.Models) == 0 {
+		return nil
+	}
+	return append([]string(nil), entry.Models...)
+}
+
 // requireKeyAuth is the platform key/panel gate. A valid panel session unlocks
 // generic API routes; otherwise an enabled key is matched and its concurrency
 // lease is held for the whole request including SSE. auth_disabled=true skips

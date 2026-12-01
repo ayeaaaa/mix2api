@@ -152,6 +152,7 @@ func (s *Server) HandleChat(w http.ResponseWriter, r *http.Request, provider pro
 		SessionKey:         request.sessionKey,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
+		AllowedModels:      keyAllowedModels(r),
 	}
 	if s.opts.WebTools != nil && s.opts.WebTools.Active() {
 		if request.stream {
