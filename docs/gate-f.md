@@ -452,6 +452,14 @@ successful token refresh. Cooling alerts are unchanged. `make check` and
 `make race` pass. Published as `v2.10.5` at `1ed53c7`; evidence:
 `docs/smoke/2026-12-01-release-2.10.5.md`. No media or Windows SCM gate changed.
 
+**v2.11.0 addendum:** the intl model alias now defaults to `auto` and follows
+the raw live `/v3/config` model IDs, so a listed base model is sent verbatim
+and a delisted one falls back to `-sg`. Remote catalog credits are the pricing
+source of truth, while desktop cache, legacy, and bundled sources retain the
+#774 `x0.00` placeholder guard. `make check` and `make race` pass. Published as
+`v2.11.0` at `82712b0`; evidence:
+`docs/smoke/2026-12-01-release-2.11.0.md`. No media or Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
