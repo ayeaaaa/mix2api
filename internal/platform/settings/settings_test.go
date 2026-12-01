@@ -778,6 +778,7 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 		"claude_aliases_enabled": true,
 		"effort_aliases_enabled": true,
 		"mcp_enabled":            true,
+		"embeddings_enabled":     true,
 	}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -785,7 +786,7 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("View: %v", err)
 	}
-	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true || view["mcp_enabled"] != true {
+	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true || view["mcp_enabled"] != true || view["embeddings_enabled"] != true {
 		t.Fatalf("view flags = %#v", view)
 	}
 }

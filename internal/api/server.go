@@ -401,6 +401,9 @@ func (s *Server) mount() {
 	for _, path := range []string{"/messages/count_tokens", "/v1/messages/count_tokens"} {
 		s.mux.Handle(path, s.protectMessages(http.HandlerFunc(s.handleMessagesCountTokens)))
 	}
+	for _, path := range []string{"/embeddings", "/v1/embeddings"} {
+		s.mux.Handle(path, s.protectAPI(http.HandlerFunc(s.handleEmbeddings)))
+	}
 	s.mux.Handle("/mcp", s.protectAPI(http.HandlerFunc(s.handleMCP)))
 	s.mountPlatformRoutes()
 	for _, provider := range s.providers {

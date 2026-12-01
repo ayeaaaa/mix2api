@@ -130,6 +130,8 @@ func (r *Recorder) Record(ctx context.Context, in RecordInput) error {
 	row["key"] = in.KeyID
 
 	switch {
+	case row["kind"] == "embedding":
+		row["cost_policy"] = "embedding"
 	case row["kind"] != "chat":
 		row["cost_policy"] = "media"
 	case realm == "codearts" || realm == "raccoon":

@@ -3055,6 +3055,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '上传恢复包': 'Upload restore archive',
     '备份已下载': 'Backup downloaded',
     '恢复包已校验，重启网关后生效': 'Restore archive validated; restart the gateway to apply',
+    '文本嵌入': 'Text embeddings',
+    '启用文本嵌入': 'Enable text embeddings',
+    '保存文本嵌入': 'Save text embeddings',
+    '文本嵌入已启用': 'Text embeddings enabled',
+    '文本嵌入已关闭': 'Text embeddings disabled',
     '保存模型降级': 'Save model fallback',
     '注意：回退后会消耗账户中的真实积分，请确认知晓积分成本后再开启。': 'Note: fallback spends real credits from the account. Confirm the credit cost before enabling it.',
     '启用付费账号回退': 'Enable paid-account fallback',
@@ -3859,6 +3864,11 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "上传恢复包": "上傳還原包",
     "备份已下载": "備份已下載",
     "恢复包已校验，重启网关后生效": "還原包已驗證，重啟閘道後生效",
+    "文本嵌入": "文字嵌入",
+    "启用文本嵌入": "啟用文字嵌入",
+    "保存文本嵌入": "儲存文字嵌入",
+    "文本嵌入已启用": "文字嵌入已啟用",
+    "文本嵌入已关闭": "文字嵌入已關閉",
     "保存模型降级": "儲存模型降級",
     "模型撞上游 6004 配额上限时，可按手工链或自动免费优先换到另一个模型重试；单次请求最多 3 跳，遵守 API Key 模型白名单。默认关闭。": "模型撞上游 6004 配額上限時，可按手工鏈或自動免費優先換到另一個模型重試；單次請求最多 3 跳，遵守 API Key 模型白名單。預設關閉。",
     "注意：自动链可能回退到付费模型并消耗真实积分。": "注意：自動鏈可能回退到付費模型並消耗真實積分。",
@@ -7822,6 +7832,24 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
           <button onclick="saveClaudeCompat(this)">保存 Claude 兼容</button>
           <span id="setClaudeCompatHint" style="font-size:12px;color:var(--dim)"></span>
+        </div>
+      </section>
+
+      <section data-cat="models">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">文本嵌入 <em id="setEmbeddingsState"></em></h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            默认关闭。开启后提供 OpenAI 兼容 <code>POST /v1/embeddings</code>，使用上游 <code>bge-m3</code>（1024 维）；
+            按 API Key 绑定的 realm 选池，遵守账号/额度边界，用量记 <code>kind=embedding</code>。
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+            <input id="setEmbeddingsEnabled" type="checkbox" style="width:16px;height:16px">
+            启用文本嵌入
+          </label>
+          <button onclick="saveEmbeddings(this)">保存文本嵌入</button>
+          <span id="setEmbeddingsHint" style="font-size:12px;color:var(--dim)"></span>
         </div>
       </section>
 
@@ -18504,6 +18532,26 @@ async function resetBranding(btn){
   }
 }
 
+async function saveEmbeddings(btn){
+  if(btn) btn.disabled = true;
+  try{
+    const data = await postJSON('/settings/save', {
+      embeddings_enabled: !!(document.getElementById('setEmbeddingsEnabled') || {}).checked,
+    });
+    const enabled = data.embeddings_enabled === true;
+    const state = document.getElementById('setEmbeddingsState');
+    if(state){
+      state.textContent = enabled ? '(已启用)' : '(未启用)';
+      state.style.color = enabled ? 'var(--accent2)' : 'var(--dim)';
+    }
+    toast(enabled ? '文本嵌入已启用' : '文本嵌入已关闭', 'ok');
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
 async function saveMCP(btn){
   if(btn) btn.disabled = true;
   try{
@@ -18589,6 +18637,13 @@ async function loadSettings(showToast){
     if(mcpState){
       mcpState.textContent = data.mcp_enabled === true ? '(已启用)' : '(未启用)';
       mcpState.style.color = data.mcp_enabled === true ? 'var(--accent2)' : 'var(--dim)';
+    }
+    const embeddingsEnabled = document.getElementById('setEmbeddingsEnabled');
+    if(embeddingsEnabled) embeddingsEnabled.checked = data.embeddings_enabled === true;
+    const embeddingsState = document.getElementById('setEmbeddingsState');
+    if(embeddingsState){
+      embeddingsState.textContent = data.embeddings_enabled === true ? '(已启用)' : '(未启用)';
+      embeddingsState.style.color = data.embeddings_enabled === true ? 'var(--accent2)' : 'var(--dim)';
     }
     const keyState = document.getElementById('setKeyState');
     if(keyState){

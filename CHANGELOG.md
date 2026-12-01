@@ -3,6 +3,29 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 新增
+
+- 新增 OpenAI 兼容文本嵌入 `POST /v1/embeddings`（默认关闭，
+  `embeddings_enabled`）：上游 `POST /v2/embeddings`，模型 `bge-m3`
+  （1024 维）；按 Key 绑定的 realm 选池，支持字符串或字符串数组输入，
+  补齐 OpenAI 的 `object/index` 契约，未知模型映射 404、单条超限映射
+  400，用量记 `kind=embedding`。设置页「文本嵌入」可开关。
+
+### English
+
+#### Added
+
+- OpenAI-compatible text embeddings `POST /v1/embeddings` (off by default,
+  `embeddings_enabled`): upstream `POST /v2/embeddings` with `bge-m3`
+  (1024 dimensions); routes by the API key's bound realm, accepts a string or
+  string array, fills OpenAI's `object/index` contract, maps unknown models to
+  404 and oversized single inputs to 400, and records usage as
+  `kind=embedding`. Editable under Settings → Text embeddings.
+
 ## [2.12.0] - 2026-12-01
 
 ### 中文

@@ -67,6 +67,84 @@ type ChatRequest struct {
 	AllowedModels []string
 }
 
+// EmbeddingRequest is one OpenAI-compatible embeddings request. Input is
+// normalized to text strings by the API layer; providers never receive token
+// arrays. AllowedAccounts is the API key's account allow-list (empty = all).
+type EmbeddingRequest struct {
+	Model           string
+	Input           []string
+	AllowedAccounts []string
+}
+
+// EmbeddingResponse is the provider's successful upstream response. Body is
+// the raw upstream JSON and is normalized by the API layer; Usage/Model/Account
+// are used for the usage ledger and client-visible attribution.
+type EmbeddingResponse struct {
+	Body    json.RawMessage
+	Model   string
+	Account string
+	Usage   map[string]any
+}
+
+// EmbeddingProvider is the optional provider contract for /v1/embeddings.
+// Providers that do not implement it return 404 for that realm.
+type EmbeddingProvider interface {
+	Embeddings(ctx context.Context, req EmbeddingRequest) (EmbeddingResponse, error)
+}
+
+// EmbeddingError is the provider-neutral embeddings failure. It implements
+// HTTPError and RetryMetadata so the API can return the same envelope as chat.
+type EmbeddingError struct {
+	Status     int
+	Type       string
+	Code       string
+	Message    string
+	RetryAfter time.Duration
+	ResetAt    time.Time
+}
+
+func (e *EmbeddingError) Error() string {
+	if e == nil {
+		return "embeddings: upstream error"
+	}
+	return e.Message
+}
+
+func (e *EmbeddingError) HTTPStatus() int {
+	if e == nil || e.Status < 400 || e.Status > 599 {
+		return http.StatusBadGateway
+	}
+	return e.Status
+}
+
+func (e *EmbeddingError) ErrorType() string {
+	if e == nil || strings.TrimSpace(e.Type) == "" {
+		return "invalid_request_error"
+	}
+	return e.Type
+}
+
+func (e *EmbeddingError) SafeMessage() string {
+	if e == nil || strings.TrimSpace(e.Message) == "" {
+		return "embeddings request failed"
+	}
+	return e.Message
+}
+
+func (e *EmbeddingError) RetryDelay() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
+
+func (e *EmbeddingError) RetryReset() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	return e.ResetAt
+}
+
 // ChatStream is a provider-owned stream of response bytes.
 type ChatStream interface {
 	// Next returns the next chunk of the stream. It returns io.EOF when the
