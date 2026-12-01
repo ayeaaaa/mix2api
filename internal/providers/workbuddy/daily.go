@@ -196,7 +196,7 @@ func (p *Provider) runDailyChatDesktop(ctx context.Context, account *Account, au
 	if err := p.normalizeChatBody(body, model); err != nil {
 		return false, err
 	}
-	upstreamModel := intlModelAlias(model, auth.Realm)
+	upstreamModel := p.resolveIntlModelAlias(model)
 	body["model"] = upstreamModel
 	product := normalizeProduct(auth.Product)
 	body, err := chatBodyForProduct(body, product, p.Config().Versions())

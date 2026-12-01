@@ -120,6 +120,7 @@ type Provider struct {
 	catalogMu          sync.Mutex
 	catalogStateMu     sync.RWMutex
 	catalogState       catalogSnapshot
+	liveModelIDs       map[string]bool
 	catalogLastRefresh time.Time
 	catalogDoer        ContextHTTPDoer
 	catalogBaseURL     string

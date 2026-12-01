@@ -715,6 +715,11 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 				continue
 			}
 			p.markRemoteCatalog(p.catalogNowTime())
+			// Record the raw remote ids after a successful fetch so the
+			// provider-aware model alias knows what the live upstream still
+			// accepts. The curated list is not used: it also contains models
+			// only the bundled snapshot knows.
+			p.setLiveModelIDs(ids)
 			if account.Account != nil {
 				// Keep the representative account's per-account catalogue fresh
 				// for diagnostics and later per-account model selection. The
