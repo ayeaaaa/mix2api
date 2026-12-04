@@ -1338,6 +1338,7 @@ func (p *Pool) Disable(uid, reason string) error {
 		account.State.TasksEnabled = false
 		account.State.Reason = reason
 		account.State.LastError = reason
+		account.State.LastErrorAt = p.nowTime()
 	})
 }
 
@@ -1355,6 +1356,7 @@ func (p *Pool) Enable(uid string) error {
 		account.State.TasksEnabled = true
 		account.State.Reason = ""
 		account.State.LastError = ""
+		account.State.LastErrorAt = time.Time{}
 		account.State.ErrCount = 0
 		account.State.CoolUntil = time.Time{}
 		account.clearModelCooldownsLocked("")
@@ -1391,6 +1393,7 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 	a.mu.Lock()
 	redacted := truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	a.State.LastError = redacted
+	a.State.LastErrorAt = now
 	switch {
 	case terminal:
 		a.tokenExpired = true
@@ -1429,9 +1432,11 @@ func (p *Pool) NoteCooldown(a *Account, message string, wait time.Duration) erro
 	if wait <= 0 {
 		wait = softErrorCooldown
 	}
-	until := p.nowTime().Add(wait)
+	now := p.nowTime()
+	until := now.Add(wait)
 	a.mu.Lock()
 	a.State.LastError = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	a.State.LastErrorAt = now
 	if until.After(a.State.CoolUntil) {
 		a.State.CoolUntil = until
 	}
@@ -1460,6 +1465,7 @@ func (p *Pool) NoteModelError(a *Account, model, message string, wait time.Durat
 	until := started.Add(wait)
 	a.mu.Lock()
 	a.State.LastError = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	a.State.LastErrorAt = started
 	a.setModelCooldownLocked(model, until, started)
 	a.mu.Unlock()
 	p.noteRateLimitEvent()
@@ -1481,6 +1487,7 @@ func (p *Pool) NoteRestricted(a *Account, message string) error {
 	a.mu.Lock()
 	redacted := truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	a.State.LastError = redacted
+	a.State.LastErrorAt = now
 	a.Auth.SetEnabled(false)
 	a.Auth.SetTasksEnabled(false)
 	a.State.Disabled = true
@@ -1576,6 +1583,7 @@ func (p *Pool) NoteSuccess(a *Account, model ...string) error {
 	}
 	a.State.ErrCount = 0
 	a.State.LastError = ""
+	a.State.LastErrorAt = time.Time{}
 	a.State.CoolUntil = time.Time{}
 	a.tokenExpired = false
 	if !a.State.ManualDisabled && !taskBanned(a.Auth) {
@@ -1740,6 +1748,7 @@ func (p *Pool) ClearCooldown(uid string) error {
 	account.State.CoolUntil = time.Time{}
 	account.State.ErrCount = 0
 	account.State.LastError = ""
+	account.State.LastErrorAt = time.Time{}
 	account.clearModelCooldownsLocked("")
 	seedRuntimeRestrictionLocked(account)
 	account.mu.Unlock()
@@ -2040,6 +2049,7 @@ func (p *Pool) Add(auth Auth) (*Account, error) {
 		existing.State.Note = saved.Note
 		existing.State.Reason = ""
 		existing.State.LastError = ""
+		existing.State.LastErrorAt = time.Time{}
 		existing.State.ErrCount = 0
 		existing.State.CoolUntil = time.Time{}
 		seedRuntimeRestrictionLocked(existing)

@@ -550,6 +550,11 @@ func offlineReasons(account providers.NotificationAccount) []string {
 	return uniqueSorted(reasons)
 }
 
+// consecutiveErrorAlertThreshold keeps one transient failure from being
+// reported as a "consecutive error". The provider's own cooldown threshold is
+// three, so two is the last chance to warn before the account is parked.
+const consecutiveErrorAlertThreshold = 2
+
 func abnormalReasons(account providers.NotificationAccount) []string {
 	if account.ManualDisabled {
 		return nil
@@ -561,8 +566,9 @@ func abnormalReasons(account providers.NotificationAccount) []string {
 	// A token refresh clears LastError but intentionally leaves the v1
 	// err_count scheduler history in place. Without an active error message,
 	// that counter is stale and must not keep alerting while the panel shows
-	// the account as healthy.
-	if account.ConsecutiveErrors > 0 && strings.TrimSpace(account.LastError) != "" {
+	// the account as healthy. A single transient failure is also not
+	// "consecutive" and must not page the operator every dedupe window.
+	if account.ConsecutiveErrors >= consecutiveErrorAlertThreshold && strings.TrimSpace(account.LastError) != "" {
 		reasons = append(reasons, "consecutive_errors")
 	}
 	return uniqueSorted(reasons)

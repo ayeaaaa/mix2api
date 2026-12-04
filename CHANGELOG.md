@@ -3,6 +3,29 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 修复
+
+- 账号异常通知不再把单次瞬时错误当成“连续错误”：只有冷却中，或连续错误达到 2 次且仍有 `lastError` 时才发送 `account_abnormal`。避免空闲账号一次网络抖动后，每 30 分钟重复通知。
+- 账号运行时 `lastError` 增加 10 分钟自动过期：超过失败窗口且未冷却/未停用/未认证失效的瞬时错误会自动清空，不再必须等下一次成功请求或手动“测试”；冷却、自动停用、token 失效等真实状态仍保留。
+
+### English
+
+#### Fixed
+
+- Account-abnormal notifications no longer treat one transient failure as a
+  consecutive-error alert. `account_abnormal` now fires only while cooling or
+  after at least two consecutive errors with a current `lastError`, preventing
+  an idle account from repeating the alert every dedupe window after one
+  network blip.
+- Runtime `lastError` now expires after the 10-minute failure window for
+  accounts that are not cooling, disabled, or auth-terminal. A transient
+  network/5xx error no longer requires a later successful request or a manual
+  "test" click to clear; real cooling/disabled/token-expired states remain.
+
 ## [2.12.0] - 2026-12-01
 
 ### 中文

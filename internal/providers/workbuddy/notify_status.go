@@ -9,11 +9,11 @@ import (
 
 var _ providers.NotificationAccountProvider = (*Provider)(nil)
 
-// NotificationAccounts returns a side-effect-free snapshot of this realm's
-// live pool. It reads the in-memory account state and the last stored credits
-// document only; it never calls Overview, refreshes credits, claims rewards, or
-// writes account state. Token and proxy values are never projected, and error
-// text is redacted before it leaves the provider.
+// NotificationAccounts returns a read-mostly snapshot of this realm's live
+// pool. It may clear an expired transient error in memory, but never calls
+// Overview, refreshes credits, claims rewards, or writes account state. Token
+// and proxy values are never projected, and error text is redacted before it
+// leaves the provider.
 func (p *Provider) NotificationAccounts(ctx context.Context) ([]providers.NotificationAccount, error) {
 	if p == nil {
 		return nil, nil
@@ -37,6 +37,7 @@ func (p *Provider) NotificationAccounts(ctx context.Context) ([]providers.Notifi
 			continue
 		}
 
+		account.expireTransientError(now)
 		account.mu.RLock()
 		if account.removed {
 			account.mu.RUnlock()

@@ -497,6 +497,7 @@ func (p *Provider) applyRefreshedToken(
 	}
 	a.tokenExpired = false
 	a.State.LastError = ""
+	a.State.LastErrorAt = time.Time{}
 	a.State.ErrCount = 0
 	a.State.CoolUntil = time.Time{}
 	seedRuntimeRestrictionLocked(a)
@@ -561,6 +562,7 @@ func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, 
 	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	a.tokenExpired = true
 	a.State.LastError = message
+	a.State.LastErrorAt = p.tokenNowTime()
 	if !a.State.ManualDisabled && !tokenAuthIsAPIKey(a.Auth) {
 		a.State.Disabled = true
 		a.State.Reason = message
@@ -585,6 +587,7 @@ func (p *Provider) noteTokenTransient(a *Account, snapshot tokenAccountSnapshot,
 	message := tokenTerminalMessage(snapshot.auth.UID, "refresh failed: "+cause.Error())
 	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	a.State.LastError = message
+	a.State.LastErrorAt = p.tokenNowTime()
 	valid := tokenCredentialValid(a.Auth, a.tokenExpired, p.tokenNowTime())
 	a.mu.Unlock()
 

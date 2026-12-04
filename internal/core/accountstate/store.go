@@ -23,6 +23,7 @@ var knownStateJSONKeys = map[string]struct{}{
 	"reason":            {},
 	"err_count":         {},
 	"last_error":        {},
+	"last_error_at":     {},
 	"cool_until":        {},
 	"last_used":         {},
 	"note":              {},
@@ -92,6 +93,7 @@ func (s State) MarshalJSON() ([]byte, error) {
 		{"reason", s.Reason},
 		{"err_count", s.ErrCount},
 		{"last_error", s.LastError},
+		{"last_error_at", unixSecondsValue(s.LastErrorAt)},
 		{"cool_until", unixSecondsValue(s.CoolUntil)},
 		{"last_used", unixSecondsValue(s.LastUsed)},
 		{"note", s.Note},
@@ -174,6 +176,7 @@ func (s *State) UnmarshalJSON(data []byte) error {
 	decodeStateField(raw, "reason", &state.Reason)
 	decodeStateField(raw, "err_count", &state.ErrCount)
 	decodeStateField(raw, "last_error", &state.LastError)
+	decodeTimestampField(raw, "last_error_at", &state.LastErrorAt)
 	decodeTimestampField(raw, "cool_until", &state.CoolUntil)
 	decodeTimestampField(raw, "last_used", &state.LastUsed)
 	decodeStateField(raw, "note", &state.Note)
