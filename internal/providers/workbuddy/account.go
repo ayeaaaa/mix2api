@@ -641,7 +641,7 @@ func (a *Account) expireTransientErrorLocked(now time.Time) {
 	if a == nil || strings.TrimSpace(a.State.LastError) == "" {
 		return
 	}
-	if a.State.Disabled || a.State.CoolUntil.After(now) {
+	if a.State.Disabled || a.tokenExpired || a.State.CoolUntil.After(now) {
 		return
 	}
 	if a.State.LastErrorAt.IsZero() {

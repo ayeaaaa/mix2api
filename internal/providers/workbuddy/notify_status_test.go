@@ -206,3 +206,31 @@ func TestNotificationAccountsKeepsRecentErrorAndCooling(t *testing.T) {
 		t.Fatalf("cooling error cleared: %#v", got)
 	}
 }
+
+func TestNotificationAccountsKeepsTokenTerminalError(t *testing.T) {
+	dir := t.TempDir()
+	writePoolAccount(t, dir, "token-terminal", realmIntl, map[string]any{"nickname": "Token Terminal"})
+	provider, pool := newPoolProvider(t, realmIntl, dir)
+	account := pool.Get("token-terminal")
+	if account == nil {
+		t.Fatal("token-terminal missing")
+	}
+	account.mu.Lock()
+	account.tokenExpired = true
+	account.State.ErrCount = 1
+	account.State.LastError = "workbuddy: token refresh failed: expired"
+	account.State.LastErrorAt = time.Now().Add(-11 * time.Minute)
+	account.mu.Unlock()
+
+	rows, err := provider.NotificationAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v", rows)
+	}
+	row := rows[0]
+	if !row.TokenExpired || row.ConsecutiveErrors != 1 || row.LastError == "" {
+		t.Fatalf("token terminal state was expired as transient: %#v", row)
+	}
+}
