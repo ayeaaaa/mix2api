@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 修复
+
+- 账号异常通知不再把单次瞬时错误当成“连续错误”：只有冷却中，或连续错误达到 2 次且仍有 `lastError` 时才发送 `account_abnormal`。避免空闲账号一次网络抖动后，每 30 分钟重复通知。
+
+### English
+
+#### Fixed
+
+- Account-abnormal notifications no longer treat one transient failure as a
+  consecutive-error alert. `account_abnormal` now fires only while cooling or
+  after at least two consecutive errors with a current `lastError`, preventing
+  an idle account from repeating the alert every dedupe window after one
+  network blip.
+
 ## [2.12.0] - 2026-12-01
 
 ### 中文
