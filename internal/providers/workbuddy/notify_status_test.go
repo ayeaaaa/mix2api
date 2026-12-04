@@ -144,3 +144,65 @@ func TestNotificationAccountsExposeLiveStateWithoutSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationAccountsExpiresOldTransientError(t *testing.T) {
+	dir := t.TempDir()
+	writePoolAccount(t, dir, "old-error", realmIntl, map[string]any{"nickname": "Old Error"})
+	provider, pool := newPoolProvider(t, realmIntl, dir)
+	account := pool.Get("old-error")
+	if account == nil {
+		t.Fatal("old-error missing")
+	}
+	account.mu.Lock()
+	account.State.ErrCount = 1
+	account.State.LastError = "WorkBuddy upstream network request failed"
+	account.State.LastErrorAt = time.Now().Add(-11 * time.Minute)
+	account.mu.Unlock()
+
+	rows, err := provider.NotificationAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v", rows)
+	}
+	if rows[0].ConsecutiveErrors != 0 || rows[0].LastError != "" {
+		t.Fatalf("old transient error not expired: %#v", rows[0])
+	}
+}
+
+func TestNotificationAccountsKeepsRecentErrorAndCooling(t *testing.T) {
+	dir := t.TempDir()
+	writePoolAccount(t, dir, "recent-error", realmIntl, map[string]any{"nickname": "Recent"})
+	writePoolAccount(t, dir, "cooling-error", realmIntl, map[string]any{"nickname": "Cooling"})
+	provider, pool := newPoolProvider(t, realmIntl, dir)
+	now := time.Now()
+	recent := pool.Get("recent-error")
+	recent.mu.Lock()
+	recent.State.ErrCount = 1
+	recent.State.LastError = "upstream 500"
+	recent.State.LastErrorAt = now.Add(-time.Minute)
+	recent.mu.Unlock()
+	cooling := pool.Get("cooling-error")
+	cooling.mu.Lock()
+	cooling.State.ErrCount = 1
+	cooling.State.LastError = "upstream 500"
+	cooling.State.LastErrorAt = now.Add(-11 * time.Minute)
+	cooling.State.CoolUntil = now.Add(5 * time.Minute)
+	cooling.mu.Unlock()
+
+	rows, err := provider.NotificationAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byUID := map[string]providers.NotificationAccount{}
+	for _, row := range rows {
+		byUID[row.UID] = row
+	}
+	if got := byUID["recent-error"]; got.ConsecutiveErrors != 1 || got.LastError == "" {
+		t.Fatalf("recent error lost: %#v", got)
+	}
+	if got := byUID["cooling-error"]; !got.Cooling || got.ConsecutiveErrors != 1 || got.LastError == "" {
+		t.Fatalf("cooling error cleared: %#v", got)
+	}
+}

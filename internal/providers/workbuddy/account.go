@@ -630,6 +630,42 @@ func (a *Account) Save() error {
 	return a.pool.SaveAccount(a)
 }
 
+// transientErrorWindow matches the v1 600s failure window shown in the panel.
+// A single network/5xx failure must not keep an idle account marked abnormal
+// forever; once the window passes, the runtime error state is cleared.
+const transientErrorWindow = 10 * time.Minute
+
+// expireTransientErrorLocked clears an old non-terminal error after the failure
+// window. Cooldown, disabled, and auth-terminal states are intentionally kept.
+func (a *Account) expireTransientErrorLocked(now time.Time) {
+	if a == nil || strings.TrimSpace(a.State.LastError) == "" {
+		return
+	}
+	if a.State.Disabled || a.State.CoolUntil.After(now) {
+		return
+	}
+	if a.State.LastErrorAt.IsZero() {
+		// Legacy state from before lastErrorAt existed gets one full window.
+		a.State.LastErrorAt = now
+		return
+	}
+	if now.Sub(a.State.LastErrorAt) < transientErrorWindow {
+		return
+	}
+	a.State.ErrCount = 0
+	a.State.LastError = ""
+	a.State.LastErrorAt = time.Time{}
+}
+
+func (a *Account) expireTransientError(now time.Time) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.expireTransientErrorLocked(now)
+	a.mu.Unlock()
+}
+
 // View returns the public v1-compatible snapshot.
 func (a *Account) View() AccountView {
 	if a == nil {
@@ -646,6 +682,7 @@ func (a *Account) viewAt(now time.Time) AccountView {
 	if a == nil {
 		return AccountView{}
 	}
+	a.expireTransientError(now)
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 

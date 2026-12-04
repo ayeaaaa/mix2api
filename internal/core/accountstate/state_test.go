@@ -325,6 +325,7 @@ func TestLegacyV1FixtureRoundTrip(t *testing.T) {
 			"cool_until": 1800000000.75,
 			"err_count": 4,
 			"last_error": "upstream 500",
+			"last_error_at": 1790000000,
 			"note": "operator note",
 			"tasks_enabled": true,
 			"last_used": 1760000000,
@@ -341,6 +342,7 @@ func TestLegacyV1FixtureRoundTrip(t *testing.T) {
 
 	wantCool := time.Unix(1800000000, 750000000).UTC()
 	wantLastUsed := time.Unix(1760000000, 0).UTC()
+	wantLastErrorAt := time.Unix(1790000000, 0).UTC()
 
 	got, err := LoadStore(path)
 	if err != nil {
@@ -365,8 +367,8 @@ func TestLegacyV1FixtureRoundTrip(t *testing.T) {
 	if state.ActiveConcurrent != 0 {
 		t.Fatalf("ActiveConcurrent = %d, want reset to 0", state.ActiveConcurrent)
 	}
-	if !state.CoolUntil.Equal(wantCool) {
-		t.Fatalf("CoolUntil = %v, want %v", state.CoolUntil, wantCool)
+	if !state.CoolUntil.Equal(wantCool) || !state.LastErrorAt.Equal(wantLastErrorAt) {
+		t.Fatalf("timestamps = %v/%v, want %v/%v", state.CoolUntil, state.LastErrorAt, wantCool, wantLastErrorAt)
 	}
 	if !state.LastUsed.Equal(wantLastUsed) {
 		t.Fatalf("LastUsed = %v, want %v", state.LastUsed, wantLastUsed)
@@ -413,7 +415,7 @@ func TestLegacyV1FixtureRoundTrip(t *testing.T) {
 		again.LastError != "upstream 500" || again.Note != "operator note" || !again.TasksEnabled {
 		t.Fatalf("state changed across save/load: %+v", again)
 	}
-	if !again.CoolUntil.Equal(wantCool) || !again.LastUsed.Equal(wantLastUsed) {
+	if !again.CoolUntil.Equal(wantCool) || !again.LastUsed.Equal(wantLastUsed) || !again.LastErrorAt.Equal(wantLastErrorAt) {
 		t.Fatalf("timestamps changed across save/load: %+v", again)
 	}
 	assertJSONValue(t, again.Extra["future_key"], `{"nested":[1,2,3]}`)

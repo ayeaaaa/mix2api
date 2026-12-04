@@ -37,6 +37,7 @@ func (p *Provider) NotificationAccounts(ctx context.Context) ([]providers.Notifi
 			continue
 		}
 
+		account.expireTransientError(now)
 		account.mu.RLock()
 		if account.removed {
 			account.mu.RUnlock()
