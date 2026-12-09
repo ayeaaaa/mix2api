@@ -247,6 +247,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"models_only_available":       boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":  boolTrue(data["free_model_credit_fallback"]),
 		"model_fallback":              modelFallbackView(data),
+		"realm_fallback_chain":        realmFallbackChainView(data["realm_fallback_chain"]),
 		"claude_aliases_enabled":      boolTrue(data["claude_aliases_enabled"]),
 		"effort_aliases_enabled":      boolTrue(data["effort_aliases_enabled"]),
 		"mcp_enabled":                 boolTrue(data["mcp_enabled"]),
@@ -515,6 +516,14 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch["model_fallback"] = value
 		reply["model_fallback"] = value
+	}
+	if raw, present := patch["realm_fallback_chain"]; present {
+		value, err := validateRealmFallbackChain(raw)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch["realm_fallback_chain"] = value
+		reply["realm_fallback_chain"] = value
 	}
 	if raw, present := patch["stats_model_aliases"]; present {
 		var value map[string]string
@@ -1815,7 +1824,56 @@ func siteIconValue(value any) string {
 const (
 	modelFallbackMaxChains     = 100
 	modelFallbackMaxChainItems = 8
+	realmFallbackChainMaxItems = 8
 )
+
+// realmFallbackChainView exposes the ordered WorkBuddy exit chain with invalid
+// names and duplicates removed. The provider-owned view overrides this base
+// value when the WorkBuddy contributor is mounted.
+func realmFallbackChainView(raw any) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, item := range stringSlice(raw) {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if (item != "intl" && item != "cn") || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+// validateRealmFallbackChain validates the ordered exit list and keeps the
+// first occurrence of each exit. An empty list clears the chain (off).
+func validateRealmFallbackChain(raw any) ([]string, error) {
+	switch raw.(type) {
+	case []any, []string, string:
+	default:
+		return nil, errors.New("realm_fallback_chain must be a list of exits")
+	}
+	values := stringSlice(raw)
+	if len(values) > realmFallbackChainMaxItems {
+		return nil, fmt.Errorf("realm_fallback_chain cannot exceed %d exits", realmFallbackChainMaxItems)
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, item := range values {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" {
+			continue
+		}
+		if item != "intl" && item != "cn" {
+			return nil, fmt.Errorf("realm_fallback_chain contains an invalid exit: %s", item)
+		}
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out, nil
+}
 
 // modelFallbackView exposes the 6004 model fallback settings with defaults.
 func modelFallbackView(data map[string]any) map[string]any {

@@ -480,13 +480,24 @@ func (p *Provider) openChatDepth(
 			}
 		}
 	}
-	if allowFallback && p.shouldRealmFallback(req, model, primaryErr, cfg) {
-		peer := p.Peer()
-		peerCfg := peer.refreshChatConfig()
-		if !peerCfg.Enabled {
-			return nil, primaryErr
+	if allowFallback {
+		targets := p.exitFallbackTargets(req, model, primaryErr, cfg)
+		var fallbackErr error
+		for _, target := range targets {
+			next := originalRequest
+			next.Model = target.model
+			stream, err := target.provider.openChat(ctx, next, target.config, false)
+			if err == nil {
+				return stream, nil
+			}
+			fallbackErr = err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 		}
-		return peer.openChat(ctx, originalRequest, peerCfg, false)
+		if fallbackErr != nil {
+			return nil, fallbackErr
+		}
 	}
 	return nil, primaryErr
 }

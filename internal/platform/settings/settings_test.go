@@ -741,6 +741,35 @@ func TestModelFallbackSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRealmFallbackChainSettingsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"cn", "CN", "intl", "cn"},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	chain, _ := reply["realm_fallback_chain"].([]string)
+	if got := strings.Join(chain, ","); got != "cn,intl" {
+		t.Fatalf("saved chain = %v, want [cn intl]", reply["realm_fallback_chain"])
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	viewChain, _ := view["realm_fallback_chain"].([]string)
+	if got := strings.Join(viewChain, ","); got != "cn,intl" {
+		t.Fatalf("view chain = %v, want [cn intl]", view["realm_fallback_chain"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"gateway"},
+	}); err == nil {
+		t.Fatal("invalid exit accepted")
+	}
+}
+
 func TestIPGuardSettingsValidation(t *testing.T) {
 	dir := t.TempDir()
 	store := config.New(filepath.Join(dir, "settings.json"))

@@ -1,0 +1,429 @@
+package workbuddy
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+)
+
+// ---------------------------------------------------------------------------
+// Model translation
+// ---------------------------------------------------------------------------
+
+func TestExitModelTranslation(t *testing.T) {
+	cases := []struct {
+		name   string
+		from   string
+		to     string
+		model  string
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "codearts 1017 suffix maps to peer base",
+			from:   realmIntl,
+			to:     realmCN,
+			model:  "deepseek-v4.1-flash-1017",
+			want:   "deepseek-v4.1-flash",
+			wantOK: true,
+		},
+		{
+			name:   "codearts 9999 suffix maps to peer base",
+			from:   realmIntl,
+			to:     realmCN,
+			model:  "deepseek-v4.1-flash-9999",
+			want:   "deepseek-v4.1-flash",
+			wantOK: true,
+		},
+		{
+			name:   "intl renamed build maps to cn base",
+			from:   realmIntl,
+			to:     realmCN,
+			model:  "deepseek-v4.1-flash-sg",
+			want:   "deepseek-v4.1-flash",
+			wantOK: true,
+		},
+		{
+			name:   "exact model present in target catalog",
+			from:   realmCN,
+			to:     realmIntl,
+			model:  "deepseek-v4.1-flash",
+			want:   "deepseek-v4.1-flash",
+			wantOK: true,
+		},
+		{
+			name:   "target catalog gate rejects intl-only model",
+			from:   realmIntl,
+			to:     realmCN,
+			model:  "gpt-6-astra",
+			want:   "",
+			wantOK: false,
+		},
+		{
+			name:   "target catalog gate rejects suffixed intl-only model",
+			from:   realmIntl,
+			to:     realmCN,
+			model:  "gpt-6-astra-1017",
+			want:   "",
+			wantOK: false,
+		},
+		{
+			name:   "unknown realm is rejected",
+			from:   "gateway",
+			to:     realmCN,
+			model:  "deepseek-v4.1-flash",
+			want:   "",
+			wantOK: false,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, ok := resolveExitModel(testCase.from, testCase.to, testCase.model)
+			if got != testCase.want || ok != testCase.wantOK {
+				t.Fatalf("resolveExitModel(%q, %q, %q) = (%q, %v), want (%q, %v)",
+					testCase.from, testCase.to, testCase.model, got, ok, testCase.want, testCase.wantOK)
+			}
+		})
+	}
+}
+
+func TestExitModelTranslationUsesLiveTargetCatalog(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "intl-live", realmIntl, map[string]any{"product": productDesktop})
+	writeChatAccount(t, dir, "cn-live", realmCN, map[string]any{"product": productDesktop})
+	intl, _ := newPoolProvider(t, realmIntl, dir)
+	cn, _ := newPoolProvider(t, realmCN, dir)
+	intl.SetPeer(cn)
+	cn.storeCatalog([]catalogEntry{{ID: "live-only-model", Meta: map[string]any{"credits": "x1.00"}}}, "remote", time.Now(), nil)
+
+	got, ok := intl.resolveExitModel(realmIntl, realmCN, "live-only-model-1017")
+	if !ok || got != "live-only-model" {
+		t.Fatalf("live target translation = (%q, %v), want (live-only-model, true)", got, ok)
+	}
+	if _, ok := intl.resolveExitModel(realmIntl, realmCN, "other-live-model-9999"); ok {
+		t.Fatal("live target translation accepted a model outside the target catalog")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Chain configuration
+// ---------------------------------------------------------------------------
+
+func TestExitFallbackChainConfigOrderAndDedupe(t *testing.T) {
+	raw := map[string]any{
+		"realm_fallback_chain": []any{"cn", "intl", " CN ", "cn", "bogus", "intl"},
+	}
+	intl := normalizeConfig(raw, realmIntl)
+	if got := strings.Join(intl.RealmFallbackChain, ","); got != "cn" {
+		t.Fatalf("intl chain = %v, want [cn] (self and invalid exits removed)", intl.RealmFallbackChain)
+	}
+	cn := normalizeConfig(raw, realmCN)
+	if got := strings.Join(cn.RealmFallbackChain, ","); got != "intl" {
+		t.Fatalf("cn chain = %v, want [intl]", cn.RealmFallbackChain)
+	}
+
+	dir := t.TempDir()
+	writePoolSettings(t, dir, map[string]any{})
+	store := config.New(filepath.Join(dir, "settings.json"))
+	saved, err := SaveConfig(store, realmIntl, map[string]any{
+		"realm_fallback_chain": []any{"cn", "cn", "intl"},
+	})
+	if err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	if got := strings.Join(saved.RealmFallbackChain, ","); got != "cn" {
+		t.Fatalf("saved chain = %v, want [cn]", saved.RealmFallbackChain)
+	}
+	if got := strings.Join(LoadConfig(store, realmIntl).RealmFallbackChain, ","); got != "cn" {
+		t.Fatalf("reloaded chain = %v, want [cn]", LoadConfig(store, realmIntl).RealmFallbackChain)
+	}
+}
+
+func TestExitFallbackChainDefaultsOff(t *testing.T) {
+	cfg := normalizeConfig(nil, realmIntl)
+	if len(cfg.RealmFallbackChain) != 0 {
+		t.Fatalf("default chain = %v, want empty", cfg.RealmFallbackChain)
+	}
+	if cfg.RealmFallbackEnabled {
+		t.Fatal("default realm fallback enabled")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Runtime chain
+// ---------------------------------------------------------------------------
+
+type exitFallbackFixture struct {
+	intl     *Provider
+	cn       *Provider
+	intlFake *chatTestFake
+	cnFake   *chatTestFake
+}
+
+func newExitFallbackFixture(t *testing.T, intlSettings map[string]any, cnSettings map[string]any) exitFallbackFixture {
+	t.Helper()
+	dir := t.TempDir()
+	if intlSettings == nil {
+		intlSettings = map[string]any{}
+	}
+	if cnSettings == nil {
+		cnSettings = map[string]any{}
+	}
+	writePoolSettings(t, dir, map[string]any{
+		"workbuddy": map[string]any{
+			"intl": intlSettings,
+			"cn":   cnSettings,
+		},
+	})
+	writeChatAccount(t, dir, "intl-a", realmIntl, map[string]any{"product": productDesktop})
+	writeChatAccount(t, dir, "cn-a", realmCN, map[string]any{"product": productDesktop})
+	intl, _ := newPoolProvider(t, realmIntl, dir)
+	cn, _ := newPoolProvider(t, realmCN, dir)
+	intl.SetPeer(cn)
+	cn.SetPeer(intl)
+
+	intlFake := &chatTestFake{respond: func(*http.Request, []byte) (int, http.Header, []byte) {
+		return http.StatusTooManyRequests, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"error":{"message":"usage exceeds frequency limit"}}`)
+	}}
+	cnFake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	intl.chatBaseURL = newChatTestServer(t, intlFake).URL
+	cn.chatBaseURL = newChatTestServer(t, cnFake).URL
+	return exitFallbackFixture{intl: intl, cn: cn, intlFake: intlFake, cnFake: cnFake}
+}
+
+func TestExitFallbackChain(t *testing.T) {
+	t.Run("chain runs when legacy switch is off", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		stream, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		defer stream.Close()
+		if calls := fixture.intlFake.snapshot(); len(calls) != 1 {
+			t.Fatalf("intl calls = %d, want 1", len(calls))
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 1 {
+			t.Fatalf("cn calls = %d, want 1", len(calls))
+		}
+		usage := chatStreamUsage(t, stream)
+		if usage.Realm != realmCN || usage.Account != "cn-a" {
+			t.Fatalf("usage realm/account = %q/%q, want cn/cn-a", usage.Realm, usage.Account)
+		}
+	})
+
+	t.Run("duplicate and self exits do not duplicate a hop", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn", "cn", "intl"},
+		}, nil)
+		stream, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		defer stream.Close()
+		if calls := fixture.cnFake.snapshot(); len(calls) != 1 {
+			t.Fatalf("cn calls = %d, want exactly 1", len(calls))
+		}
+	})
+
+	t.Run("translated model is sent to the target exit", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		stream, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash-1017", map[string]any{
+			"model":    "deepseek-v4.1-flash-1017",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		defer stream.Close()
+		calls := fixture.cnFake.snapshot()
+		if len(calls) != 1 {
+			t.Fatalf("cn calls = %d, want 1", len(calls))
+		}
+		body := decodeChatBody(t, calls[0])
+		if got := strings.TrimSpace(metaText(body["model"])); got != "deepseek-v4.1-flash" {
+			t.Fatalf("cn upstream model = %q, want deepseek-v4.1-flash", got)
+		}
+		if usage := chatStreamUsage(t, stream); usage.Model != "deepseek-v4.1-flash" {
+			t.Fatalf("usage model = %q, want serving model", usage.Model)
+		}
+	})
+
+	t.Run("missing target model does not fall back", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		_, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "gpt-6-astra", map[string]any{
+			"model":    "gpt-6-astra",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err == nil {
+			t.Fatal("OpenChat unexpectedly succeeded")
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+			t.Fatalf("missing target model fell back %d times", len(calls))
+		}
+	})
+
+	t.Run("target exit must be enabled", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, map[string]any{"enabled": false})
+		_, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		}))
+		if err == nil {
+			t.Fatal("OpenChat unexpectedly succeeded")
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+			t.Fatalf("disabled target exit fell back %d times", len(calls))
+		}
+	})
+}
+
+func TestExitFallbackExplicitRealmSuppressesChain(t *testing.T) {
+	t.Run("request flag", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		req := chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		// The API layer sets this when the request or API key names a realm.
+		req.AllowRealmFallback = boolPointer(false)
+		if _, err := fixture.intl.OpenChat(context.Background(), req); err == nil {
+			t.Fatal("OpenChat unexpectedly succeeded")
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+			t.Fatalf("explicit realm request fell back %d times", len(calls))
+		}
+	})
+
+	t.Run("X-Realm header", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		req := chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		req.Headers = http.Header{"X-Realm": []string{"intl"}}
+		if _, err := fixture.intl.OpenChat(context.Background(), req); err == nil {
+			t.Fatal("OpenChat unexpectedly succeeded")
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+			t.Fatalf("X-Realm request fell back %d times", len(calls))
+		}
+	})
+}
+
+func TestExitFallbackPreservesAllowedAccounts(t *testing.T) {
+	t.Run("allowed account is the only target account used", func(t *testing.T) {
+		dir := t.TempDir()
+		writePoolSettings(t, dir, map[string]any{
+			"workbuddy": map[string]any{
+				"intl": map[string]any{"realm_fallback_chain": []any{"cn"}},
+				"cn":   map[string]any{},
+			},
+		})
+		writeChatAccount(t, dir, "intl-a", realmIntl, map[string]any{"product": productDesktop})
+		writeChatAccount(t, dir, "cn-a", realmCN, map[string]any{"product": productDesktop})
+		writeChatAccount(t, dir, "cn-b", realmCN, map[string]any{"product": productDesktop})
+		intl, _ := newPoolProvider(t, realmIntl, dir)
+		cn, _ := newPoolProvider(t, realmCN, dir)
+		intl.SetPeer(cn)
+		intlFake := &chatTestFake{status: http.StatusTooManyRequests, body: `{"error":{"message":"throttled"}}`}
+		cnFake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+		intl.chatBaseURL = newChatTestServer(t, intlFake).URL
+		cn.chatBaseURL = newChatTestServer(t, cnFake).URL
+
+		req := chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		req.AllowedAccounts = []string{"cn-b"}
+		stream, err := intl.OpenChat(context.Background(), req)
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		defer stream.Close()
+		calls := cnFake.snapshot()
+		if len(calls) != 1 {
+			t.Fatalf("cn calls = %d, want 1", len(calls))
+		}
+		if auth := calls[0].Header.Get("Authorization"); !strings.Contains(auth, "cn-b") {
+			t.Fatalf("fallback used unauthorized account: Authorization=%q", auth)
+		}
+		if usage := chatStreamUsage(t, stream); usage.Account != "cn-b" {
+			t.Fatalf("usage account = %q, want cn-b", usage.Account)
+		}
+	})
+
+	t.Run("allow-list without a target account never reaches upstream", func(t *testing.T) {
+		fixture := newExitFallbackFixture(t, map[string]any{
+			"realm_fallback_chain": []any{"cn"},
+		}, nil)
+		req := chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+			"model":    "deepseek-v4.1-flash",
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		})
+		req.AllowedAccounts = []string{"intl-a"}
+		if _, err := fixture.intl.OpenChat(context.Background(), req); err == nil {
+			t.Fatal("OpenChat unexpectedly succeeded")
+		}
+		if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+			t.Fatalf("allow-list leaked to cn: %d calls", len(calls))
+		}
+	})
+}
+
+func TestExitFallbackChainHonorsModelAllowList(t *testing.T) {
+	fixture := newExitFallbackFixture(t, map[string]any{
+		"realm_fallback_chain": []any{"cn"},
+	}, nil)
+	req := chatRequest(t, "deepseek-v4.1-flash-1017", map[string]any{
+		"model":    "deepseek-v4.1-flash-1017",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	req.AllowedModels = []string{"deepseek-v4.1-flash-1017"}
+	if _, err := fixture.intl.OpenChat(context.Background(), req); err == nil {
+		t.Fatal("OpenChat unexpectedly succeeded")
+	}
+	if calls := fixture.cnFake.snapshot(); len(calls) != 0 {
+		t.Fatalf("translated model bypassed the key model allow-list: %d calls", len(calls))
+	}
+}
+
+func TestExitFallbackLegacySwitchStillWorks(t *testing.T) {
+	fixture := newExitFallbackFixture(t, map[string]any{
+		"realm_fallback_enabled": true,
+	}, nil)
+	stream, err := fixture.intl.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if calls := fixture.cnFake.snapshot(); len(calls) != 1 {
+		t.Fatalf("legacy fallback cn calls = %d, want 1", len(calls))
+	}
+}

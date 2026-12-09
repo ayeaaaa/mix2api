@@ -75,6 +75,13 @@ type Config struct {
 	// single account's wire identity, not which realm serves the request.
 	RealmFallbackEnabled bool `json:"realm_fallback_enabled"`
 
+	// RealmFallbackChain is the opt-in ordered exit list used after the primary
+	// exit fails. It is independent of RealmFallbackEnabled so deployments can
+	// keep the legacy intl→cn switch while adopting an explicit chain. Empty
+	// means off; invalid realms and the provider's own realm are dropped, and
+	// duplicates keep their first position.
+	RealmFallbackChain []string `json:"realm_fallback_chain"`
+
 	// Restricted403RotateMax mirrors v1's default 0: an account-level 403/11140
 	// parks the account and stops the request instead of rotating the same
 	// device fingerprint through the rest of the pool. Operators may raise it
@@ -115,6 +122,7 @@ func defaultConfig(realm string) Config {
 		AccountMaxConcurrent:   defaultAccountMaxConcurrent,
 		AutoSwitchProduct:      false,
 		RealmFallbackEnabled:   false,
+		RealmFallbackChain:     nil,
 		Restricted403RotateMax: 0,
 		AutoSwitchProducts:     append([]string(nil), defaultAutoSwitchProducts...),
 		IdentityVersions:       Versions{},
@@ -242,6 +250,8 @@ func rawRealmSettings(settings map[string]any, realm string) map[string]any {
 	inherit("auto_switch_products", value, exists)
 	value, exists = settings["realm_fallback_enabled"]
 	inherit("realm_fallback_enabled", value, exists)
+	value, exists = settings["realm_fallback_chain"]
+	inherit("realm_fallback_chain", value, exists)
 	value, exists = settings["restricted_403_rotate_max"]
 	inherit("restricted_403_rotate_max", value, exists)
 	value, exists = settings["identity_versions"]
@@ -285,7 +295,7 @@ func SaveConfig(store *config.Store, realm string, patch map[string]any) (Config
 		switch key {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "account_max_concurrent",
-			"auto_switch_product", "realm_fallback_enabled",
+			"auto_switch_product", "realm_fallback_enabled", "realm_fallback_chain",
 			"restricted_403_rotate_max", "auto_switch_products",
 			"identity_versions", "private_data":
 			raw[key] = value
@@ -312,6 +322,7 @@ func configValues(cfg Config) map[string]any {
 		"account_max_concurrent":    cfg.AccountMaxConcurrent,
 		"auto_switch_product":       cfg.AutoSwitchProduct,
 		"realm_fallback_enabled":    cfg.RealmFallbackEnabled,
+		"realm_fallback_chain":      append([]string(nil), cfg.RealmFallbackChain...),
 		"restricted_403_rotate_max": cfg.Restricted403RotateMax,
 		"auto_switch_products":      cfg.AutoSwitchProducts,
 		"identity_versions":         versionsValues(cfg.IdentityVersions),
@@ -342,6 +353,7 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 	cfg.AccountMaxConcurrent = accountMaxConcurrentValue(raw["account_max_concurrent"])
 	cfg.AutoSwitchProduct = isTrue(raw["auto_switch_product"])
 	cfg.RealmFallbackEnabled = isTrue(raw["realm_fallback_enabled"])
+	cfg.RealmFallbackChain = realmFallbackChainValue(raw["realm_fallback_chain"], realm)
 	cfg.Restricted403RotateMax = boundedInt(raw["restricted_403_rotate_max"], 0, 0, 100)
 	cfg.AutoSwitchProducts = autoSwitchProductsValue(raw["auto_switch_products"])
 	if value, exists := raw["identity_versions"]; exists {
@@ -415,6 +427,49 @@ func autoSwitchProductsValue(value any) []string {
 		for _, item := range defaultAutoSwitchProducts {
 			add(item)
 		}
+	}
+	return out
+}
+
+// realmFallbackChainValue normalizes an ordered exit list. The provider's own
+// realm is dropped so a chain can never point back at itself, invalid names are
+// ignored, and duplicates keep their first position. A string is accepted as a
+// comma/whitespace-separated list for hand-edited settings.
+func realmFallbackChainValue(value any, realm string) []string {
+	var values []any
+	switch typed := value.(type) {
+	case []any:
+		values = typed
+	case []string:
+		values = make([]any, 0, len(typed))
+		for _, item := range typed {
+			values = append(values, item)
+		}
+	case string:
+		fields := strings.FieldsFunc(typed, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		})
+		values = make([]any, 0, len(fields))
+		for _, item := range fields {
+			values = append(values, item)
+		}
+	default:
+		return nil
+	}
+
+	self := realmOrDefault(realm)
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool)
+	for _, item := range values {
+		normalized, ok := normalizeRealm(stringValue(item))
+		if !ok || normalized == self || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

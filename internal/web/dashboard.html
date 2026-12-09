@@ -3032,11 +3032,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '出口级瞬时失败退避': 'Egress-level transient backoff',
     '启用出口级退避': 'Enable egress backoff',
     '跨出口回退（国际版 → 国内版）': 'Cross-exit fallback (Global → China)',
+    '回退链（按顺序，逗号分隔）': 'Fallback chain (ordered, comma separated)',
+    '回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。': 'Leave the chain empty to use the legacy switch; when set, exits are tried in order, duplicates keep their first position, and models missing from the target exit catalogue are never substituted.',
     '启用跨出口回退': 'Enable cross-exit fallback',
     '已启用：国际版限流时回退到国内版': 'Enabled: retrying on the China exit when Global is throttled',
     '已关闭跨出口回退': 'Cross-exit fallback disabled',
     '国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。': 'When the Global exit throttles a model, spends its daily quota, or has every account cooling down, the same model may be retried on the China exit. Off by default: the two exits are separate upstreams with separate quota and separate credit ledgers, so mixing them breaks deployments that spend Global credit only.',
-    '只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。': 'Only for models both exits serve (Global-only models such as gpt-* / gemini-* never fall back). The direction is one-way: the China exit never falls back to Global. Requests that name an exit explicitly (a key bound to one, or an X-Realm / ?realm= header) are left alone.',
+    '只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。': 'Only for models both exits serve (Global-only models such as gpt-* / gemini-* never fall back). With an empty chain the legacy switch only goes Global → China; listing intl in the chain also lets the China exit fall back to Global. Requests that name an exit explicitly (a key bound to one, or an X-Realm / ?realm= header) are left alone.',
     '传输类失败与 502/503/504 按代理出口记录：同一个出口的账号共用一个计数器，退避 1 秒起、翻倍、封顶 15 秒，任一次成功即清零。退避期间该出口的账号会被跳过；所有出口都在退避时 fail-open。账号级熔断规则不变。默认关闭。': 'Transport failures and 502/503/504 are tracked per proxy egress: accounts sharing an egress share one counter. Backoff starts at 1s, doubles, caps at 15s, and any success clears it. Accounts on a backing-off egress are skipped; when every egress is backing off, selection fails open. Account-level breaker rules are unchanged. Off by default.',
     '已启用：出口级瞬时失败退避': 'On: egress-level transient backoff',
     '已关闭出口级瞬时失败退避': 'Egress-level transient backoff off',
@@ -4450,11 +4452,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "出口级瞬时失败退避": "出口級瞬時失敗退避",
     "启用出口级退避": "啟用出口級退避",
     "跨出口回退（国际版 → 国内版）": "跨出口回退（國際版 → 國內版）",
+    "回退链（按顺序，逗号分隔）": "回退鏈（按順序，逗號分隔）",
+    "回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。": "回退鏈留空時沿用舊開關；填寫後按順序嘗試這些出口，重複項只保留第一次，目標出口目錄中沒有的模型不會回退。",
     "启用跨出口回退": "啟用跨出口回退",
     "已启用：国际版限流时回退到国内版": "已啟用：國際版限流時回退到國內版",
     "已关闭跨出口回退": "已關閉跨出口回退",
     "国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。": "國際版出口把某個模型限流、當日額度用滿、或整池都在冷卻時，允許改用同名的國內版出口再試一次。預設關閉——兩個出口是兩套上游、兩套額度、兩套積分口徑，混用會讓「這個 Key 只花國際額度」的部署失去保證。",
-    "只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。": "只對兩個出口都提供的模型生效（gpt-* / gemini-* 等國際版獨佔模型不回退）；方向是單向的，國內版永遠不會回退到國際版。出口被明確指定的請求（Key 綁定了出口，或客戶端帶了 X-Realm / ?realm=）不受影響。",
+    "只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。": "只對兩個出口都提供的模型生效（gpt-* / gemini-* 等國際版獨佔模型不回退）。未填寫回退鏈時沿用舊開關，只做國際版→國內版的單向回退；回退鏈明確包含 intl 時，國內版也可回退到國際版。出口被明確指定的請求（Key 綁定了出口，或客戶端帶了 X-Realm / ?realm=）不受影響。",
     "传输类失败与 502/503/504 按代理出口记录：同一个出口的账号共用一个计数器，退避 1 秒起、翻倍、封顶 15 秒，任一次成功即清零。退避期间该出口的账号会被跳过；所有出口都在退避时 fail-open。账号级熔断规则不变。默认关闭。": "傳輸類失敗與 502/503/504 按代理出口記錄：同一個出口的帳號共用一個計數器，退避 1 秒起、翻倍、封頂 15 秒，任一次成功即清零。退避期間該出口的帳號會被跳過；所有出口都在退避時 fail-open。帳號級熔斷規則不變。預設關閉。",
     "已启用：出口级瞬时失败退避": "已啟用：出口級瞬時失敗退避",
     "已关闭出口级瞬时失败退避": "已關閉出口級瞬時失敗退避",
@@ -8418,10 +8422,17 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
               国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。
             </div>
             <div style="font-size:12px;color:var(--warn);margin-top:4px">
-              只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。
+              只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。
+            </div>
+            <div style="font-size:12px;color:var(--dim);margin-top:4px">
+              回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+              回退链（按顺序，逗号分隔）
+              <input id="setRealmFallbackChain" type="text" placeholder="cn" style="width:180px">
+            </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
               <input id="setRealmFallback" type="checkbox" style="width:16px;height:16px">
               启用跨出口回退
@@ -19049,6 +19060,10 @@ async function loadSettings(showToast){
         realmFallbackState.textContent = realmFallback ? '(已启用)' : '(未启用)';
         realmFallbackState.style.color = realmFallback ? 'var(--accent2)' : 'var(--dim)';
       }
+      const realmFallbackChain = Array.isArray(data.realm_fallback_chain)
+        ? data.realm_fallback_chain.join(',') : '';
+      const realmFallbackChainInput = document.getElementById('setRealmFallbackChain');
+      if(realmFallbackChainInput) realmFallbackChainInput.value = realmFallbackChain;
       const windowProbe = data.window_probe !== false;
       const windowProbeInput = document.getElementById('setWindowProbe');
       if(windowProbeInput) windowProbeInput.checked = windowProbe;
@@ -20691,9 +20706,14 @@ async function saveRemainingPriority(btn){
 async function saveRealmFallback(btn){
   const el = document.getElementById('setRealmFallback');
   const value = !!(el && el.checked);
+  const chainEl = document.getElementById('setRealmFallbackChain');
+  const chain = (chainEl ? chainEl.value : '')
+    .split(/[\s,;]+/)
+    .map(item => item.trim().toLowerCase())
+    .filter((item, index, list) => (item === 'intl' || item === 'cn') && list.indexOf(item) === index);
   if(btn) btn.disabled = true;
   try {
-    await postJSON('/settings/save', {realm_fallback_enabled: value});
+    await postJSON('/settings/save', {realm_fallback_enabled: value, realm_fallback_chain: chain});
     toast(value ? '已启用：国际版限流时回退到国内版' : '已关闭跨出口回退', 'ok');
     loadSettings();
   } catch(e) {
