@@ -76,15 +76,49 @@ func TestAgenticSSEFrames(t *testing.T) {
 	}
 }
 
-func TestAgenticLastDoneFrameWins(t *testing.T) {
+func TestAgenticFirstDoneFrameWins(t *testing.T) {
 	body := "event: done\ndata: {\"synthesis\":{\"content\":\"first\"}}\n\n" +
 		"event: done\ndata: {\"synthesis\":{\"content\":\"second\"}}\n\n"
 	got, err := parseAgenticSSE(strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "second" {
-		t.Fatalf("got %q", got)
+	if got != "first" {
+		t.Fatalf("got %q, want the first valid synthesis", got)
+	}
+}
+
+type agenticErrorAfterReader struct {
+	body string
+	done bool
+}
+
+func (r *agenticErrorAfterReader) Read(p []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		n := copy(p, r.body)
+		return n, nil
+	}
+	return 0, errors.New("keep-alive read failed")
+}
+
+func TestAgenticReturnsSynthesisBeforeLaterReadError(t *testing.T) {
+	reader := &agenticErrorAfterReader{body: agenticSSE("survives")}
+	got, err := parseAgenticSSE(reader)
+	if err != nil {
+		t.Fatalf("read error after done discarded the synthesis: %v", err)
+	}
+	if got != "survives" {
+		t.Fatalf("got %q, want survives", got)
+	}
+}
+
+func TestAgenticEmptySynthesisWaitsForLaterFrame(t *testing.T) {
+	body := "event: done\ndata: {\"synthesis\":{\"content\":\"\"}}\n\n" +
+		"event: done\ndata: {\"synthesis\":{\"content\":\"later\"}}\n\n"
+	got, err := parseAgenticSSE(strings.NewReader(body))
+	if err != nil || got != "later" {
+		t.Fatalf("got %q, err %v", got, err)
 	}
 }
 
@@ -172,6 +206,53 @@ func TestAgenticSearchWithoutSources(t *testing.T) {
 	}
 	if len(Sources(text)) != 0 {
 		t.Fatalf("fabricated sources: %#v", Sources(text))
+	}
+}
+
+func TestAgenticBackendActiveWithoutLocalTools(t *testing.T) {
+	disabled := func() bool { return false }
+	service := New()
+	service.Enabled = disabled
+	service.Backend = func() string { return "local" }
+	if service.Active() {
+		t.Fatal("local backend with local tools off must stay inactive")
+	}
+	service.Backend = func() string { return "agentic" }
+	service.Agentic = agenticTestProvider(&fakeAgenticProvider{})
+	if !service.Active() {
+		t.Fatal("agentic backend must activate without local_web_tools")
+	}
+	service.Agentic = nil
+	if service.Active() {
+		t.Fatal("agentic backend without a provider must stay inactive")
+	}
+}
+
+func TestAgenticSearchSingleFlight(t *testing.T) {
+	fake := &fakeAgenticProvider{sse: agenticSSE("shared"), delay: 50 * time.Millisecond}
+	service := New()
+	service.Backend = func() string { return "agentic" }
+	service.Agentic = agenticTestProvider(fake)
+	service.Enabled = func() bool { return false }
+
+	results := make(chan string, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			results <- service.Search(context.Background(), "same query", 3)
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case text := <-results:
+			if !strings.Contains(text, "shared") {
+				t.Fatalf("result = %q", text)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out")
+		}
+	}
+	if got := atomic.LoadInt32(&fake.calls); got != 1 {
+		t.Fatalf("agentic upstream calls = %d, want one shared flight", got)
 	}
 }
 

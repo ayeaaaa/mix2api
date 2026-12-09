@@ -1,6 +1,7 @@
 package webtools
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -225,18 +226,23 @@ func (a *AgenticProvider) Search(ctx context.Context, query string, numResults i
 	return formatResults(query, rows, note), nil
 }
 
-// parseAgenticSSE consumes the upstream stream and returns the last non-empty
-// `event: done` synthesis. Frames may use LF, CRLF, CR or mixed separators.
+// parseAgenticSSE consumes the upstream stream incrementally and returns as
+// soon as an `event: done` frame carries a non-empty synthesis. A keep-alive
+// or later read error cannot discard an already-valid answer. Frames may use
+// LF, CRLF, CR or mixed separators.
 func parseAgenticSSE(reader io.Reader) (string, error) {
-	raw, err := io.ReadAll(reader)
-	if err != nil {
-		return "", err
+	if reader == nil {
+		return "", errAgenticNoSynthesis
 	}
+	buffered := bufio.NewReaderSize(reader, 64*1024)
+	var frame strings.Builder
 	synthesis := ""
-	for _, frame := range splitAgenticFrames(string(raw)) {
-		event, data := parseAgenticFrame(frame)
+
+	consumeFrame := func() bool {
+		event, data := parseAgenticFrame(frame.String())
+		frame.Reset()
 		if event != "done" || strings.TrimSpace(data) == "" {
-			continue
+			return false
 		}
 		var payload struct {
 			Synthesis struct {
@@ -244,11 +250,45 @@ func parseAgenticSSE(reader io.Reader) (string, error) {
 			} `json:"synthesis"`
 		}
 		if json.Unmarshal([]byte(data), &payload) != nil {
+			return false
+		}
+		if payload.Synthesis.Content == "" {
+			return false
+		}
+		synthesis = payload.Synthesis.Content
+		return true
+	}
+
+	for {
+		line, err := readAgenticLine(buffered)
+		if err != nil {
+			if line != "" {
+				if frame.Len() > 0 {
+					frame.WriteByte('\n')
+				}
+				frame.WriteString(line)
+			}
+			if consumeFrame() {
+				return synthesis, nil
+			}
+			if strings.TrimSpace(synthesis) != "" {
+				return synthesis, nil
+			}
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return "", err
+		}
+		if line == "" {
+			if consumeFrame() {
+				return synthesis, nil
+			}
 			continue
 		}
-		if payload.Synthesis.Content != "" {
-			synthesis = payload.Synthesis.Content
+		if frame.Len() > 0 {
+			frame.WriteByte('\n')
 		}
+		frame.WriteString(line)
 	}
 	if strings.TrimSpace(synthesis) == "" {
 		return "", errAgenticNoSynthesis
@@ -256,32 +296,28 @@ func parseAgenticSSE(reader io.Reader) (string, error) {
 	return synthesis, nil
 }
 
-func splitAgenticFrames(buffer string) []string {
-	frames := []string{}
+// readAgenticLine reads one SSE line, accepting LF, CRLF and bare CR as the
+// terminator. A partial line before EOF is returned with io.EOF so the caller
+// can still inspect it.
+func readAgenticLine(reader *bufio.Reader) (string, error) {
+	var builder strings.Builder
 	for {
-		index, width := findAgenticFrameSeparator(buffer)
-		if index < 0 {
-			if strings.TrimSpace(buffer) != "" {
-				frames = append(frames, buffer)
+		char, err := reader.ReadByte()
+		if err != nil {
+			return builder.String(), err
+		}
+		switch char {
+		case '\n':
+			return builder.String(), nil
+		case '\r':
+			if next, err := reader.Peek(1); err == nil && next[0] == '\n' {
+				_, _ = reader.ReadByte()
 			}
-			return frames
-		}
-		frames = append(frames, buffer[:index])
-		buffer = buffer[index+width:]
-	}
-}
-
-func findAgenticFrameSeparator(buffer string) (int, int) {
-	bestIndex := -1
-	bestWidth := 0
-	for _, separator := range []string{"\n\n", "\r\n\r\n", "\r\r", "\n\r\n", "\r\n\n"} {
-		index := strings.Index(buffer, separator)
-		if index >= 0 && (bestIndex < 0 || index < bestIndex) {
-			bestIndex = index
-			bestWidth = len(separator)
+			return builder.String(), nil
+		default:
+			builder.WriteByte(char)
 		}
 	}
-	return bestIndex, bestWidth
 }
 
 func parseAgenticFrame(frame string) (string, string) {

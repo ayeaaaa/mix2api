@@ -77,11 +77,16 @@ func New() *Service {
 // NewService is an alias for New for composition code.
 func NewService() *Service { return New() }
 
-// Active reports whether the gateway should execute local web rounds. A nil
-// Enabled callback keeps the service enabled, matching tests and embedders.
+// Active reports whether the gateway should execute web rounds. The agentic
+// backend is independently opt-in: selecting it is enough even when the local
+// engine switch is off. A nil Enabled callback keeps the local service enabled,
+// matching tests and embedders.
 func (s *Service) Active() bool {
 	if s == nil {
 		return false
+	}
+	if s.backendName() == "agentic" && s.Agentic != nil {
+		return true
 	}
 	if s.Enabled == nil {
 		return true
@@ -247,11 +252,25 @@ func (s *Service) Search(ctx context.Context, query string, numResults int) stri
 			s.log("webtools: agentic search cache hit for " + query)
 			return cached
 		}
-		if text, err := s.Agentic.Search(ctx, query, numResults); err == nil && strings.TrimSpace(text) != "" {
-			s.cache.put(agenticKey, text, s.CacheTTL, s.now())
-			return text
-		} else if err != nil {
-			s.log("webtools: agentic search failed; falling back to local (" + err.Error() + ")")
+		release, owner := s.waitFlight(ctx, agenticKey)
+		if !owner {
+			if cached, ok := s.cache.get(agenticKey, s.now()); ok {
+				return cached
+			}
+			// The in-flight owner failed without a cache entry; use the local
+			// chain instead of issuing a duplicate upstream request.
+		} else {
+			text, err := func() (string, error) {
+				defer release()
+				return s.Agentic.Search(ctx, query, numResults)
+			}()
+			if err == nil && strings.TrimSpace(text) != "" {
+				s.cache.put(agenticKey, text, s.CacheTTL, s.now())
+				return text
+			}
+			if err != nil {
+				s.log("webtools: agentic search failed; falling back to local (" + err.Error() + ")")
+			}
 		}
 	}
 	key := "search\x00" + strings.ToLower(query) + "\x00" + itoa(numResults)

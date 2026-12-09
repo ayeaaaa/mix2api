@@ -3151,6 +3151,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '本周消耗 Token': 'Tokens used this week',
     '本周请求数': 'Requests this week',
     '本地网络工具': 'Local web tools',
+    '搜索后端': 'Search backend',
+    '本地引擎': 'Local engines',
+    '云端 Agentic': 'Cloud Agentic',
     '更新': 'Update',
     // 「更新于 HH:MM:SS」是 B 版页头的动态拼接串，只有「更新」有词条会拼出「Update于」。
     '更新于': 'Updated at',
@@ -4299,6 +4302,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "本周": "本週",
     "本周 (This Week)": "本週 (This Week)",
     "本地网络工具 (web_search / web_fetch)": "本地網路工具 (web_search / web_fetch)",
+    "搜索后端": "搜尋後端",
+    "本地引擎": "本地引擎",
+    "云端 Agentic": "雲端 Agentic",
     "本机桌面客户端账号": "本機桌面客戶端帳號",
     "权限不足时可以管理员身份运行网关再试一次。": "權限不足時可以管理員身份執行閘道再試一次。",
     "某账号在某模型上被上游限流（429）时，自动在 WB / VSC / CLI 之间换身分重试，每轮最多 4 次。三条身分走不同的配额通道，开启后 429 会少一些。默认关闭。": "某帳號在某模型上被上游限流（429）時，自動在 WB / VSC / CLI 之間換身分重試，每輪最多 4 次。三條身分走不同的配額通道，開啟後 429 會少一些。預設關閉。",
@@ -8189,6 +8195,13 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
               <input id="setLocalWebTools" type="checkbox" style="width:16px;height:16px">
               由网关代跑
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dim)">
+              搜索后端
+              <select id="setWebSearchBackend" style="min-height:36px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:0 10px;color:var(--fg);font:inherit">
+                <option value="local">本地引擎</option>
+                <option value="agentic">云端 Agentic</option>
+              </select>
             </label>
             <button onclick="saveLocalWebTools(this)">保存</button>
           </div>
@@ -19039,10 +19052,15 @@ async function loadSettings(showToast){
       const localWeb = data.local_web_tools === true;
       const localWebInput = document.getElementById('setLocalWebTools');
       if(localWebInput) localWebInput.checked = localWeb;
+      const webBackend = data.web_search_backend === 'agentic' ? 'agentic' : 'local';
+      const webBackendInput = document.getElementById('setWebSearchBackend');
+      if(webBackendInput) webBackendInput.value = webBackend;
       const localWebState = document.getElementById('setLocalWebToolsState');
       if(localWebState){
-        localWebState.textContent = localWeb ? '(已启用)' : '(直通)';
-        localWebState.style.color = localWeb ? 'var(--accent2)' : 'var(--dim)';
+        const webActive = localWeb || webBackend === 'agentic';
+        localWebState.textContent = webBackend === 'agentic' ? '(云端 Agentic)'
+          : (localWeb ? '(已启用)' : '(直通)');
+        localWebState.style.color = webActive ? 'var(--accent2)' : 'var(--dim)';
       }
       const remainingPriority = data.remaining_priority_enabled === true;
       const remainingPriorityInput = document.getElementById('setRemainingPriority');
@@ -20345,10 +20363,13 @@ async function saveDailyChatTimes(btn){
 async function saveLocalWebTools(btn){
   const el = document.getElementById('setLocalWebTools');
   const value = !!(el && el.checked);
+  const backendEl = document.getElementById('setWebSearchBackend');
+  const backend = backendEl && backendEl.value === 'agentic' ? 'agentic' : 'local';
   if(btn) btn.disabled = true;
   try {
-    await postJSON('/settings/save', {local_web_tools: value});
-    toast(value ? '已启用：由网关代跑 web_search / web_fetch' : '已关闭：工具声明原样透传', 'ok');
+    await postJSON('/settings/save', {local_web_tools: value, web_search_backend: backend});
+    const active = value || backend === 'agentic';
+    toast(active ? '已启用：由网关代跑 web_search / web_fetch' : '已关闭：工具声明原样透传', 'ok');
     loadSettings();
   } catch(e) {
     toast('保存失败: ' + e.message, 'bad');
