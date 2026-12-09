@@ -1648,7 +1648,8 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 	usable := false
 	var best time.Duration
 	reason := ""
-	consider := func(wait time.Duration, why string) {
+	bestBusy := false
+	consider := func(wait time.Duration, why string, busy bool) {
 		if wait <= 0 || why == "" {
 			return
 		}
@@ -1658,6 +1659,7 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 		if best == 0 || wait < best {
 			best = wait
 			reason = why
+			bestBusy = busy
 		}
 	}
 
@@ -1704,11 +1706,11 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 		account.mu.RUnlock()
 
 		if modelWait > 0 {
-			consider(modelWait, "every usable WorkBuddy account is waiting for the upstream model window to reset")
+			consider(modelWait, "every usable WorkBuddy account is waiting for the upstream model window to reset", false)
 			continue
 		}
 		if busy {
-			consider(5*time.Second, admissionBusyReason)
+			consider(5*time.Second, admissionBusyReason, true)
 			continue
 		}
 		if guard != nil && guard(account, model) {
@@ -1716,7 +1718,7 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 			if name == "" {
 				name = "custom"
 			}
-			consider(guardAdmissionWait(name, now, midnight), guardAdmissionReason(name))
+			consider(guardAdmissionWait(name, now, midnight), guardAdmissionReason(name), false)
 			continue
 		}
 		usable = true
@@ -1724,11 +1726,12 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 	if usable || candidates == 0 {
 		return 0, "", false
 	}
-	return best, reason, best > 0 && reason == admissionBusyReason
+	return best, reason, bestBusy
 }
 
-// admissionBusyReason is both the v1-facing explanation and the marker the
-// chat layer uses to classify a pool-wide concurrency wait as pool_busy.
+// admissionBusyReason is the v1-facing explanation for a pool-wide
+// concurrency wait. Classification uses the explicit busy flag above, never
+// this string.
 const admissionBusyReason = "every usable WorkBuddy account is already serving its concurrency cap"
 
 func guardAdmissionWait(guard string, now, midnight time.Time) time.Duration {

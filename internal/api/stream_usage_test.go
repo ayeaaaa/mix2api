@@ -70,3 +70,21 @@ func TestUsageShellDroppedErrorPreserved(t *testing.T) {
 		t.Fatalf("error frame was not preserved: %#v", out)
 	}
 }
+
+// TestChoiceLessMetadataFramesPreserved proves the shell drop is limited to
+// pure usage/envelope frames. Provider metadata and error-like frames without
+// an "error" key must survive.
+func TestChoiceLessMetadataFramesPreserved(t *testing.T) {
+	normalizer := newStreamNormalizer("m1")
+	metadata := []byte(`data: {"id":"up","object":"chat.completion.chunk","created":1,"model":"m1","choices":[],"prompt_filter_results":[{"content_filter_results":{"hate":{"filtered":false}}}]}` + "\n\n")
+	out := normalizer.absorb(metadata)
+	if len(out) != 1 || !strings.Contains(string(out[0]), "prompt_filter_results") {
+		t.Fatalf("metadata-only choice-less frame was dropped: %#v", out)
+	}
+
+	errorLike := []byte(`data: {"code":11128,"message":"unapproved channel"}` + "\n\n")
+	out = normalizer.absorb(errorLike)
+	if len(out) != 1 || !strings.Contains(string(out[0]), "11128") || !strings.Contains(string(out[0]), "unapproved channel") {
+		t.Fatalf("error-like frame without error key was dropped: %#v", out)
+	}
+}

@@ -224,7 +224,9 @@ func (n *streamNormalizer) absorb(frame []byte) [][]byte {
 		n.created = created
 	}
 
+	usageSeenHere := false
 	if usage, ok := chunk["usage"].(map[string]any); ok && len(usage) > 0 {
+		usageSeenHere = true
 		n.usageSeen = true
 		n.usage = betterUsage(n.usage, usage)
 		delete(chunk, "usage")
@@ -296,10 +298,11 @@ func (n *streamNormalizer) absorb(frame []byte) [][]byte {
 			meaningful = true
 		}
 	}
-	// A choice-less frame carries no content. Usage-only shells are hoisted
-	// into the trailing usage frame and dropped here; an error frame must still
-	// reach the client.
-	if len(choices) == 0 && chunk["error"] == nil {
+	// Drop only pure usage shells and frames that carry nothing beyond the
+	// chunk envelope. Metadata-only choice-less frames (for example Azure
+	// prompt_filter_results) and error-like frames without an "error" key must
+	// survive; an actual error frame must always reach the client.
+	if len(choices) == 0 && chunk["error"] == nil && (usageSeenHere || pureChoiceLessShell(chunk)) {
 		return prefixFrames
 	}
 	if len(choices) > 0 && !meaningful {
@@ -551,6 +554,19 @@ func (n *streamNormalizer) chunk(delta map[string]any, finish any) []byte {
 		return nil
 	}
 	return []byte("data: " + string(encoded) + "\n\n")
+}
+
+// pureChoiceLessShell reports whether a choice-less chunk carries nothing
+// beyond the standard envelope fields, so dropping it cannot lose metadata.
+func pureChoiceLessShell(chunk map[string]any) bool {
+	for key := range chunk {
+		switch key {
+		case "id", "object", "created", "model", "choices":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (n *streamNormalizer) usageFrame(usage map[string]any) []byte {
