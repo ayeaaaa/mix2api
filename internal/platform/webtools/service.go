@@ -31,6 +31,12 @@ type Service struct {
 	// Enabled gates local execution without replacing the service. Nil means
 	// enabled (tests and embedders); composition reads the panel setting.
 	Enabled func() bool
+	// Backend returns the configured web_search backend: "local" (default) or
+	// "agentic". Nil keeps the local engine chain.
+	Backend func() string
+	// Agentic is the opt-in cloud search backend. Nil disables it even when
+	// Backend says "agentic".
+	Agentic *AgenticProvider
 
 	cache *ttlCache
 
@@ -85,6 +91,19 @@ func (s *Service) Active() bool {
 
 // Default is the package-level service used by the convenience functions.
 var Default = New()
+
+// backendName returns the configured search backend. Unknown or missing values
+// keep the local engine chain, so an old settings file is byte-for-byte
+// unchanged.
+func (s *Service) backendName() string {
+	if s == nil || s.Backend == nil {
+		return "local"
+	}
+	if strings.EqualFold(strings.TrimSpace(s.Backend()), "agentic") {
+		return "agentic"
+	}
+	return "local"
+}
 
 func (s *Service) ensureReady() {
 	if s == nil {
@@ -218,6 +237,22 @@ func (s *Service) Search(ctx context.Context, query string, numResults int) stri
 	}
 	if numResults > MaxResults {
 		numResults = MaxResults
+	}
+	if s.backendName() == "agentic" && s.Agentic != nil {
+		scope := SearchScopeFromContext(ctx)
+		agenticKey := "agentic\x00" + strings.ToLower(scope.Realm) + "\x00" +
+			strings.Join(scope.AllowedAccounts, "\x01") + "\x00" +
+			strings.ToLower(query) + "\x00" + itoa(numResults)
+		if cached, ok := s.cache.get(agenticKey, s.now()); ok {
+			s.log("webtools: agentic search cache hit for " + query)
+			return cached
+		}
+		if text, err := s.Agentic.Search(ctx, query, numResults); err == nil && strings.TrimSpace(text) != "" {
+			s.cache.put(agenticKey, text, s.CacheTTL, s.now())
+			return text
+		} else if err != nil {
+			s.log("webtools: agentic search failed; falling back to local (" + err.Error() + ")")
+		}
 	}
 	key := "search\x00" + strings.ToLower(query) + "\x00" + itoa(numResults)
 	if cached, ok := s.cache.get(key, s.now()); ok {

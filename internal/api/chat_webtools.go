@@ -23,6 +23,7 @@ func (s *Server) runChatWebRounds(
 	if !wants.Search && !wants.Fetch {
 		return nil, false, nil
 	}
+	ctx = webtools.WithSearchScope(ctx, provider.Realm(), base.AllowedAccounts)
 	chat := map[string]any{}
 	decoder := json.NewDecoder(bytes.NewReader(mustMarshalRawMap(request.payload)))
 	decoder.UseNumber()

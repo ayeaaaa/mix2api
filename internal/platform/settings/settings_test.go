@@ -789,3 +789,45 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 		t.Fatalf("view flags = %#v", view)
 	}
 }
+
+func TestWebSearchBackend(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["web_search_backend"] != "local" {
+		t.Fatalf("default backend = %#v", view["web_search_backend"])
+	}
+
+	reply, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": "agentic",
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if reply["web_search_backend"] != "agentic" {
+		t.Fatalf("reply backend = %#v", reply["web_search_backend"])
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["web_search_backend"] != "agentic" {
+		t.Fatalf("stored backend = %#v", view["web_search_backend"])
+	}
+
+	if _, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": "bogus",
+	}); err == nil {
+		t.Fatal("invalid backend accepted")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": 1,
+	}); err == nil {
+		t.Fatal("non-string backend accepted")
+	}
+}

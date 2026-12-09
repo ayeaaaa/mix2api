@@ -214,6 +214,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"usage":                       usageView(data),
 		"prompt":                      promptView(data),
 		"local_web_tools":             boolTrue(data["local_web_tools"]),
+		"web_search_backend":          webSearchBackend(data),
 		"window_probe":                boolDefaultTrue(data["window_probe"]),
 		"quota_scan_models":           stringSlice(data["quota_scan_models"]),
 		"quota_scan_interval_hours":   6,
@@ -529,6 +530,18 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch[key] = value
 		reply[key] = value
+	}
+	if raw, present := patch["web_search_backend"]; present {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("web_search_backend must be local or agentic")
+		}
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value != "local" && value != "agentic" {
+			return nil, errors.New("web_search_backend must be local or agentic")
+		}
+		platformPatch["web_search_backend"] = value
+		reply["web_search_backend"] = value
 	}
 	if raw, present := patch["pricing_refresh_minutes"]; present {
 		minutes, err := nonNegativeFloat(raw, false, "pricing_refresh_minutes")
@@ -1335,6 +1348,15 @@ func accountMaxConcurrent(data map[string]any) int {
 		}
 	}
 	return defaultAccountMaxConcurrent
+}
+
+func webSearchBackend(data map[string]any) string {
+	if value, ok := data["web_search_backend"].(string); ok {
+		if strings.EqualFold(strings.TrimSpace(value), "agentic") {
+			return "agentic"
+		}
+	}
+	return "local"
 }
 
 func uiLanguage(data map[string]any) string {
