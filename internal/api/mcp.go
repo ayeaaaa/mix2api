@@ -5,12 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/logs"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 const mcpProtocolVersion = "2025-06-18"
@@ -255,6 +260,26 @@ func (s *Server) mcpCallTool(ctx context.Context, r *http.Request, name string, 
 			return mcpToolError("video task not found")
 		}
 		return mcpToolJSON(taskPublic(service, task))
+	case "get_credit_balance":
+		realm, err := s.mcpPreflightRealm(ctx, r, args)
+		if err != nil {
+			return mcpToolError(err.Error())
+		}
+		return mcpToolJSON(s.mcpCreditBalance(ctx, realm, allowed))
+	case "get_model_remaining":
+		realm, err := s.mcpPreflightRealm(ctx, r, args)
+		if err != nil {
+			return mcpToolError(err.Error())
+		}
+		model, _, err := mcpOptionalString(args, "model")
+		if err != nil {
+			return mcpToolError(err.Error())
+		}
+		payload, err := s.mcpModelRemaining(ctx, realm, strings.ToLower(strings.TrimSpace(model)), allowed)
+		if err != nil {
+			return mcpToolError(err.Error())
+		}
+		return mcpToolJSON(payload)
 	case "strip_watermark":
 		if !service.Config().StripWatermark {
 			return mcpToolError("image watermark strip is disabled")
@@ -277,6 +302,316 @@ func (s *Server) mcpCallTool(ctx context.Context, r *http.Request, name string, 
 	default:
 		return mcpToolError("unknown tool: " + name)
 	}
+}
+
+func mcpOptionalString(args map[string]any, key string) (string, bool, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return "", false, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", true, fmt.Errorf("%s must be a string", key)
+	}
+	return text, true, nil
+}
+
+func mcpValidPreflightRealm(realm string) bool {
+	switch realm {
+	case "cn", "intl", "codearts", "raccoon", "all":
+		return true
+	default:
+		return false
+	}
+}
+
+// mcpPreflightRealm resolves the exit for the read-only preflight tools. An
+// explicit argument may not escape a key's realm binding; without an argument
+// the bound realm wins, then the panel's active exit, then the media exit.
+func (s *Server) mcpPreflightRealm(ctx context.Context, r *http.Request, args map[string]any) (string, error) {
+	requested, _, err := mcpOptionalString(args, "realm")
+	if err != nil {
+		return "", err
+	}
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	if requested != "" && !mcpValidPreflightRealm(requested) {
+		return "", errors.New("realm must be one of cn, intl, codearts, raccoon or all")
+	}
+	bound := strings.ToLower(strings.TrimSpace(s.requestBoundRealm(r)))
+	// A key bound to "gateway" may use every provider, so it behaves like an
+	// unbound key whose default scope is "all".
+	gateway := bound == "gateway"
+	if gateway {
+		bound = ""
+	}
+	if requested != "" {
+		if bound != "" && requested != bound {
+			return "", fmt.Errorf("this API key is bound to the %s exit and cannot query the %s exit", bound, requested)
+		}
+		return requested, nil
+	}
+	if bound != "" {
+		return bound, nil
+	}
+	if gateway {
+		return "all", nil
+	}
+	if s.realm != nil {
+		if active := strings.ToLower(strings.TrimSpace(s.realm.Active(ctx))); active != "" {
+			return active, nil
+		}
+	}
+	if s.usage != nil {
+		if active := strings.ToLower(strings.TrimSpace(s.usage.DefaultRealmValue())); active != "" {
+			return active, nil
+		}
+	}
+	if s.opts.Media != nil {
+		if active := strings.ToLower(strings.TrimSpace(s.opts.Media.Config().Realm)); active != "" {
+			return active, nil
+		}
+	}
+	return "all", nil
+}
+
+func mcpAccountSet(allowed []string) map[string]bool {
+	if len(allowed) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(allowed))
+	for _, uid := range allowed {
+		out[strings.TrimSpace(uid)] = true
+	}
+	return out
+}
+
+// mcpCreditBalance aggregates the providers' cached credit snapshots. It never
+// calls an upstream refresh, and a provider with no known snapshot contributes
+// nothing so the result stays null instead of pretending the balance is zero.
+func (s *Server) mcpCreditBalance(ctx context.Context, realm string, allowed []string) map[string]any {
+	allowedSet := mcpAccountSet(allowed)
+	enabled, known := 0, 0
+	total := 0.0
+	for _, provider := range s.providers {
+		source, ok := provider.(providers.NotificationAccountProvider)
+		if !ok {
+			continue
+		}
+		rows, err := source.NotificationAccounts(ctx)
+		if err != nil {
+			continue
+		}
+		for _, row := range rows {
+			if row.Disabled {
+				continue
+			}
+			if realm != "" && realm != "all" && !strings.EqualFold(strings.TrimSpace(row.Realm), realm) {
+				continue
+			}
+			if allowedSet != nil && !allowedSet[strings.TrimSpace(row.UID)] {
+				continue
+			}
+			enabled++
+			// NotificationAccount uses zero remain/total to mean "no known
+			// snapshot", so a zero pair stays unknown rather than a zero balance.
+			if row.CreditsRemain == 0 && row.CreditsTotal == 0 {
+				continue
+			}
+			if math.IsNaN(row.CreditsRemain) || math.IsInf(row.CreditsRemain, 0) || row.CreditsRemain < 0 {
+				continue
+			}
+			total += row.CreditsRemain
+			known++
+		}
+	}
+	var balance any
+	if known > 0 {
+		balance = math.Round(total*100) / 100
+	}
+	return map[string]any{
+		"balance":                   balance,
+		"unit":                      "credit",
+		"realm":                     realm,
+		"accounts_enabled":          enabled,
+		"accounts_with_credit_data": known,
+	}
+}
+
+type mcpRemainingTotal struct {
+	realm     string
+	model     string
+	budget    any
+	total     int64
+	hasTotal  bool
+	pairs     int64
+	available int64
+	cooling   int64
+	unknown   int64
+	estimated int64
+}
+
+var mcpRemainingRowKeys = []string{
+	"uid", "nickname", "realm", "model", "used", "budget",
+	"budget_min", "budget_max", "samples", "remaining", "used_pct",
+	"window_start", "window_iso", "reset_at", "reset_iso",
+	"cooling", "estimated",
+}
+
+func mcpIntValue(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case float64:
+		if math.IsNaN(typed) || math.IsInf(typed, 0) {
+			return 0, false
+		}
+		return int64(typed), true
+	case json.Number:
+		number, err := typed.Int64()
+		return number, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func mcpBoolValue(value any) bool {
+	flag, _ := value.(bool)
+	return flag
+}
+
+func mcpRemainingRows(value any) []map[string]any {
+	switch typed := value.(type) {
+	case []map[string]any:
+		return typed
+	case []any:
+		out := make([]map[string]any, 0, len(typed))
+		for _, item := range typed {
+			if row, ok := item.(map[string]any); ok {
+				out = append(out, row)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// mcpModelRemaining filters the existing 24h local estimate by realm, account
+// allow-list and a lowercase model substring, then re-aggregates the totals.
+// The cached payload is copied before redaction so no reader sees masked names.
+func (s *Server) mcpModelRemaining(ctx context.Context, realm, needle string, allowed []string) (map[string]any, error) {
+	if s.usage == nil {
+		return nil, errors.New("usage service is unavailable")
+	}
+	snapshot, err := s.usage.Remaining(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowedSet := mcpAccountSet(allowed)
+	rows := make([]map[string]any, 0)
+	totals := map[string]*mcpRemainingTotal{}
+	estimated := false
+	for _, row := range mcpRemainingRows(snapshot["rows"]) {
+		uid := strings.TrimSpace(stringPayload(row, "uid"))
+		if allowedSet != nil && !allowedSet[uid] {
+			continue
+		}
+		rowRealm := strings.TrimSpace(stringPayload(row, "realm"))
+		if realm != "" && realm != "all" && !strings.EqualFold(rowRealm, realm) {
+			continue
+		}
+		model := strings.TrimSpace(stringPayload(row, "model"))
+		if needle != "" && !strings.Contains(strings.ToLower(model), needle) {
+			continue
+		}
+		copied := make(map[string]any, len(mcpRemainingRowKeys))
+		for _, key := range mcpRemainingRowKeys {
+			if value, ok := row[key]; ok {
+				copied[key] = value
+			}
+		}
+		rows = append(rows, copied)
+		if mcpBoolValue(row["estimated"]) {
+			estimated = true
+		}
+		key := rowRealm + "\x1f" + model
+		total := totals[key]
+		if total == nil {
+			total = &mcpRemainingTotal{
+				realm: rowRealm, model: model, budget: row["budget"],
+			}
+			totals[key] = total
+		}
+		total.pairs++
+		if mcpBoolValue(row["cooling"]) {
+			total.cooling++
+		}
+		if mcpBoolValue(row["estimated"]) {
+			total.estimated++
+		}
+		if remaining, ok := mcpIntValue(row["remaining"]); ok {
+			total.total += remaining
+			total.hasTotal = true
+			if !mcpBoolValue(row["cooling"]) {
+				total.available++
+			}
+		} else {
+			total.unknown++
+		}
+	}
+
+	models := make([]map[string]any, 0, len(totals))
+	for _, total := range totals {
+		var totalRemaining any
+		if total.hasTotal {
+			totalRemaining = total.total
+		}
+		models = append(models, map[string]any{
+			"realm": total.realm, "model": total.model,
+			"total_remaining": totalRemaining, "budget": total.budget,
+			"pairs": total.pairs, "available": total.available,
+			"cooling": total.cooling, "unknown": total.unknown,
+			"estimated": total.estimated,
+		})
+	}
+	sort.SliceStable(models, func(i, j int) bool {
+		left, _ := mcpIntValue(models[i]["total_remaining"])
+		right, _ := mcpIntValue(models[j]["total_remaining"])
+		leftKnown := models[i]["total_remaining"] != nil
+		rightKnown := models[j]["total_remaining"] != nil
+		if leftKnown != rightKnown {
+			return leftKnown
+		}
+		if leftKnown && left != right {
+			return left > right
+		}
+		if models[i]["realm"].(string) != models[j]["realm"].(string) {
+			return models[i]["realm"].(string) < models[j]["realm"].(string)
+		}
+		return models[i]["model"].(string) < models[j]["model"].(string)
+	})
+
+	var filter any
+	if needle != "" {
+		filter = needle
+	}
+	payload := map[string]any{
+		"realm":          realm,
+		"model_filter":   filter,
+		"window_seconds": snapshot["window_seconds"],
+		"generated_at":   snapshot["generated_at"],
+		"generated_iso":  snapshot["generated_iso"],
+		"estimated":      estimated,
+		"models":         models,
+		"rows":           rows,
+	}
+	redacted, ok := logs.RedactPanelJSON(payload).(map[string]any)
+	if !ok {
+		return payload, nil
+	}
+	return redacted, nil
 }
 
 func mcpJSONText(value any) string {
@@ -304,7 +639,7 @@ func mcpTools() []map[string]any {
 			"name":        "list_media_models",
 			"description": "List image/video models available through the configured media realm.",
 			"inputSchema": object(map[string]any{
-				"realm": map[string]any{"type": "string", "enum": []string{"cn", "intl"}},
+				"realm": map[string]any{"type": "string", "enum": []string{"cn", "intl", "raccoon"}},
 				"tag":   map[string]any{"type": "string"},
 			}),
 		},
@@ -355,6 +690,23 @@ func mcpTools() []map[string]any {
 			"inputSchema": object(map[string]any{
 				"id": map[string]any{"type": "string"},
 			}, "id"),
+		},
+		{
+			"name": "get_credit_balance",
+			"description": "Read the cached account credit balance summary without an upstream request or credit spend. " +
+				"A null balance means no valid snapshot yet, not zero.",
+			"inputSchema": object(map[string]any{
+				"realm": map[string]any{"type": "string", "enum": []string{"cn", "intl", "codearts", "raccoon", "all"}},
+			}),
+		},
+		{
+			"name": "get_model_remaining",
+			"description": "Read the local 24h rolling model remaining estimate and account availability without an upstream request or credit spend. " +
+				"The model filter is a lowercase substring match.",
+			"inputSchema": object(map[string]any{
+				"model": map[string]any{"type": "string"},
+				"realm": map[string]any{"type": "string", "enum": []string{"cn", "intl", "codearts", "raccoon", "all"}},
+			}),
 		},
 		{
 			"name":        "strip_watermark",
