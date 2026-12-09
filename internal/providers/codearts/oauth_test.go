@@ -720,10 +720,20 @@ func TestOAuthCodeExchangeReplayAndAuthFile(t *testing.T) {
 
 	// Ticket-format state and session-id-only API callbacks both resolve.
 	start3, _ := mustBegin(t, sessions, store, 8788)
+	// A non-state value with a code now falls back to the pending PKCE trial
+	// instead of being rejected as a state. Force the trial to fail so the
+	// session stays pending for the ticket-id check below.
+	fake.mu.Lock()
+	fake.tokenStatus = http.StatusBadRequest
+	fake.tokenBody = []byte(`{"error":"invalid_grant"}`)
+	fake.mu.Unlock()
 	if _, err := sessions.Callback(store, "", "CODE-3", start3.AuthURL); err == nil {
-		// A full URL is not a state, but the lookup must fail without leaking it.
-		t.Fatalf("full URL accepted as state")
+		t.Fatalf("full URL accepted as a redeemable code state")
 	}
+	fake.mu.Lock()
+	fake.tokenStatus = 0
+	fake.tokenBody = nil
+	fake.mu.Unlock()
 	if _, err := sessions.Callback(store, "", "CODE-3", strings.SplitN(start3.AuthURL, "ticket_id=", 2)[1][:32]); err != nil {
 		t.Fatalf("ticket-id callback: %v", err)
 	}
@@ -1691,31 +1701,33 @@ func TestOAuthCallbackURLNestedTicketAndNoSoleFallback(t *testing.T) {
 		t.Fatalf("nested ticket did not arm the fallback: %+v", current)
 	}
 
-	// An unrecognized state plus a code is refused even when exactly one
-	// pending session exists: v1's GET handler deliberately does not guess a
-	// pending session, and doing so would let any callback-port caller abort
-	// an in-progress login.
+	// An unrecognized random state plus a code is the v2.4.5 callback shape:
+	// each pending session tries the code with its own PKCE verifier. With one
+	// pending session the fake token endpoint accepts it, so the session is
+	// redeemed rather than rejected.
 	sessions = NewOAuthSessions()
 	_, sole := mustBegin(t, sessions, store, 8788)
-	raw = "http://127.0.0.1:8788/oauth/callback?code=CODE-SOLE-PENDING&state=deadbeefdeadbeefdeadbeefdeadbeef.pkg"
-	if _, err := sessions.CallbackURL(store, "", raw); !errors.Is(err, ErrOAuthSession) {
-		t.Fatalf("sole pending unrecognized callback = %v, want ErrOAuthSession", err)
+	raw = "http://127.0.0.1:8788/oauth/callback?code=CODE-SOLE-PENDING&state=" + strings.Repeat("ab", 36)
+	if _, err := sessions.CallbackURL(store, "", raw); err != nil {
+		t.Fatalf("sole pending random state = %v, want a PKCE trial exchange", err)
 	}
-	if sole.Status != "pending" {
-		t.Fatalf("sole pending callback touched the session: %+v", sole)
+	if sole.Status != "done" {
+		t.Fatalf("sole pending random state was not redeemed: %+v", sole)
 	}
 
-	// With more than one pending session the same callback is refused; both
-	// sessions must remain pending and untouched.
+	// With more than one pending session the newest is tried first; the older
+	// session must remain pending when the newest owns the code.
 	sessions = NewOAuthSessions()
 	_, first := mustBegin(t, sessions, store, 8788)
 	_, second := mustBegin(t, sessions, store, 8788)
-	raw = "http://127.0.0.1:8788/oauth/callback?code=CODE-TWO-PENDING&state=deadbeefdeadbeefdeadbeefdeadbeef.pkg"
-	if _, err := sessions.CallbackURL(store, "", raw); !errors.Is(err, ErrOAuthSession) {
-		t.Fatalf("two pending sessions = %v, want ErrOAuthSession", err)
+	first.CreatedAt = sessions.nowTime().Add(-2 * time.Second)
+	second.CreatedAt = sessions.nowTime().Add(-time.Second)
+	raw = "http://127.0.0.1:8788/oauth/callback?code=CODE-TWO-PENDING&state=" + strings.Repeat("cd", 36)
+	if _, err := sessions.CallbackURL(store, "", raw); err != nil {
+		t.Fatalf("two pending random state = %v, want a PKCE trial exchange", err)
 	}
-	if first.Status != "pending" || second.Status != "pending" {
-		t.Fatalf("refused callback touched a pending session: %+v / %+v", first, second)
+	if second.Status != "done" || first.Status != "pending" {
+		t.Fatalf("random-state trial touched the wrong sessions: %+v / %+v", first, second)
 	}
 
 	// An unrecognized nested ticket id plus multiple pending sessions is
@@ -2046,4 +2058,95 @@ func TestOAuthSaveUsesStationAccountPath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "codearts", "codearts-u1.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("mainland path was written: %v", err)
 	}
+}
+
+// TestCodeArtsOAuthStateRandomHexPendingExchange pins the v2.4.5 OAuth fix for
+// Huawei's random 72-hex state: when the state matches no session, each pending
+// session is tried with its own PKCE verifier and DPoP key, newest first. Only
+// the session that really owns the code can redeem it; a failed trial leaves
+// every session pending instead of poisoning it.
+func TestCodeArtsOAuthStateRandomHexPendingExchange(t *testing.T) {
+	randomState := strings.Repeat("ab", 36) // 72 hex chars
+	callback := func(code string) string {
+		return "http://127.0.0.1:8788/oauth/callback?code=" + url.QueryEscape(code) +
+			"&state=" + randomState
+	}
+
+	t.Run("newest pending session is tried first and the owner wins", func(t *testing.T) {
+		fake, _ := newOAuthFake(t)
+		store, _ := newOAuthTestStore(t)
+		sessions := NewOAuthSessions()
+		_, older := mustBegin(t, sessions, store, 8788)
+		_, newer := mustBegin(t, sessions, store, 8788)
+		older.CreatedAt = sessions.nowTime().Add(-2 * time.Second)
+		newer.CreatedAt = sessions.nowTime().Add(-time.Second)
+
+		calls := 0
+		fake.tokenFn = func() map[string]any {
+			calls++
+			if calls == 1 {
+				// The newest session does not own this code; the token
+				// endpoint returns an unusable response for its verifier.
+				return map[string]any{}
+			}
+			return defaultTokenPayload()
+		}
+
+		result, err := sessions.CallbackURL(store, "", callback("CODE-RANDOM"))
+		if err != nil {
+			t.Fatalf("CallbackURL: %v", err)
+		}
+		if result.UID != "u1" || result.Status != "done" {
+			t.Fatalf("result = %+v, want the redeemed account", result)
+		}
+		if fake.tokenCalls != 2 {
+			t.Fatalf("token calls = %d, want 2 (newest then owner)", fake.tokenCalls)
+		}
+		if newer.Status != "pending" {
+			t.Fatalf("failed trial changed the newest session: %q", newer.Status)
+		}
+		if older.Status != "done" {
+			t.Fatalf("owning session status = %q, want done", older.Status)
+		}
+	})
+
+	t.Run("direct callback without a session id uses the trial", func(t *testing.T) {
+		_, _ = newOAuthFake(t)
+		store, _ := newOAuthTestStore(t)
+		sessions := NewOAuthSessions()
+		start, session := mustBegin(t, sessions, store, 8788)
+
+		result, err := sessions.Callback(store, "", "CODE-DIRECT", randomState)
+		if err != nil {
+			t.Fatalf("Callback: %v", err)
+		}
+		if result.UID != "u1" || result.SessionID != start.SessionID || result.Status != "done" {
+			t.Fatalf("result = %+v", result)
+		}
+		if session.Status != "done" {
+			t.Fatalf("session status = %q, want done", session.Status)
+		}
+	})
+
+	t.Run("failed trials leave every session pending", func(t *testing.T) {
+		fake, _ := newOAuthFake(t)
+		fake.tokenStatus = http.StatusBadRequest
+		fake.tokenBody = []byte(`{"error":"invalid_grant"}`)
+		store, _ := newOAuthTestStore(t)
+		sessions := NewOAuthSessions()
+		_, older := mustBegin(t, sessions, store, 8788)
+		_, newer := mustBegin(t, sessions, store, 8788)
+		older.CreatedAt = sessions.nowTime().Add(-2 * time.Second)
+		newer.CreatedAt = sessions.nowTime().Add(-time.Second)
+
+		if _, err := sessions.CallbackURL(store, "", callback("BAD-CODE")); err == nil {
+			t.Fatal("bad code with an unknown state was accepted")
+		}
+		if older.Status != "pending" || newer.Status != "pending" {
+			t.Fatalf("failed trials poisoned sessions: older=%q newer=%q", older.Status, newer.Status)
+		}
+		if fake.tokenCalls != 2 {
+			t.Fatalf("token calls = %d, want one per pending session (2)", fake.tokenCalls)
+		}
+	})
 }

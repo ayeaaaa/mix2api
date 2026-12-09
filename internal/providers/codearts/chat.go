@@ -45,6 +45,12 @@ const (
 	chatErrorBodyMax        = 256 * 1024
 	chatConcurrencyDelay    = 2 * time.Second
 	chatConcurrencyAttempts = 3
+
+	// serverRetryMax is v2.4.5's single backoff retry for an upstream 5xx.
+	// Each attempt can consume the full upstream timeout, so one retry is the
+	// whole budget; the account is never cooled for a backend failure.
+	serverRetryMax     = 1
+	serverRetryBackoff = 2 * time.Second
 )
 
 // chatAllowedFields is the exact v1 CodeArts chat allowlist. Everything else,
@@ -141,6 +147,7 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 		route.Mode = "prefix"
 	}
 	var lastErr error
+	serverRetries := 0
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -212,6 +219,34 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 			exclude[uid] = true
 			lastErr = attemptErr
 			continue
+		}
+
+		// An upstream 5xx is a temporary backend failure, not a bad account.
+		// v2.4.5 passes the status through, retries exactly once after a
+		// backoff, and never cools or strikes the account. The retry is global
+		// to the request so a multi-account pool cannot turn one 504 into a
+		// full-pool rotation.
+		if apiErr.Kind == KindServer {
+			if egressBackoff && apiErr.Egress {
+				transport.NoteEgressTransient(account.ProxyURL())
+			}
+			if apiErr.Egress {
+				_ = p.pool.NoteEgress(account, attemptErr.Error())
+			}
+			p.pool.Release(account)
+			lastErr = attemptErr
+			if serverRetries < serverRetryMax {
+				serverRetries++
+				delay := p.chatRetryDelay
+				if delay <= 0 {
+					delay = serverRetryBackoff
+				}
+				if err := sleepChatContext(ctx, delay*time.Duration(serverRetries)); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return nil, attemptErr
 		}
 
 		// Connection-layer failures (transport errors and egress-marked
@@ -339,6 +374,15 @@ func (p *Provider) openChatAccount(
 	body["model"] = model
 	if clampErr := clampChatOutputTokens(account, model, body); clampErr != nil {
 		return nil, clampErr
+	}
+	// v2.4.5 guards: shrink an over-large output reservation so prompt +
+	// completion fits the model window, then refuse an image payload the
+	// upstream would reject only after a long opaque wait.
+	if fitErr := fitChatContextWindow(account, model, body); fitErr != nil {
+		return nil, fitErr
+	}
+	if budgetErr := checkChatImageBudget(body); budgetErr != nil {
+		return nil, budgetErr
 	}
 
 	delay := p.chatRetryDelay
@@ -739,6 +783,11 @@ func classifyChatHTTP(status int, raw []byte, auth Auth) *APIError {
 	case http.StatusTooManyRequests:
 		return newChatError(KindRateLimited, status, message, auth)
 	default:
+		if status >= 500 && status <= 599 {
+			// v2.4.5 passes the real upstream 5xx through to the client; the
+			// caller retries once without cooling the account.
+			return newChatError(KindServer, status, message, auth)
+		}
 		return newChatError(KindUpstream, status, message, auth)
 	}
 }

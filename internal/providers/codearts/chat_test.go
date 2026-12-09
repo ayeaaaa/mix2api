@@ -2094,7 +2094,9 @@ func TestChatSoftFailuresFailOver(t *testing.T) {
 		wantErrCount int
 	}{
 		{name: "429", status: http.StatusTooManyRequests, body: `{"error_msg":"slow down"}`, wantCalls: 2, wantCooled: true},
-		{name: "500", status: http.StatusInternalServerError, body: `{"error_msg":"boom"}`, wantCalls: 2, wantErrCount: 1},
+		// v2.4.5: an upstream 5xx is retried once without cooling or striking
+		// the account; the status is passed through.
+		{name: "500", status: http.StatusInternalServerError, body: `{"error_msg":"boom"}`, wantCalls: 2, wantErrCount: 0},
 		// 503 is egress-marked (sendChatAttempt marks 502/503/504), so it must
 		// rotate without a strike under the connection-layer policy.
 		{name: "503", status: http.StatusServiceUnavailable, body: `{"error_msg":"unavailable"}`, wantCalls: 2, wantErrCount: 0},
@@ -2687,6 +2689,339 @@ func TestChatCooldownConfigPaths(t *testing.T) {
 		}
 		if fake.callCount() < 1 {
 			t.Fatalf("calls = %d", fake.callCount())
+		}
+	})
+}
+
+// TestCodeArts5xxPassthroughAndSingleRetry pins the v2.4.5 upstream 5xx
+// contract: the upstream status and body are passed through to the client, the
+// request is retried exactly once after a backoff, and the account is never
+// cooled or struck for a temporary backend failure.
+func TestCodeArts5xxPassthroughAndSingleRetry(t *testing.T) {
+	for _, status := range []int{
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			body := fmt.Sprintf(`{"error_msg":"upstream %d detail"}`, status)
+			fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, body)
+			})
+			provider, accounts := newT5Provider(t, "u1")
+			_, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+				"model":    "GLM-5.2",
+				"messages": t5Messages(t5UserMessage("hi")),
+			}, ""))
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("error = %v, want *APIError", err)
+			}
+			if apiErr.Kind != KindServer {
+				t.Fatalf("kind = %v, want KindServer", apiErr.Kind)
+			}
+			if got := apiErr.HTTPStatus(); got != status {
+				t.Fatalf("client status = %d, want passthrough %d", got, status)
+			}
+			want := fmt.Sprintf("upstream %d detail", status)
+			if got := apiErr.SafeMessage(); got != want {
+				t.Fatalf("safe message = %q, want %q", got, want)
+			}
+			if fake.callCount() != 2 {
+				t.Fatalf("calls = %d, want exactly one retry (2)", fake.callCount())
+			}
+			if accounts["u1"].State.CoolUntil != 0 {
+				t.Fatalf("5xx cooled the account: %+v", accounts["u1"].State)
+			}
+			if accounts["u1"].State.ErrCount != 0 {
+				t.Fatalf("5xx struck the account: err_count=%d", accounts["u1"].State.ErrCount)
+			}
+			if accounts["u1"].activeConcurrent != 0 {
+				t.Fatalf("slot leak: %d", accounts["u1"].activeConcurrent)
+			}
+		})
+	}
+}
+
+// TestCodeArtsContext covers the context-window guard: shrink the output
+// reservation when prompt + completion overflows, refuse only when even the
+// minimum reservation cannot fit, and never guess when the window is unknown.
+func TestCodeArtsContext(t *testing.T) {
+	const (
+		model  = "deepseek-v4.1-flash-1017"
+		window = int64(1048576)
+		output = int64(65536)
+	)
+	newAccount := func(t *testing.T, models []Model) *Account {
+		t.Helper()
+		return &Account{Models: cloneModels(models)}
+	}
+	fitted := func(t *testing.T) *Account {
+		t.Helper()
+		return newAccount(t, []Model{{"id": model, "context_window": window, "max_tokens": output}})
+	}
+	bodyWithChars := func(n int, extra map[string]any) map[string]any {
+		body := map[string]any{
+			"model":    model,
+			"messages": []any{map[string]any{"role": "user", "content": strings.Repeat("a", n)}},
+		}
+		for key, value := range extra {
+			body[key] = value
+		}
+		return body
+	}
+
+	t.Run("cold start fallback resolves the dated build", func(t *testing.T) {
+		if got := chatContextLimit(newAccount(t, nil), model); got != window {
+			t.Fatalf("cold-start context = %d, want %d", got, window)
+		}
+		if got := chatContextLimit(newAccount(t, nil), "deepseek-v4.1-flash"); got <= 0 {
+			t.Fatalf("base-name context = %d, want a positive fallback", got)
+		}
+		if got := chatContextLimit(newAccount(t, nil), "no-such-model"); got != 0 {
+			t.Fatalf("unknown model context = %d, want 0 (never guess)", got)
+		}
+	})
+
+	t.Run("request that fits is untouched", func(t *testing.T) {
+		body := bodyWithChars(2, map[string]any{"max_tokens": output})
+		before := cloneChatBody(body)
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if fmt.Sprint(body) != fmt.Sprint(before) {
+			t.Fatalf("fitting request changed the body: %v", body)
+		}
+	})
+
+	t.Run("no explicit max gets no injected key", func(t *testing.T) {
+		body := bodyWithChars(2, nil)
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if _, ok := body["max_tokens"]; ok {
+			t.Fatalf("fit injected max_tokens: %v", body)
+		}
+		if _, ok := body["max_completion_tokens"]; ok {
+			t.Fatalf("fit injected max_completion_tokens: %v", body)
+		}
+	})
+
+	t.Run("unknown model is never guessed", func(t *testing.T) {
+		body := bodyWithChars(5_000_000, map[string]any{"max_tokens": output})
+		before := cloneChatBody(body)
+		if err := fitChatContextWindow(newAccount(t, nil), "unknown-model", body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if fmt.Sprint(body) != fmt.Sprint(before) {
+			t.Fatalf("unknown model changed the body: %v", body)
+		}
+	})
+
+	t.Run("just over the window shrinks the reserve", func(t *testing.T) {
+		body := bodyWithChars(3_600_000, map[string]any{"max_tokens": output})
+		prompt := estimateChatPromptTokens(body)
+		if prompt <= window-output {
+			t.Fatalf("test setup prompt = %d, want > %d", prompt, window-output)
+		}
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		reserve := modelInt(body["max_tokens"])
+		if reserve >= output || reserve < contextMinOutputReserve {
+			t.Fatalf("reserve = %d, want shrunk within [%d,%d)", reserve, contextMinOutputReserve, output)
+		}
+		if prompt+reserve > window {
+			t.Fatalf("prompt %d + reserve %d > window %d", prompt, reserve, window)
+		}
+	})
+
+	t.Run("max_completion_tokens spelling also shrinks", func(t *testing.T) {
+		body := bodyWithChars(3_600_000, map[string]any{"max_completion_tokens": output})
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if got := modelInt(body["max_completion_tokens"]); got >= output {
+			t.Fatalf("max_completion_tokens = %d, want shrunk", got)
+		}
+	})
+
+	t.Run("explicit small max is never grown", func(t *testing.T) {
+		body := bodyWithChars(1_000, map[string]any{"max_tokens": int64(100)})
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if got := modelInt(body["max_tokens"]); got != 100 {
+			t.Fatalf("max_tokens = %d, want 100", got)
+		}
+	})
+
+	t.Run("far over the window is an actionable 400", func(t *testing.T) {
+		body := bodyWithChars(5_000_000, map[string]any{"max_tokens": output})
+		before := cloneChatBody(body)
+		err := fitChatContextWindow(fitted(t), model, body)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusBadRequest {
+			t.Fatalf("error = %v, want 400", err)
+		}
+		if got := apiErr.ErrorCode(); got != "context_window_exceeded" {
+			t.Fatalf("code = %q, want context_window_exceeded", got)
+		}
+		for _, marker := range []string{"上下文", "压缩"} {
+			if !strings.Contains(apiErr.SafeMessage(), marker) {
+				t.Fatalf("message %q missing %q", apiErr.SafeMessage(), marker)
+			}
+		}
+		if fmt.Sprint(body) != fmt.Sprint(before) {
+			t.Fatalf("refusal changed the body: %v", body)
+		}
+	})
+
+	t.Run("image payload is not charged as text", func(t *testing.T) {
+		blob := strings.Repeat("z", 10_000_000)
+		body := map[string]any{
+			"model": model,
+			"messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "看看这个截图"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{
+					"url": "data:image/png;base64," + blob,
+				}},
+			}}},
+			"max_tokens": output,
+		}
+		if got := estimateChatPromptTokens(body); got >= 10_000 {
+			t.Fatalf("image-heavy prompt estimated %d tokens, want < 10000", got)
+		}
+		before := cloneChatBody(body)
+		if err := fitChatContextWindow(fitted(t), model, body); err != nil {
+			t.Fatalf("fit: %v", err)
+		}
+		if fmt.Sprint(body) != fmt.Sprint(before) {
+			t.Fatalf("image-heavy request changed: %v", body)
+		}
+	})
+
+	t.Run("text beside an image is still charged", func(t *testing.T) {
+		blob := strings.Repeat("z", 1_000_000)
+		body := map[string]any{
+			"messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": strings.Repeat("a", 360_000)},
+				map[string]any{"type": "image_url", "image_url": map[string]any{
+					"url": "data:image/png;base64," + blob,
+				}},
+			}}},
+		}
+		if got := estimateChatPromptTokens(body); got <= 90_000 {
+			t.Fatalf("text beside image estimated %d tokens, want > 90000", got)
+		}
+	})
+}
+
+// TestCodeArtsImageBudget pins the 9.5 MiB encoded-image ceiling. Requests
+// proven to work pass; requests proven to fail upstream are refused with an
+// actionable 400 before the slow upstream call.
+func TestCodeArtsImageBudget(t *testing.T) {
+	imageBody := func(payload int, shape string) map[string]any {
+		blob := strings.Repeat("A", payload)
+		var part map[string]any
+		if shape == "anthropic" {
+			part = map[string]any{"type": "image", "source": map[string]any{
+				"type": "base64", "media_type": "image/png", "data": blob,
+			}}
+		} else {
+			part = map[string]any{"type": "image_url", "image_url": map[string]any{
+				"url": "data:image/png;base64," + blob,
+			}}
+		}
+		return map[string]any{"messages": []any{map[string]any{
+			"role": "user", "content": []any{part},
+		}}}
+	}
+
+	t.Run("measured working sizes pass", func(t *testing.T) {
+		for _, payload := range []int{7_900_000, 9_030_000} {
+			if err := checkChatImageBudget(imageBody(payload, "image_url")); err != nil {
+				t.Fatalf("payload %d refused: %v", payload, err)
+			}
+		}
+	})
+
+	t.Run("measured failing sizes are a 400", func(t *testing.T) {
+		for _, payload := range []int{10_100_000, 10_680_000, 11_980_000} {
+			err := checkChatImageBudget(imageBody(payload, "image_url"))
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusBadRequest {
+				t.Fatalf("payload %d = %v, want 400", payload, err)
+			}
+			if got := apiErr.ErrorCode(); got != "image_payload_too_large" {
+				t.Fatalf("payload %d code = %q, want image_payload_too_large", payload, got)
+			}
+			for _, marker := range []string{"图片", "压缩"} {
+				if !strings.Contains(apiErr.SafeMessage(), marker) {
+					t.Fatalf("payload %d message %q missing %q", payload, apiErr.SafeMessage(), marker)
+				}
+			}
+		}
+	})
+
+	t.Run("anthropic source counts too", func(t *testing.T) {
+		err := checkChatImageBudget(imageBody(12_000_000, "anthropic"))
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusBadRequest {
+			t.Fatalf("anthropic image = %v, want 400", err)
+		}
+	})
+
+	t.Run("text-only is never charged", func(t *testing.T) {
+		body := map[string]any{"messages": []any{map[string]any{
+			"role": "user", "content": strings.Repeat("a", 20_000_000),
+		}}}
+		if got := chatImagePayloadBytes(body); got != 0 {
+			t.Fatalf("text-only payload = %d, want 0", got)
+		}
+		if err := checkChatImageBudget(body); err != nil {
+			t.Fatalf("text-only refused: %v", err)
+		}
+	})
+
+	t.Run("bytes are summed across messages", func(t *testing.T) {
+		part := map[string]any{"type": "image_url", "image_url": map[string]any{
+			"url": "data:image/png;base64," + strings.Repeat("A", 5_000_000),
+		}}
+		body := map[string]any{"messages": []any{
+			map[string]any{"role": "user", "content": []any{part}},
+			map[string]any{"role": "user", "content": []any{part}},
+		}}
+		if got := chatImagePayloadBytes(body); got <= maxRequestImageBytes {
+			t.Fatalf("summed payload = %d, want > %d", got, maxRequestImageBytes)
+		}
+		if err := checkChatImageBudget(body); err == nil {
+			t.Fatal("oversized summed payload was not refused")
+		}
+	})
+
+	t.Run("OpenChat refuses before the upstream call", func(t *testing.T) {
+		fake, _ := newT5Fake(t, nil)
+		provider, accounts := newT5Provider(t, "u1")
+		_, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model": "GLM-5.2",
+			"messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "image_url", "image_url": map[string]any{
+					"url": "data:image/png;base64," + strings.Repeat("A", 10_100_000),
+				}},
+			}}},
+		}, ""))
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusBadRequest {
+			t.Fatalf("OpenChat = %v, want 400", err)
+		}
+		if fake.callCount() != 0 {
+			t.Fatalf("upstream calls = %d, want 0 (refused before send)", fake.callCount())
+		}
+		if accounts["u1"].activeConcurrent != 0 {
+			t.Fatalf("slot leak: %d", accounts["u1"].activeConcurrent)
 		}
 	})
 }

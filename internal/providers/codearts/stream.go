@@ -228,7 +228,7 @@ func (s *CodeArtsStream) Next() ([]byte, error) {
 			_ = s.Close()
 			continue
 		}
-		if embeddedErr := embeddedChatError(data, s.currentAuth()); embeddedErr != nil {
+		if embeddedErr := embeddedChatErrorInStream(data, s.currentAuth()); embeddedErr != nil {
 			_ = s.Close()
 			return nil, embeddedErr
 		}
@@ -570,6 +570,18 @@ func firstChatText(value any, fallback string) string {
 // to error_code/code, and some gateways attach informational messages to
 // otherwise normal chunks.
 func embeddedChatError(data []byte, auth Auth) *APIError {
+	return embeddedChatErrorAt(data, auth, false)
+}
+
+// embeddedChatErrorInStream applies the same mapping after the stream has
+// started. The upstream reuses "The request param is invalid" for a mid-flight
+// give-up; treating that as a terminal 400 makes the client stop retrying, so
+// it becomes a retryable 429 with a distinct code.
+func embeddedChatErrorInStream(data []byte, auth Auth) *APIError {
+	return embeddedChatErrorAt(data, auth, true)
+}
+
+func embeddedChatErrorAt(data []byte, auth Auth, inStream bool) *APIError {
 	text := strings.TrimSpace(string(data))
 	if text == "" || text == "[DONE]" {
 		return nil
@@ -634,6 +646,11 @@ func embeddedChatError(data []byte, auth Auth) *APIError {
 	case isCreditExhaustedMessage(message) || isCreditEmbeddedCode(normalizedCode):
 		return newChatError(KindCreditExhausted, http.StatusBadRequest, message, auth)
 	case isEmbeddedBadRequest(message, normalizedCode):
+		if inStream {
+			apiErr := newChatError(KindRateLimited, http.StatusTooManyRequests, message, auth)
+			apiErr.Code = "UPSTREAM_STREAM_REJECTED"
+			return apiErr
+		}
 		return newChatError(KindBadRequest, http.StatusBadRequest, message, auth)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		isAuthEmbeddedCode(normalizedCode):
