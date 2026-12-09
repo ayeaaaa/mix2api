@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -218,5 +219,113 @@ func TestMergeReplacesScalarAndArrayValues(t *testing.T) {
 	}
 	if !reflect.DeepEqual(reloadedRaccoon["models"], []any{"new"}) {
 		t.Fatalf("rewritten models = %#v, want [new]", reloadedRaccoon["models"])
+	}
+}
+
+// TestSettingsCorruptBOMLoadsAndWritesCleanly pins v1's utf-8-sig read: a BOM
+// written by a Windows editor must not turn the whole settings file into an
+// empty document.
+func TestSettingsCorruptBOMLoadsAndWritesCleanly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	body := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`{"api_key":"wb-bom-ok","panel_password_default":true}`)...)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := New(path)
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got["api_key"] != "wb-bom-ok" {
+		t.Fatalf("Load() = %#v, want api_key from BOM-prefixed file", got)
+	}
+	if loadErr := store.LoadError(); loadErr != nil {
+		t.Fatalf("LoadError() = %#v, want nil for BOM-only file", loadErr)
+	}
+	if _, err := store.Merge(map[string]any{"api_key": "wb-bom-updated"}); err != nil {
+		t.Fatalf("Merge() over BOM file: %v", err)
+	}
+	reloaded, err := store.Load()
+	if err != nil || reloaded["api_key"] != "wb-bom-updated" {
+		t.Fatalf("reloaded = %#v err=%v", reloaded, err)
+	}
+}
+
+// TestSettingsCorruptRejectsOverwriteAndPreservesBytes covers the fail-closed
+// write path: a truncated settings file yields an empty view but a recorded
+// error, one preserved copy, and Merge/Update refuse to replace the bytes.
+func TestSettingsCorruptRejectsOverwriteAndPreservesBytes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	broken := []byte(`{"panel_password_hash":"abc","broken":`)
+	if err := os.WriteFile(path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := New(path)
+
+	got, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil so the panel can still render", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("Load() = %#v, want empty map", got)
+	}
+	loadErr := store.LoadError()
+	if loadErr == nil {
+		t.Fatal("LoadError() = nil, want recorded parse failure")
+	}
+	if loadErr.Path != path || strings.TrimSpace(loadErr.Message) == "" {
+		t.Fatalf("LoadError() = %#v", loadErr)
+	}
+	if loadErr.Backup == "" {
+		t.Fatalf("LoadError() backup = empty, want preserved copy: %#v", loadErr)
+	}
+	backupBytes, err := os.ReadFile(loadErr.Backup)
+	if err != nil {
+		t.Fatalf("read backup: %v", err)
+	}
+	if !reflect.DeepEqual(backupBytes, broken) {
+		t.Fatalf("backup bytes = %q, want %q", backupBytes, broken)
+	}
+
+	// Repeated reads with an unchanged file must not spam .corrupt-* copies.
+	_, _ = store.Load()
+	_ = store.LoadError()
+	copies, err := filepath.Glob(path + ".corrupt-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(copies) != 1 {
+		t.Fatalf("corrupt copies = %v, want exactly one", copies)
+	}
+
+	if _, err := store.Merge(map[string]any{"api_key": "should-not-overwrite"}); err == nil {
+		t.Fatal("Merge() over corrupt settings succeeded, want refusal")
+	}
+	if _, err := store.Update(func(map[string]any) error { return nil }); err == nil {
+		t.Fatal("Update() over corrupt settings succeeded, want refusal")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after, broken) {
+		t.Fatalf("corrupt settings bytes changed: %q", after)
+	}
+
+	// Repairing the file clears the state and restores normal writes.
+	if err := os.WriteFile(path, []byte(`{"api_key":"repaired-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if loadErr := store.LoadError(); loadErr != nil {
+		t.Fatalf("LoadError() after repair = %#v, want nil", loadErr)
+	}
+	if _, err := store.Merge(map[string]any{"api_key": "after-repair"}); err != nil {
+		t.Fatalf("Merge() after repair: %v", err)
+	}
+	repaired, err := store.Load()
+	if err != nil || repaired["api_key"] != "after-repair" {
+		t.Fatalf("repaired = %#v err=%v", repaired, err)
 	}
 }

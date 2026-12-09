@@ -187,3 +187,40 @@ func urlQueryEscape(value string) string {
 	}
 	return out
 }
+
+func TestSettingsCorruptSaveReturnsServerError(t *testing.T) {
+	store, keyStore, _, _, dir := platformFixture(t)
+	broken := []byte(`{"site_title":"keep","broken":`)
+	if err := os.WriteFile(store.Path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := settings.New(settings.Service{
+		Store: store, Keys: keyStore,
+		AccountsDir: dir, UsageDir: filepath.Join(dir, "usage"), Version: "2.0.0-test",
+	})
+	server := New(ServerOptions{Settings: service, PanelAuth: passThroughAuth, KeyStore: keyStore})
+
+	rec := doRequest(server, http.MethodGet, "/settings", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("corrupt view status=%d body=%s", rec.Code, rec.Body)
+	}
+	view := decodeBody(t, rec)
+	if view["settings_load_error"] == nil {
+		t.Fatalf("view missing settings_load_error: %#v", view)
+	}
+	if view["panel_password_is_default"] != false {
+		t.Fatalf("corrupt view reported default password: %#v", view["panel_password_is_default"])
+	}
+
+	rec = doRequest(server, http.MethodPost, "/settings/save", `{"site_title":"overwrite"}`, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("corrupt save status=%d body=%s", rec.Code, rec.Body)
+	}
+	after, err := os.ReadFile(store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(broken) {
+		t.Fatalf("corrupt settings bytes changed: %q", after)
+	}
+}

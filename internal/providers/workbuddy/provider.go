@@ -121,10 +121,11 @@ type Provider struct {
 	// behind an upstream request. catalogStateMu guards both catalogState and
 	// liveModelIDs, the raw model-id set from the last successful remote
 	// fetch used by the auto intl model alias. catalogDoer, catalogBaseURL,
-	// catalogDesktopPath, catalogNow, catalogTimeout, and catalogCooldown are
-	// same-package test seams; their zero values use the provider transport,
-	// the realm desktop endpoint, the desktop cache path, time.Now, 10s, and
-	// the v1 30s manual-refresh cooldown respectively.
+	// catalogDesktopPath, catalogArchivePath, catalogNow, catalogTimeout, and
+	// catalogCooldown are same-package test seams; their zero values use the
+	// provider transport, the realm desktop endpoint, the desktop cache path,
+	// the accounts-dir catalog archive, time.Now, 10s, and the v1 30s
+	// manual-refresh cooldown respectively.
 	catalogMu          sync.Mutex
 	catalogStateMu     sync.RWMutex
 	catalogState       catalogSnapshot
@@ -133,6 +134,7 @@ type Provider struct {
 	catalogDoer        ContextHTTPDoer
 	catalogBaseURL     string
 	catalogDesktopPath func(realm string) string
+	catalogArchivePath func(realm string) string
 	catalogNow         func() time.Time
 	catalogTimeout     time.Duration
 	catalogCooldown    time.Duration

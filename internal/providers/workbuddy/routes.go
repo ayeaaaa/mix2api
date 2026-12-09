@@ -3306,6 +3306,7 @@ func (p *Provider) settingsView() map[string]any {
 		"proxySlots":                     slots,
 		"auto_switch_product":            intlCfg.AutoSwitchProduct,
 		"auto_switch_products":           append([]string(nil), intlCfg.AutoSwitchProducts...),
+		"catalog_remote_enabled":         intlCfg.CatalogRemoteEnabled,
 		"identity_versions":              versions,
 		"identity":                       map[string]any{"private_data": intlCfg.PrivateData, "versions": versions},
 		"account_max_concurrent":         intlCfg.AccountMaxConcurrent,
@@ -3413,7 +3414,8 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	globalPatch := map[string]any{}
 	for _, key := range []string{
 		"auto_switch_product", "auto_switch_products", "identity_versions",
-		"account_max_concurrent", "realm_fallback_enabled", "realm_fallback_chain",
+		"account_max_concurrent", "catalog_remote_enabled", "realm_fallback_enabled",
+		"realm_fallback_chain",
 	} {
 		if value, present := payload[key]; present {
 			globalPatch[key] = value

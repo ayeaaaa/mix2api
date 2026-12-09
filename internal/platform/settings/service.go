@@ -257,6 +257,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"accounts_dir":                s.AccountsDir,
 		"usage_dir":                   s.UsageDir,
 		"settings_file":               s.settingsFile(),
+		"settings_load_error":         s.settingsLoadError(),
 		"project":                     s.Project,
 		"version":                     s.Version,
 	}
@@ -267,10 +268,34 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 }
 
 func (s *Service) panelPasswordIsDefault() bool {
+	// A corrupt settings file must never make the panel look like a fresh
+	// install: that would advertise the bootstrap "admin" password while the
+	// real hash is still on disk. Fail closed until the file is repaired.
+	if s != nil && s.Store != nil && s.Store.LoadError() != nil {
+		return false
+	}
 	if s != nil && s.PanelPasswordIsDefault != nil {
 		return s.PanelPasswordIsDefault()
 	}
 	return true
+}
+
+// settingsLoadError returns the v1 settings_load_error() payload, or nil when
+// the file is absent or valid. The panel uses it to explain why writes are
+// refused instead of silently replacing the broken document.
+func (s *Service) settingsLoadError() any {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	loadErr := s.Store.LoadError()
+	if loadErr == nil {
+		return nil
+	}
+	return map[string]any{
+		"path":   loadErr.Path,
+		"error":  loadErr.Message,
+		"backup": loadErr.Backup,
+	}
 }
 
 // UILanguage returns the instance default panel language. It is the language

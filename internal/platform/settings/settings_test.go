@@ -924,3 +924,60 @@ func TestImageFormatPolicyViewAndSave(t *testing.T) {
 		t.Fatal("non-string image_format_policy accepted")
 	}
 }
+
+// TestSettingsCorruptViewExposesLoadErrorAndRejectsSave pins the panel-visible
+// contract: a truncated settings.json yields a settings_load_error block, is
+// never reported as the default password, and refuses every write until it is
+// repaired.
+func TestSettingsCorruptViewExposesLoadErrorAndRejectsSave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	broken := []byte(`{"panel_password_hash":"abc","broken":`)
+	if err := os.WriteFile(path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := config.New(path)
+	service := New(Service{
+		Store:                  store,
+		PanelPasswordIsDefault: func() bool { return true },
+		AccountsDir:            dir,
+		UsageDir:               filepath.Join(dir, "usage"),
+	})
+
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View() error = %v, want a renderable corrupt state", err)
+	}
+	loadError, ok := view["settings_load_error"].(map[string]any)
+	if !ok || loadError["path"] != path || textValue(loadError["error"]) == "" || textValue(loadError["backup"]) == "" {
+		t.Fatalf("settings_load_error = %#v", view["settings_load_error"])
+	}
+	if view["panel_password_is_default"] != false {
+		t.Fatalf("corrupt settings reported the default password: %#v", view["panel_password_is_default"])
+	}
+
+	if _, err := service.Save(context.Background(), map[string]any{"site_title": "should-not-write"}); err == nil {
+		t.Fatal("Save() over corrupt settings succeeded, want refusal")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), `"broken":`) {
+		t.Fatalf("corrupt settings bytes were replaced: %q", after)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"site_title":"repaired"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View() after repair: %v", err)
+	}
+	if view["settings_load_error"] != nil {
+		t.Fatalf("settings_load_error after repair = %#v, want nil", view["settings_load_error"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"site_title": "after-repair"}); err != nil {
+		t.Fatalf("Save() after repair: %v", err)
+	}
+}

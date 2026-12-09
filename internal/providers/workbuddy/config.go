@@ -69,6 +69,13 @@ type Config struct {
 	AccountMaxConcurrent int  `json:"account_max_concurrent"`
 	AutoSwitchProduct    bool `json:"auto_switch_product"`
 
+	// CatalogRemoteEnabled gates every automatic /v3/config fetch (request
+	// driven, startup/daily background). When false the provider replays the
+	// last archived successful response and keeps its live model IDs, so the
+	// intl free-model alias does not regress to the paid -sg build. Manual
+	// panel refresh is never gated.
+	CatalogRemoteEnabled bool `json:"catalog_remote_enabled"`
+
 	// RealmFallbackEnabled is v1's realm_fallback_enabled switch: an intl
 	// request that is rate-limited or has no usable intl account may be replayed
 	// on the cn exit. It is independent from AutoSwitchProduct, which changes a
@@ -122,6 +129,7 @@ func defaultConfig(realm string) Config {
 		MaxConcurrent:          defaultMaxConcurrent,
 		AccountMaxConcurrent:   defaultAccountMaxConcurrent,
 		AutoSwitchProduct:      false,
+		CatalogRemoteEnabled:   true,
 		RealmFallbackEnabled:   false,
 		RealmFallbackChain:     nil,
 		Restricted403RotateMax: 0,
@@ -249,6 +257,8 @@ func rawRealmSettings(settings map[string]any, realm string) map[string]any {
 	inherit("auto_switch_product", value, exists)
 	value, exists = settings["auto_switch_products"]
 	inherit("auto_switch_products", value, exists)
+	value, exists = settings["catalog_remote_enabled"]
+	inherit("catalog_remote_enabled", value, exists)
 	value, exists = settings["realm_fallback_enabled"]
 	inherit("realm_fallback_enabled", value, exists)
 	value, exists = settings["realm_fallback_chain"]
@@ -296,8 +306,8 @@ func SaveConfig(store *config.Store, realm string, patch map[string]any) (Config
 		switch key {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "account_max_concurrent",
-			"auto_switch_product", "realm_fallback_enabled", "realm_fallback_chain",
-			"restricted_403_rotate_max", "auto_switch_products",
+			"auto_switch_product", "catalog_remote_enabled", "realm_fallback_enabled",
+			"realm_fallback_chain", "restricted_403_rotate_max", "auto_switch_products",
 			"identity_versions", "private_data":
 			raw[key] = value
 		}
@@ -330,6 +340,7 @@ func configValues(cfg Config) map[string]any {
 		"max_concurrent":            cfg.MaxConcurrent,
 		"account_max_concurrent":    cfg.AccountMaxConcurrent,
 		"auto_switch_product":       cfg.AutoSwitchProduct,
+		"catalog_remote_enabled":    cfg.CatalogRemoteEnabled,
 		"realm_fallback_enabled":    cfg.RealmFallbackEnabled,
 		"realm_fallback_chain":      append([]string(nil), cfg.RealmFallbackChain...),
 		"restricted_403_rotate_max": cfg.Restricted403RotateMax,
@@ -361,6 +372,7 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 	)
 	cfg.AccountMaxConcurrent = accountMaxConcurrentValue(raw["account_max_concurrent"])
 	cfg.AutoSwitchProduct = isTrue(raw["auto_switch_product"])
+	cfg.CatalogRemoteEnabled = boolOrDefault(raw["catalog_remote_enabled"], true)
 	cfg.RealmFallbackEnabled = isTrue(raw["realm_fallback_enabled"])
 	cfg.RealmFallbackChain = realmFallbackChainValue(raw["realm_fallback_chain"])
 	cfg.Restricted403RotateMax = boundedInt(raw["restricted_403_rotate_max"], 0, 0, 100)

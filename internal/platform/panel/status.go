@@ -19,6 +19,15 @@ func (s *Status) View(token string) map[string]any {
 	}
 	if s != nil && s.Password != nil {
 		out["panel_password_is_default"] = s.Password.IsDefault()
+		if loadErr := s.Password.LoadError(); loadErr != nil {
+			out["settings_load_error"] = map[string]any{
+				"path":   loadErr.Path,
+				"error":  loadErr.Message,
+				"backup": loadErr.Backup,
+			}
+		} else {
+			out["settings_load_error"] = nil
+		}
 		ok, reason := s.Password.CryptoAvailable()
 		out["crypto_ok"] = ok
 		if !ok {

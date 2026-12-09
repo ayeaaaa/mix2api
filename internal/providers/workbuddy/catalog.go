@@ -1,6 +1,7 @@
 package workbuddy
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -125,6 +126,29 @@ var nonChatIDs = map[string]bool{
 	"lite":           true,
 	"hy-image-3.5":   true,
 	"kling-video-v3": true,
+}
+
+// mediaGenerationTags marks models that only generate media. They have no chat
+// spec and belong to /v1/media/models; the upstream name gives no hint for
+// entries such as minimax-video-h3, so the catalogue tags are authoritative.
+// The raw metadata keeps the tags, so the media projection can still find them
+// after the chat list drops the entry.
+var mediaGenerationTags = map[string]bool{
+	"text-to-image":  true,
+	"image-to-image": true,
+	"text-to-video":  true,
+	"image-to-video": true,
+	"text-to-speech": true,
+	"speech-to-text": true,
+}
+
+func isMediaGenerationModel(meta map[string]any) bool {
+	for _, tag := range metaStringList(meta["tags"]) {
+		if mediaGenerationTags[strings.ToLower(strings.TrimSpace(tag))] {
+			return true
+		}
+	}
+	return false
 }
 
 // variantSuffixes mark a paid regional/experimental build of a plain name.
@@ -410,6 +434,11 @@ func curateRemoteCatalog(realm string, ids []string, meta map[string]map[string]
 		if !isChatModel(mid) {
 			continue
 		}
+		if isMediaGenerationModel(meta[mid]) {
+			// Generation models (image/video/TTS) have no chat spec; they are
+			// advertised by the media catalogue instead.
+			continue
+		}
 		if base := variantBase(mid); base != "" && listed[base] {
 			// The plain name is in this same catalogue: the suffixed build is
 			// its paid variant and the free-sibling rules decide below.
@@ -486,8 +515,9 @@ func mergeCatalog(primary []catalogEntry, realm string, extras bool, source stri
 		baseReasoning := base["reasoning"]
 		// A live x0.00 placeholder must not downgrade a model the bundled
 		// table knows is paid (v1 issue #774) — unless the live list is a
-		// fresh remote fetch, where upstream is the pricing truth.
-		if source != "remote" &&
+		// fresh remote fetch or its archived copy, where upstream is the
+		// pricing truth.
+		if source != "remote" && source != "archive" &&
 			creditsIsFree(live["credits"]) && metaText(base["credits"]) != "" && !creditsIsFree(base["credits"]) {
 			delete(live, "credits")
 		}
@@ -509,15 +539,17 @@ func mergeCatalog(primary []catalogEntry, realm string, extras bool, source stri
 	}
 	if extras {
 		// A model the curated table has never heard of still ships when the
-		// live catalogue lists it with a configured credit multiplier. The
-		// bundled snapshot alone is not enough: it carries legacy entries the
-		// picker may not show.
+		// live catalogue lists it. Membership is the signal, not a configured
+		// credit multiplier: upstream models without a credits field are still
+		// pinnable, and hiding them would make /v1/models shorter than the
+		// upstream catalogue. The bundled snapshot alone is not enough: it
+		// carries legacy entries the picker may not show.
 		for _, item := range primary {
 			if seen[item.ID] {
 				continue
 			}
 			meta, ok := merged[item.ID]
-			if !ok || metaText(meta["credits"]) == "" {
+			if !ok {
 				continue
 			}
 			seen[item.ID] = true
@@ -652,13 +684,23 @@ func (p *Provider) AgentPickerModels(ctx context.Context, force bool) ([]Model, 
 }
 
 func (p *Provider) loadCatalog(ctx context.Context, previous catalogSnapshot) ([]catalogEntry, string, *time.Time, bool) {
-	if entries, ok := p.fetchRemoteCatalog(ctx); ok {
-		return entries, "remote", nil, true
-	}
-	// A previously live-refreshed list is the most recent evidence this
-	// process has. Keep it ahead of the desktop file, which may be far older,
-	// so an upstream outage cannot silently regress a fresh catalogue.
-	if previous.source == "remote" && len(previous.entries) > 0 {
+	if p.catalogRemoteEnabled() {
+		if entries, ok := p.fetchRemoteCatalog(ctx); ok {
+			return entries, "remote", nil, true
+		}
+		// A previously live-refreshed list is the most recent evidence this
+		// process has. Keep it ahead of the desktop file, which may be far
+		// older, so an upstream outage cannot silently regress a fresh
+		// catalogue.
+		if previous.source == "remote" && len(previous.entries) > 0 {
+			return nil, "", nil, false
+		}
+	} else if entries, source, fileMTime, ok := p.readArchivedCatalog(); ok {
+		// The remote gate is off: replay the last successful response instead
+		// of contacting upstream. The archive is a fresh remote result, so its
+		// credits are authoritative and its live IDs still drive the alias.
+		return entries, source, fileMTime, true
+	} else if (previous.source == "remote" || previous.source == "archive") && len(previous.entries) > 0 {
 		return nil, "", nil, false
 	}
 	if entries, source, fileMTime, ok := p.readDesktopCatalog(); ok {
@@ -711,6 +753,9 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 			if !ok {
 				continue
 			}
+			// Keep the raw response as the archive replay source. A write
+			// failure is not a fetch failure and must not affect this result.
+			p.persistRemoteCatalog(payload)
 			if ingestModelTiers(p.realm, payload) {
 				p.applyProOnlyModels()
 			}
@@ -794,6 +839,9 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 			live = append(live, catalogEntry{ID: id, Meta: meta[id]})
 		}
 		entries := mergeCatalog(live, p.realm, true, "cache")
+		// The desktop cache is the same /v3/config response written by the
+		// client, so it is live evidence for the intl alias too.
+		p.setLiveModelIDs(ids)
 		return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "cache", fileMTime, true
 	}
 
@@ -813,6 +861,111 @@ func (p *Provider) readDesktopCatalog() ([]catalogEntry, string, *time.Time, boo
 	}
 	entries := mergeCatalog(live, p.realm, false, "legacy")
 	return applyActiveModelPromotions(entries, payload, p.catalogNowTime()), "legacy", fileMTime, true
+}
+
+// readArchivedCatalog replays the last successful /v3/config response saved by
+// persistRemoteCatalog. It follows the same curation and merge path as a fresh
+// remote fetch, including tier ingestion and live model IDs, so disabling the
+// remote gate keeps both the free-model pricing and the intl alias state.
+func (p *Provider) readArchivedCatalog() ([]catalogEntry, string, *time.Time, bool) {
+	path := p.catalogArchiveFilePath()
+	if strings.TrimSpace(path) == "" {
+		return nil, "", nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", nil, false
+	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil || payload == nil {
+		return nil, "", nil, false
+	}
+	if ingestModelTiers(p.realm, payload) {
+		p.applyProOnlyModels()
+	}
+	ids, meta, ok := parseRemoteCatalog(payload)
+	if !ok {
+		return nil, "", nil, false
+	}
+	live := make([]catalogEntry, 0, len(ids))
+	for _, id := range curateRemoteCatalog(p.realm, ids, meta) {
+		live = append(live, catalogEntry{ID: id, Meta: meta[id]})
+	}
+	entries := mergeCatalog(live, p.realm, true, "archive")
+	entries = applyActiveModelPromotions(entries, payload, p.catalogNowTime())
+	if len(entries) == 0 {
+		return nil, "", nil, false
+	}
+	p.setLiveModelIDs(ids)
+	return entries, "archive", nil, true
+}
+
+// persistRemoteCatalog archives the exact /v3/config payload for the next
+// remote-off start. It is best effort: an unwritable archive must never turn a
+// successful upstream fetch into a failure.
+func (p *Provider) persistRemoteCatalog(payload map[string]any) {
+	path := p.catalogArchiveFilePath()
+	if strings.TrimSpace(path) == "" || payload == nil {
+		return
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return
+	}
+	tempName := temp.Name()
+	remove := func() { _ = os.Remove(tempName) }
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		remove()
+		return
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		remove()
+		return
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		remove()
+		return
+	}
+	if err := temp.Close(); err != nil {
+		remove()
+		return
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		remove()
+	}
+}
+
+func (p *Provider) catalogArchiveFilePath() string {
+	if p.catalogArchivePath != nil {
+		return p.catalogArchivePath(p.realm)
+	}
+	dir := strings.TrimSpace(os.Getenv("WB_PROXY_CATALOG_DIR"))
+	if dir == "" {
+		base := ""
+		if p.store != nil {
+			base = filepath.Dir(strings.TrimSpace(p.store.Path))
+			if base == "." && strings.TrimSpace(p.store.Path) == "" {
+				base = ""
+			}
+		}
+		if base == "" {
+			base = "."
+		}
+		dir = filepath.Join(base, "catalog")
+	}
+	return filepath.Join(dir, "product-config-"+realmOrDefault(p.realm)+".json")
 }
 
 // legacyDesktopEntries reads the old desktop cache shape: a top-level models
@@ -1109,6 +1262,11 @@ func (p *Provider) CatalogDailyRefresh(ctx context.Context) (CatalogResult, bool
 	if p == nil {
 		return CatalogResult{}, false, errors.New("workbuddy: provider is nil")
 	}
+	if !p.catalogRemoteEnabled() {
+		// The remote gate also covers the daily background pass. The archive
+		// replay keeps /v1/models current without a new upstream request.
+		return CatalogResult{Realm: p.realm}, false, nil
+	}
 	if !p.CatalogDailyDue(p.catalogNowTime()) {
 		return CatalogResult{Realm: p.realm}, false, nil
 	}
@@ -1403,6 +1561,16 @@ func (p *Provider) catalogTTL() time.Duration {
 		ttl = catalogMaxTTL
 	}
 	return ttl
+}
+
+// catalogRemoteEnabled reports whether automatic /v3/config fetches are
+// allowed. It reads the per-realm setting through the provider cache, so a
+// panel save takes effect on the next request without a restart.
+func (p *Provider) catalogRemoteEnabled() bool {
+	if p == nil {
+		return true
+	}
+	return p.configForRealm().CatalogRemoteEnabled
 }
 
 func (p *Provider) freshCatalog(now time.Time) ([]catalogEntry, bool) {

@@ -100,6 +100,12 @@ func (p *Password) digest(password, saltHex string, rounds int) (string, error) 
 
 // IsDefault reports whether the fresh-install password is still in force.
 func (p *Password) IsDefault() bool {
+	if p != nil && p.store != nil && p.store.LoadError() != nil {
+		// A corrupt settings file is not a fresh install. Reporting default
+		// here would advertise the bootstrap password even though the stored
+		// hash is still on disk.
+		return false
+	}
 	data, err := p.load()
 	if err != nil {
 		return true
@@ -112,9 +118,24 @@ func (p *Password) IsDefault() bool {
 	return defaulted
 }
 
+// LoadError exposes the settings parse failure for /panel/status. It is nil
+// when the file is absent or valid.
+func (p *Password) LoadError() *config.LoadError {
+	if p == nil || p.store == nil {
+		return nil
+	}
+	return p.store.LoadError()
+}
+
 // Verify checks password against the stored digest. The default password opens
-// a fresh install even when the crypto layer is unavailable, matching v1.
+// a fresh install even when the crypto layer is unavailable, matching v1. A
+// corrupt settings file fails closed instead of accepting "admin".
 func (p *Password) Verify(password string) (bool, error) {
+	if p != nil && p.store != nil {
+		if loadErr := p.store.LoadError(); loadErr != nil {
+			return false, loadErr.AsError()
+		}
+	}
 	data, err := p.load()
 	if err != nil {
 		return false, err
