@@ -267,6 +267,25 @@ func TestRaccoonPasteImportShapes(t *testing.T) {
 		}
 	})
 
+	t.Run("full JSON with string code field", func(t *testing.T) {
+		f := newRaccoonAuthFixture(t)
+		token := makeUnsignedJWTNoT("20002", f.now.Add(2*time.Hour))
+		body := f.importValue(t, map[string]any{
+			"uid": "20002", "access_token": token,
+			"refresh_token": "refresh-20002", "code": "0",
+		})
+		if body["uid"] != "20002" {
+			t.Fatalf("auth JSON with code import = %#v", body)
+		}
+		account := f.p.pool.Get("20002")
+		if account == nil {
+			t.Fatal("auth JSON with code was not saved")
+		}
+		if account.Auth.AccessToken != token {
+			t.Fatalf("code field was mistaken for a token: %q", account.Auth.AccessToken)
+		}
+	})
+
 	t.Run("callback URL", func(t *testing.T) {
 		f := newRaccoonAuthFixture(t)
 		f.fake.loginUID = "10086"

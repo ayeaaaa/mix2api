@@ -480,15 +480,43 @@ func normalizeImportValue(value any) (map[string]any, string, *adminError) {
 	case string:
 		return nil, strings.TrimSpace(typed), nil
 	case map[string]any:
-		for _, key := range []string{"input", "text", "callback_url", "callback", "code"} {
-			if raw, ok := typed[key].(string); ok && strings.TrimSpace(raw) != "" {
-				return typed, strings.TrimSpace(raw), nil
+		// A full auth object may legitimately carry a string `code` (for
+		// example "0"). Only treat the envelope keys as a raw paste value when
+		// the object itself does not already hold credentials.
+		if !importPayloadHasCredentials(typed) {
+			for _, key := range []string{"input", "text", "callback_url", "callback", "code"} {
+				if raw, ok := typed[key].(string); ok && strings.TrimSpace(raw) != "" {
+					return typed, strings.TrimSpace(raw), nil
+				}
 			}
 		}
 		return typed, "", nil
 	default:
 		return nil, "", badRequest("expected a JSON object")
 	}
+}
+
+// importPayloadHasCredentials reports whether an import object already carries
+// a token or a nested auth/data object. Such payloads are full credentials, not
+// a {"input": "..."} envelope, even when they also contain a `code` field.
+func importPayloadHasCredentials(payload map[string]any) bool {
+	if payload == nil {
+		return false
+	}
+	for _, key := range []string{
+		"access_token", "accessToken", "token", "auth_token",
+		"refresh_token", "refreshToken", "refresh",
+	} {
+		if value, ok := payload[key]; ok && strings.TrimSpace(pointsText(value)) != "" {
+			return true
+		}
+	}
+	for _, key := range []string{"auth", "data"} {
+		if nested, ok := payload[key].(map[string]any); ok && importPayloadHasCredentials(nested) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseImportCallback recognizes the office-raccoon and loopback callback URL

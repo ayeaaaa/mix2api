@@ -518,9 +518,9 @@ func (m *TokenManager) requestRefresh(ctx context.Context, a *Account, oldAuth A
 		}
 	}
 
-	uid := strings.TrimSpace(responseString(data, "user_id"))
+	uid := strings.TrimSpace(pointsText(data["user_id"]))
 	if uid == "" {
-		uid = strings.TrimSpace(responseString(data, "uid"))
+		uid = strings.TrimSpace(pointsText(data["uid"]))
 	}
 	if uid == "" {
 		uid = UIDFromAccessToken(newAccess)

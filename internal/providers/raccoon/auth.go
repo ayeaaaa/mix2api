@@ -350,9 +350,6 @@ func cleanAuth(auth *Auth) {
 	auth.ClientDeviceID = strings.TrimSpace(auth.ClientDeviceID)
 	auth.DeviceBoundAt = strings.TrimSpace(auth.DeviceBoundAt)
 	auth.DeviceCheckedAt = strings.TrimSpace(auth.DeviceCheckedAt)
-	if !hasValidRefreshToken(auth.AccessToken, auth.RefreshToken) {
-		auth.RefreshToken = ""
-	}
 }
 
 // isIAMToken reports whether the JWT issuer is the Sensetime IAM service. IAM
@@ -367,7 +364,9 @@ func isIAMToken(token string) bool {
 }
 
 // hasValidRefreshToken rejects missing tokens, IAM tickets, and the dirty
-// v1 RT==AT shape that would otherwise rotate the access token into itself.
+// v1 RT==AT shape. It is applied only when normalizing a pasted/imported
+// credential: loading or saving an existing account must preserve whatever
+// refresh token it already stores.
 func hasValidRefreshToken(access, refresh string) bool {
 	rt := cleanToken(refresh)
 	if rt == "" || isIAMToken(access) {
