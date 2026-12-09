@@ -479,6 +479,14 @@ transient cleanup. `make check` and `make race` pass. Published as `v2.12.1` at
 `5a3b8f6`; evidence: `docs/smoke/2026-12-04-release-2.12.1.md`. No media or
 Windows SCM gate changed.
 
+**v2.13.0 addendum:** adds an opt-in WorkBuddy history repetition scrub. When
+enabled, repeated short sentences in assistant history are collapsed before
+forwarding upstream, while user/tool messages, code blocks, JSON, and tool-call
+structures are preserved. The setting defaults off and does not change behavior
+unless enabled. `make check` and `make race` pass. Published as `v2.13.0` at
+`96cb629`; evidence: `docs/smoke/2026-12-09-release-2.13.0.md`. No media or
+Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
