@@ -936,7 +936,12 @@ func (p *Provider) taskChatHeaders(account *Account, mp bool) http.Header {
 	deviceToken, deviceTokenError := p.chatDeviceToken(auth, product)
 	headers := p.chatHeaders(auth, product, "", "", "", deviceToken, deviceTokenError, p.Config())
 	if mp {
+		// Mini-program callers share the task chat endpoint but use the
+		// mini-program client identity, not the desktop one that
+		// buildIdentityHeaders emits for the underlying product.
 		headers.Set("X-Client-Platform", "miniprogram")
+		headers.Set("X-Client-Product", "workbuddy-mp")
+		headers.Set("X-Client-Version", "2.4.0")
 		headers.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14; MicroMessenger/8.0.49 WeChat/0.8.0 MiniProgramEnv/android; wkbrowser xweb)")
 	}
 	return headers

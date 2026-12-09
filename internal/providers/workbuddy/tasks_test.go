@@ -1415,7 +1415,7 @@ func TestTasksGrowthMiniProgramChain(t *testing.T) {
 	writeTaskAccount(t, dir, "cn-mp", realmCN, nil)
 	mpAccepted := false
 	mpDone := false
-	_, server := newTaskTestUpstream(t, func(_ *taskTestUpstream, r *http.Request, raw []byte) (int, any) {
+	fake, server := newTaskTestUpstream(t, func(_ *taskTestUpstream, r *http.Request, raw []byte) (int, any) {
 		mp := strings.EqualFold(r.Header.Get("X-Client-Platform"), "miniprogram") ||
 			strings.EqualFold(r.Header.Get("X-Client-Platform"), "mp-weixin")
 		switch {
@@ -1489,6 +1489,26 @@ func TestTasksGrowthMiniProgramChain(t *testing.T) {
 	}
 	if !foundMP {
 		t.Fatalf("MP task missing from result: %+v", result.Tasks)
+	}
+	// Every mini-program request must carry the mini-program identity, not the
+	// desktop X-Client-Version/Product that buildIdentityHeaders emits for the
+	// underlying desktop product.
+	mpCalls := 0
+	for _, call := range fake.snapshot() {
+		platform := strings.ToLower(call.Header.Get("X-Client-Platform"))
+		if platform != "miniprogram" && platform != "mp-weixin" {
+			continue
+		}
+		mpCalls++
+		if got := call.Header.Get("X-Client-Product"); got != "workbuddy-mp" {
+			t.Fatalf("%s X-Client-Product = %q, want workbuddy-mp", call.Path, got)
+		}
+		if got := call.Header.Get("X-Client-Version"); got != "2.4.0" {
+			t.Fatalf("%s X-Client-Version = %q, want 2.4.0", call.Path, got)
+		}
+	}
+	if mpCalls == 0 {
+		t.Fatal("growth chain sent no mini-program requests")
 	}
 }
 
