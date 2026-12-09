@@ -190,6 +190,10 @@ type AccountView struct {
 	CanReportActivity    bool                 `json:"canReportActivity"`
 	MachineID            string               `json:"machineId"`
 	SessionID            string               `json:"sessionId"`
+
+	// ReserveCreditsOverride is nil when the account inherits the global
+	// reserve; 0 means no reserve and a positive value is the account floor.
+	ReserveCreditsOverride *int `json:"reserveCreditsOverride"`
 }
 
 // Account is one WorkBuddy account: its persisted v1 credential document,
@@ -740,7 +744,7 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		bannedAt = int64(at)
 	}
 
-	return AccountView{
+	view := AccountView{
 		UID:                  uid,
 		Nickname:             nickname,
 		Domain:               a.Auth.Domain,
@@ -805,6 +809,8 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		MachineID: deriveViewID(uid, "machine"),
 		SessionID: deriveViewID(uid, "session"),
 	}
+	view.ReserveCreditsOverride = cloneIntPointer(a.Auth.ReserveCreditsOverride)
+	return view
 }
 
 // deriveViewID mirrors v1's per-account UUID-shaped fingerprint ids. It is a
@@ -1014,6 +1020,14 @@ func disabledModelSet(models []string) map[string]bool {
 		out[model] = true
 	}
 	return out
+}
+
+func cloneIntPointer(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }
 
 func cloneCreditSnapshot(snapshot *CreditSnapshot) *CreditSnapshot {

@@ -97,6 +97,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_page_nav.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_panel_gate_first_paint.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_accounts_realm_switch.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_account_reserve_override.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_doubao_provider.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_raccoon_settings.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_key_model_catalog.js"),

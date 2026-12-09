@@ -301,17 +301,19 @@ table.activity-table td[data-label="结果"]{white-space:nowrap}
 table.account-cards td[data-label="账号"] .cool-list{display:flex;flex-direction:column;align-items:stretch;gap:2px;max-width:100%;overflow:hidden}
 table.account-cards td[data-label="账号"] .cool-pill{display:block;width:100%;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (min-width:641px){
-  table.account-cards{table-layout:fixed;min-width:1076px!important}
+  table.account-cards{table-layout:fixed;min-width:1148px!important}
   table.account-cards th:nth-child(1),table.account-cards td:nth-child(1){width:64px!important}
   table.account-cards th:nth-child(2),table.account-cards td:nth-child(2){width:150px!important}
   table.account-cards th:nth-child(3),table.account-cards td:nth-child(3){width:64px!important}
   table.account-cards th:nth-child(4),table.account-cards td:nth-child(4){width:100px!important}
   table.account-cards th:nth-child(5),table.account-cards td:nth-child(5){width:96px!important}
   table.account-cards th:nth-child(6),table.account-cards td:nth-child(6){width:48px!important}
-  table.account-cards th:nth-child(7),table.account-cards td:nth-child(7){width:110px!important}
-  table.account-cards th:nth-child(8),table.account-cards td:nth-child(8){width:56px!important}
-  table.account-cards th:nth-child(9),table.account-cards td:nth-child(9){width:64px!important}
-  table.account-cards th:nth-child(10),table.account-cards td:nth-child(10){width:56px!important}
+  table.account-cards th:nth-child(7),table.account-cards td:nth-child(7){width:72px!important}
+  table.account-cards th:nth-child(8),table.account-cards td:nth-child(8){width:110px!important}
+  table.account-cards th:nth-child(9),table.account-cards td:nth-child(9){width:56px!important}
+  table.account-cards th:nth-child(10),table.account-cards td:nth-child(10){width:64px!important}
+  table.account-cards th:nth-child(11),table.account-cards td:nth-child(11){width:56px!important}
+  table.account-cards .acct-reserve-input{width:100%;max-width:68px;height:26px;padding:0 4px;text-align:center;font-size:12px}
   table.account-cards td.acct-actions,table.account-cards th:last-child{white-space:normal;min-width:268px!important;width:268px!important}
   table.account-cards td.acct-actions{position:sticky;right:0;z-index:2;background:var(--panel);box-shadow:-8px 0 12px -12px rgba(31,30,27,.55)}
   table.account-cards th:last-child{position:sticky;right:0;z-index:3;background:var(--panel2);box-shadow:-8px 0 12px -12px rgba(31,30,27,.55)}
@@ -923,7 +925,7 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
   .modal-ft button{flex:1;min-height:38px}
   .modal table td, .modal table th{padding:7px 8px}
 }
-/* 账号表有 11 列，桌面表格最小宽 1076px。窄于 1440px 时内容区通常放不下，
+/* 账号表有 12 列，桌面表格最小宽 1148px。窄于 1440px 时内容区通常放不下，
    继续用表格会把右侧的积分/请求/token/缓存裁掉；这里改成卡片，完整展示每
    个字段。1440px 及以上仍使用桌面表格。 */
 @media (max-width:1439px){
@@ -943,7 +945,8 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
   table.account-cards td:nth-child(3),table.account-cards td:nth-child(4),
   table.account-cards td:nth-child(5),table.account-cards td:nth-child(6),
   table.account-cards td:nth-child(7),table.account-cards td:nth-child(8),
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){
+  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10),
+  table.account-cards td:nth-child(11){
     width:auto!important;min-width:0!important;max-width:none!important}
   table.account-cards td::before{content:attr(data-label);color:var(--dim);font-size:11px;
     font-weight:600;flex-shrink:0}
@@ -977,20 +980,25 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
     min-height:34px;height:34px;flex:1 1 auto;min-width:0}
   table.account-cards td:nth-child(6) .mini-select{min-height:34px;height:34px;
     padding:0 6px;align-self:center}
-  table.account-cards td:nth-child(7),table.account-cards td:nth-child(8),
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){
+  table.account-cards td:nth-child(7){order:6;grid-column:span 6;flex-direction:row;
+    align-items:center;justify-content:flex-start;gap:6px;min-width:0;min-height:36px}
+  table.account-cards td:nth-child(7)::before{content:'保留积分';white-space:nowrap;flex-shrink:0}
+  table.account-cards td:nth-child(7) .acct-reserve-input{width:110px;min-height:34px;height:34px;
+    text-align:left;padding:0 8px}
+  table.account-cards td:nth-child(8),table.account-cards td:nth-child(9),
+  table.account-cards td:nth-child(10),table.account-cards td:nth-child(11){
     grid-column:span 3;flex-direction:column;align-items:center;justify-content:center;
     gap:2px;padding:6px 4px;min-height:48px;background:var(--panel2);
     border-radius:8px;text-align:center}
-  table.account-cards td:nth-child(7),table.account-cards td:nth-child(8){order:6}
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){order:7}
-  table.account-cards td:nth-child(7) .credit-stack{width:100%;align-items:center}
-  table.account-cards td:nth-child(7) .credit-main,
-  table.account-cards td:nth-child(7) .credit-meta{justify-content:center}
-  table.account-cards td:nth-child(7)::before{content:none}
-  table.account-cards td:nth-child(8)::before,
+  table.account-cards td:nth-child(8),table.account-cards td:nth-child(9),
+  table.account-cards td:nth-child(10),table.account-cards td:nth-child(11){order:7}
+  table.account-cards td:nth-child(8) .credit-stack{width:100%;align-items:center}
+  table.account-cards td:nth-child(8) .credit-main,
+  table.account-cards td:nth-child(8) .credit-meta{justify-content:center}
+  table.account-cards td:nth-child(8)::before{content:none}
   table.account-cards td:nth-child(9)::before,
-  table.account-cards td:nth-child(10)::before{font-size:10px}
+  table.account-cards td:nth-child(10)::before,
+  table.account-cards td:nth-child(11)::before{font-size:10px}
   table.account-cards td.acct-actions{order:8;grid-column:span 6;
     justify-content:flex-start;min-width:0!important;max-width:none!important;
     width:auto!important;border-left:none}
@@ -2338,6 +2346,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '保存失败:': 'Save failed:',
     '保存槽位': 'Save slots',
     '保留积分': 'Reserved credits',
+    '留空继承': 'Inherit',
+    '单账号保留积分覆盖：留空 = 继承全局/分版本设置；0 = 不保留（允许耗尽至 0）；正整数 = 余额降到该值及以下时暂停接单（免费模型除外）。': 'Per-account reserved credits override: leave empty to inherit the global/edition setting; 0 disables the reserve so this account can drain to 0; a positive integer pauses paid requests when remaining credits drop to or below this floor (free models excluded).',
+    '保留积分必须为非负整数或留空': 'Reserved credits must be a non-negative integer or empty',
+    '保留积分已恢复继承全局设置': 'Reserved credits reset to inherit global setting',
+    '保留积分已设为 0：允许用到 0': 'Reserved credits set to 0: account may drain to 0',
+    '保留积分覆盖已更新': 'Reserved credits override updated',
+    '保留积分设置失败: ': 'Failed to set reserved credits: ',
     '修改失败:': 'Update failed:',
     '修改密码': 'Change password',
     '候选：': 'Candidates:',
@@ -14092,7 +14107,7 @@ function fmtLeft(seconds){
 const TIP_COOL_HIT = '上游判定该模型额度用满（code 6004）；仅此模型受限，同账号其他模型照常接单';
 const TIP_COOL_PLAIN = '上游临时限流（429），到点自动恢复；仅此模型受限，同账号其他模型照常接单';
 const TIP_LIMIT = '该模型今日 token 用量达到「按模型每日 Token 限额」；仅此模型受限，同账号其他模型照常接单';
-const COOL_ROW_COLS = 11;   // 与 accounts 表头的列数一致
+const COOL_ROW_COLS = 12;   // 与 accounts 表头的列数一致
 function coolRow(a){
   const list = a && Array.isArray(a.modelCooldowns) ? a.modelCooldowns : [];
   const pills = list.map(c => {
@@ -14510,6 +14525,7 @@ function closeActivityHistory(){
 
 // 账号的手动调度权重提示：与 wb_accounts._pick_weighted_first 的行为一一对应。
 const WEIGHT_TIP = '权重 >1 的账号优先接单，多个高权重账号按权重比分流量；它们都接不了单时其他账号照常顶上。已开始的会话保持粘性不换号，权重对新会话生效。1 = 不干预，临期积分优先等自动规则照旧。';
+const RESERVE_OVERRIDE_TIP = '单账号保留积分覆盖：留空 = 继承全局/分版本设置；0 = 不保留（允许耗尽至 0）；正整数 = 余额降到该值及以下时暂停接单（免费模型除外）。';
 
 function accountRow(a){
   const realmBadge = a.realm === 'cn'
@@ -14632,6 +14648,11 @@ function accountRow(a){
        + '</div>');
   // 权重下拉：选项给 1-10；历史值超出范围时不让 select 悄悄跳回最近的档位，
   // 补一个选中项把真实值显示出来。
+  const roVal = (a.reserveCreditsOverride !== null && a.reserveCreditsOverride !== undefined && a.reserveCreditsOverride !== '')
+    ? Number(a.reserveCreditsOverride) : null;
+  const roInherited = (a.reserveCredits !== null && a.reserveCredits !== undefined) ? Number(a.reserveCredits) : 0;
+  const roPh = roVal !== null ? '' : (roInherited > 0 ? String(roInherited) : '留空继承');
+  const roTip = RESERVE_OVERRIDE_TIP;
   const weight = Math.max(1, Math.min(100, Number(a.weight || 1) || 1));
   let weightOpts = '';
   for(let i = 1; i <= 10; i++){
@@ -14688,6 +14709,12 @@ function accountRow(a){
     + '<td style="text-align:center" data-label="出口">' + slotSelectHtml(a) + '</td>'
     + '<td style="text-align:center;white-space:nowrap" data-label="权重">'
     +   '<select class="mini-select" title="' + esc(WEIGHT_TIP) + '" onchange="setAccountWeight(&quot;' + uidAttr + '&quot;, this.value, this)">' + weightOpts + '</select></td>'
+    + '<td style="text-align:center;white-space:nowrap" data-label="保留积分" data-sort="' + Number(roVal !== null ? roVal : roInherited) + '">'
+    +   '<input type="number" class="acct-reserve-input" min="0" step="1" inputmode="numeric"'
+    +   ' value="' + (roVal !== null ? esc(String(roVal)) : '') + '"'
+    +   ' placeholder="' + esc(roPh) + '"'
+    +   ' title="' + esc(roTip) + '"'
+    +   ' onchange="setAccountReserveCredits(&quot;' + uidAttr + '&quot;, this.value, this)"></td>'
     + '<td style="text-align:left;white-space:normal" data-label="积分">' + credText + '</td>'
     + '<td style="text-align:right" data-label="请求">' + fmt(usage.requests) + '</td>'
     + '<td style="text-align:right" data-label="总 token" data-tip="' + fmt(usage.total_tokens) + '">' + fmtCompact(usage.total_tokens) + '</td>'
@@ -15200,6 +15227,7 @@ function renderAccounts(){
     + '<th style="text-align:center;width:118px">今日活动</th>'
     + '<th style="text-align:center;width:150px">出口</th>'
     + '<th style="text-align:center;width:64px">权重</th>'
+    + '<th style="text-align:center;width:72px" title="' + esc(RESERVE_OVERRIDE_TIP) + '">保留积分</th>'
     + '<th style="text-align:left;width:120px">积分</th>'
     + '<th style="text-align:right;width:70px">请求</th>'
     + '<th style="text-align:right;width:88px">总 token</th>'
@@ -15333,6 +15361,31 @@ async function setAccountWeight(uid, weight, sel){
     renderAccounts();
   }finally{
     if(sel) sel.disabled = false;
+  }
+}
+async function setAccountReserveCredits(uid, rawValue, inputEl){
+  const trimmed = String(rawValue == null ? '' : rawValue).trim();
+  let val = null;
+  if(trimmed !== ''){
+    if(!/^\d+$/.test(trimmed)){
+      toast('保留积分必须为非负整数或留空', 'bad');
+      renderAccounts();
+      return;
+    }
+    val = Number(trimmed);
+  }
+  if(inputEl) inputEl.disabled = true;
+  try{
+    await postJSON('/accounts/set', {uid: uid, reserveCreditsOverride: val});
+    await loadAccounts();
+    if(val === null) toast('保留积分已恢复继承全局设置', 'ok');
+    else if(val === 0) toast('保留积分已设为 0：允许用到 0', 'ok');
+    else toast('保留积分覆盖已更新', 'ok');
+  }catch(e){
+    toast('保留积分设置失败: ' + e.message, 'bad');
+    renderAccounts();
+  }finally{
+    if(inputEl) inputEl.disabled = false;
   }
 }
 async function editAccountNote(uid){

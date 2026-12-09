@@ -53,6 +53,10 @@ var maxLogMaxBytes = func() int {
 }()
 
 var (
+	// limitKeys are the shared guard defaults. reserve_credits is only the
+	// global/realm default: individual WorkBuddy accounts may carry a
+	// per-account reserveCreditsOverride in their credential document, which
+	// the provider applies on top of these values.
 	limitKeys   = []string{"reserve_credits", "daily_token_limit", "daily_credit_limit", "model_daily_token_limit", "expiring_window_days", "expiring_share_cap"}
 	limitRealms = []string{"intl", "cn"}
 )

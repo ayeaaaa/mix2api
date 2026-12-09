@@ -296,6 +296,9 @@ func (p *Pool) newAccount(auth Auth, maxConcurrent int) *Account {
 	if account.Weight < minWeight {
 		account.Weight = minWeight
 	}
+	if auth.ReserveCreditsOverride != nil {
+		account.ReserveCredits = *auth.ReserveCreditsOverride
+	}
 	// Seed the runtime restriction from the persisted window at load time so a
 	// restarted provider does not hot-probe a still-restricted account.
 	seedRuntimeRestrictionLocked(account)
@@ -1270,6 +1273,7 @@ func cloneAuth(auth Auth) Auth {
 	if auth.DisabledModels != nil {
 		copied.DisabledModels = append([]string(nil), auth.DisabledModels...)
 	}
+	copied.ReserveCreditsOverride = cloneIntPointer(auth.ReserveCreditsOverride)
 	return copied
 }
 

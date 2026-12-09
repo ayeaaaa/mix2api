@@ -2423,3 +2423,81 @@ func TestAccountSummariesExposeLivePool(t *testing.T) {
 		}
 	}
 }
+
+func TestReserveOverrideRouteSetValidationAndView(t *testing.T) {
+	f := newWBRoutesFixture(t)
+	account := wbRouteAddAccount(t, f.intl, "uid-reserve", realmIntl, nil)
+	f.intl.ApplyLimits(map[string]any{
+		"reserve_credits": map[string]any{"global": 20, "intl": 20, "cn": 20},
+	}, nil)
+	account.SetCredits(&CreditSnapshot{Remain: 10, Size: 100})
+
+	// nil (inherit) is the default: the global reserve applies.
+	rec := f.do(http.MethodGet, "/accounts", nil)
+	rows := wbRouteObjects(t, decodeWBRoutesJSON(t, rec)["accounts"])
+	if len(rows) != 1 {
+		t.Fatalf("accounts = %#v", rows)
+	}
+	if rows[0]["reserveCreditsOverride"] != nil {
+		t.Fatalf("default override = %#v, want nil", rows[0]["reserveCreditsOverride"])
+	}
+	if rows[0]["reserveCredits"].(json.Number).String() != "20" {
+		t.Fatalf("inherited reserve = %#v, want 20", rows[0]["reserveCredits"])
+	}
+
+	set := func(value any) *httptest.ResponseRecorder {
+		return f.do(http.MethodPost, "/accounts/set", map[string]any{
+			"uid": "uid-reserve", "reserveCreditsOverride": value,
+		})
+	}
+
+	rec = set(0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set zero status=%d body=%s", rec.Code, rec.Body)
+	}
+	view := decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"].(json.Number).String() != "0" ||
+		view["reserveCredits"].(json.Number).String() != "0" || view["reserveBlocked"] != false {
+		t.Fatalf("zero override view = %#v", view)
+	}
+
+	rec = set("30")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set positive status=%d body=%s", rec.Code, rec.Body)
+	}
+	view = decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"].(json.Number).String() != "30" ||
+		view["reserveCredits"].(json.Number).String() != "30" || view["reserveBlocked"] != true {
+		t.Fatalf("positive override view = %#v", view)
+	}
+	reloaded, err := LoadAccount(account.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount: %v", err)
+	}
+	if reloaded.ReserveCreditsOverride == nil || *reloaded.ReserveCreditsOverride != 30 {
+		t.Fatalf("persisted override = %v", reloaded.ReserveCreditsOverride)
+	}
+
+	rec = set(nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set inherit status=%d body=%s", rec.Code, rec.Body)
+	}
+	view = decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"] != nil || view["reserveCredits"].(json.Number).String() != "20" {
+		t.Fatalf("inherit view = %#v", view)
+	}
+
+	for _, bad := range []any{-1, true, "abc", 1.5} {
+		rec = set(bad)
+		if rec.Code != http.StatusBadRequest ||
+			!strings.Contains(rec.Body.String(), "reserveCreditsOverride") {
+			t.Fatalf("invalid override %#v status=%d body=%s", bad, rec.Code, rec.Body)
+		}
+	}
+
+	rec = f.do(http.MethodPost, "/accounts/set", map[string]any{"uid": "uid-reserve"})
+	if rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "reserveCreditsOverride") {
+		t.Fatalf("nothing-to-update status=%d body=%s", rec.Code, rec.Body)
+	}
+}

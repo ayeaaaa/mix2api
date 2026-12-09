@@ -461,6 +461,9 @@ func mergeReloginAuth(existing, next Auth) Auth {
 	if existing.Weight > 0 {
 		next.Weight = existing.Weight
 	}
+	if next.ReserveCreditsOverride == nil && existing.ReserveCreditsOverride != nil {
+		next.ReserveCreditsOverride = cloneIntPointer(existing.ReserveCreditsOverride)
+	}
 	if len(existing.DisabledModels) > 0 {
 		next.DisabledModels = append([]string(nil), existing.DisabledModels...)
 	}

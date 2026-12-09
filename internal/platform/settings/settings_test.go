@@ -831,3 +831,41 @@ func TestWebSearchBackend(t *testing.T) {
 		t.Fatal("non-string backend accepted")
 	}
 }
+
+func TestSettingsReserveCreditsKeepsZeroAndPositive(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	if _, err := service.Save(context.Background(), map[string]any{
+		"limits": map[string]any{"reserve_credits": map[string]any{
+			"global": 0, "intl": 12, "cn": 0,
+		}},
+	}); err != nil {
+		t.Fatalf("Save reserve limits: %v", err)
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	entry := view["limits"].(map[string]any)["reserve_credits"].(map[string]any)
+	if entry["global"] != 0 || entry["intl"] != 12 || entry["cn"] != 0 {
+		t.Fatalf("reserve limits = %#v", entry)
+	}
+	if view["reserve_credits"] != 0 {
+		t.Fatalf("flat reserve = %#v", view["reserve_credits"])
+	}
+
+	// A positive global value is accepted and a realm override of 0 stays 0.
+	if _, err := service.Save(context.Background(), map[string]any{
+		"limits": map[string]any{"reserve_credits": map[string]any{
+			"global": 25, "cn": 0,
+		}},
+	}); err != nil {
+		t.Fatalf("Save positive reserve: %v", err)
+	}
+	view, _ = service.View(context.Background())
+	entry = view["limits"].(map[string]any)["reserve_credits"].(map[string]any)
+	if entry["global"] != 25 || entry["intl"] != 12 || entry["cn"] != 0 {
+		t.Fatalf("updated reserve limits = %#v", entry)
+	}
+}

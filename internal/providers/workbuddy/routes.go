@@ -327,6 +327,68 @@ func wbAdminInt(value any) (int, bool) {
 	return 0, false
 }
 
+// wbAdminReserveOverride parses reserveCreditsOverride. nil and a blank string
+// mean "inherit"; 0 disables the reserve; a positive integer overrides it. A
+// bool, fractional number, non-numeric string, or negative value is rejected.
+// The returned message distinguishes a negative value from a bad type so the
+// panel error is actionable.
+func wbAdminReserveOverride(value any) (*int, string) {
+	const invalid = "reserveCreditsOverride must be a non-negative integer or null"
+	const negative = "reserveCreditsOverride must be >= 0"
+	switch typed := value.(type) {
+	case nil:
+		return nil, ""
+	case bool:
+		return nil, invalid
+	case int:
+		if typed < 0 {
+			return nil, negative
+		}
+		return &typed, ""
+	case json.Number:
+		if number, err := typed.Int64(); err == nil {
+			if number < 0 {
+				return nil, negative
+			}
+			converted := int(number)
+			return &converted, ""
+		}
+		if number, err := typed.Float64(); err == nil {
+			if number != float64(int64(number)) {
+				return nil, invalid
+			}
+			if number < 0 {
+				return nil, negative
+			}
+			converted := int(number)
+			return &converted, ""
+		}
+	case float64:
+		if typed != float64(int64(typed)) {
+			return nil, invalid
+		}
+		if typed < 0 {
+			return nil, negative
+		}
+		converted := int(typed)
+		return &converted, ""
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil, ""
+		}
+		number, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, invalid
+		}
+		if number < 0 {
+			return nil, negative
+		}
+		return &number, ""
+	}
+	return nil, invalid
+}
+
 func wbAdminStringList(value any) ([]string, bool) {
 	switch typed := value.(type) {
 	case nil:
@@ -2368,6 +2430,18 @@ func (p *Provider) handleAccountPatch(w http.ResponseWriter, r *http.Request, pa
 		}
 		recognized = true
 	}
+	if raw, present := payload["reserveCreditsOverride"]; present {
+		override, message := wbAdminReserveOverride(raw)
+		if message != "" {
+			writeWBAdminError(w, wbBadRequest(message))
+			return
+		}
+		if err := provider.Pool().SetReserveCreditsOverride(uid, override); err != nil {
+			writeWBAdminError(w, wbAdminErrorFrom(err))
+			return
+		}
+		recognized = true
+	}
 	if raw, present := payload["note"]; present {
 		if err := provider.Pool().SetNote(uid, wbAdminText(raw)); err != nil {
 			writeWBAdminError(w, wbAdminErrorFrom(err))
@@ -2435,7 +2509,7 @@ func (p *Provider) handleAccountPatch(w http.ResponseWriter, r *http.Request, pa
 		recognized = true
 	}
 	if !recognized {
-		writeWBAdminError(w, wbBadRequest("nothing to update: pass 'enabled', 'tasksEnabled', 'weight', 'note', 'group', 'disabledModels', 'proxySlot' or 'proxy'"))
+		writeWBAdminError(w, wbBadRequest("nothing to update: pass 'enabled', 'tasksEnabled', 'weight', 'reserveCreditsOverride', 'note', 'group', 'disabledModels', 'proxySlot' or 'proxy'"))
 		return
 	}
 	provider.invalidateHealth()

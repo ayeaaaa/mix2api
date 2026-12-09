@@ -18,6 +18,7 @@ const SUITES = [
   '_test_page_nav.js',
   '_test_panel_gate_first_paint.js',
   '_test_accounts_realm_switch.js',
+  '_test_account_reserve_override.js',
   '_test_doubao_provider.js',
   '_test_raccoon_daily_refresh.js',
   '_test_raccoon_settings.js',
