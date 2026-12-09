@@ -186,9 +186,51 @@ func (s *chatStream) Next() ([]byte, error) {
 		if len(frame) == 0 {
 			continue
 		}
+		frame = normalizeChatStreamFrame(frame)
+		if len(frame) == 0 {
+			continue
+		}
 		s.trackFrame(frame)
 		return frame, nil
 	}
+}
+
+// normalizeChatStreamFrame keeps WorkBuddy's frames safe for strict clients:
+// a usage-only frame (empty choices) becomes one choice with an empty delta and
+// a null finish_reason, and an empty-choices shell with no usage/error is
+// dropped. Error frames and every other frame are returned unchanged.
+func normalizeChatStreamFrame(frame []byte) []byte {
+	data := strings.TrimSpace(streamSSEData(frame))
+	if data == "" || data == "[DONE]" {
+		return frame
+	}
+	decoder := json.NewDecoder(strings.NewReader(data))
+	decoder.UseNumber()
+	var chunk map[string]any
+	if err := decoder.Decode(&chunk); err != nil || chunk == nil {
+		return frame
+	}
+	if chunk["error"] != nil {
+		return frame
+	}
+	choices, ok := chunk["choices"].([]any)
+	if !ok || len(choices) > 0 {
+		return frame
+	}
+	usage, hasUsage := chunk["usage"].(map[string]any)
+	if !hasUsage || len(usage) == 0 {
+		return nil
+	}
+	chunk["choices"] = []any{map[string]any{
+		"index":         0,
+		"delta":         map[string]any{},
+		"finish_reason": nil,
+	}}
+	encoded, err := json.Marshal(chunk)
+	if err != nil {
+		return frame
+	}
+	return []byte("data: " + string(encoded) + "\n\n")
 }
 
 func (s *chatStream) readFrame() ([]byte, error) {

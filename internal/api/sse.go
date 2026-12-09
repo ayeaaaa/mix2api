@@ -224,9 +224,7 @@ func (n *streamNormalizer) absorb(frame []byte) [][]byte {
 		n.created = created
 	}
 
-	usageSeenHere := false
 	if usage, ok := chunk["usage"].(map[string]any); ok && len(usage) > 0 {
-		usageSeenHere = true
 		n.usageSeen = true
 		n.usage = betterUsage(n.usage, usage)
 		delete(chunk, "usage")
@@ -298,7 +296,10 @@ func (n *streamNormalizer) absorb(frame []byte) [][]byte {
 			meaningful = true
 		}
 	}
-	if len(choices) == 0 && usageSeenHere {
+	// A choice-less frame carries no content. Usage-only shells are hoisted
+	// into the trailing usage frame and dropped here; an error frame must still
+	// reach the client.
+	if len(choices) == 0 && chunk["error"] == nil {
 		return prefixFrames
 	}
 	if len(choices) > 0 && !meaningful {
@@ -558,8 +559,12 @@ func (n *streamNormalizer) usageFrame(usage map[string]any) []byte {
 		"object":  "chat.completion.chunk",
 		"created": n.createdValue(),
 		"model":   n.model,
-		"choices": []any{},
-		"usage":   cloneUsage(usage),
+		"choices": []any{map[string]any{
+			"index":         0,
+			"delta":         map[string]any{},
+			"finish_reason": nil,
+		}},
+		"usage": cloneUsage(usage),
 	}
 	encoded, err := marshalJSON(payload)
 	if err != nil {

@@ -159,8 +159,8 @@ func (p *Provider) openChatAdmitted(
 	admission.SetLimit(cfg.MaxConcurrent)
 	if err := admission.Acquire(ctx); err != nil {
 		if errors.Is(err, ErrAdmissionBusy) {
-			return nil, newAPIError(KindUnavailable, http.StatusServiceUnavailable,
-				fmt.Sprintf("gateway is at its concurrent chat limit (%d in flight); retry shortly", admission.Limit()))
+			return nil, poolBusyError(fmt.Sprintf(
+				"gateway is at its concurrent chat limit (%d in flight); retry shortly", admission.Limit()))
 		}
 		return nil, err
 	}
@@ -324,8 +324,13 @@ func (p *Provider) openChatDepth(
 				}
 				continue
 			}
-			if wait, reason := pool.AdmissionWait(model, nil); wait > 0 {
-				rateErr := rateAdmissionError(reason, wait)
+			if wait, reason, poolBusy := pool.AdmissionWait(model, nil); wait > 0 {
+				var rateErr *APIError
+				if poolBusy {
+					rateErr = poolBusyError(reason)
+				} else {
+					rateErr = rateAdmissionError(reason, wait)
+				}
 				lastErr = rateErr
 				bestRate = shorterRateError(bestRate, rateErr)
 			}
@@ -488,8 +493,13 @@ func (p *Provider) openChatDepth(
 
 func (p *Provider) finalChatError(lastErr error, bestRate *APIError, model string, pool *Pool) error {
 	if pool != nil {
-		if wait, reason := pool.AdmissionWait(model, nil); wait > 0 {
-			admission := rateAdmissionError(reason, wait)
+		if wait, reason, poolBusy := pool.AdmissionWait(model, nil); wait > 0 {
+			var admission *APIError
+			if poolBusy {
+				admission = poolBusyError(reason)
+			} else {
+				admission = rateAdmissionError(reason, wait)
+			}
 			if bestRate == nil || admission.RetryAfter < bestRate.RetryAfter {
 				return admission
 			}
@@ -530,6 +540,24 @@ func rateAdmissionError(reason string, wait time.Duration) *APIError {
 		Kind:       KindRateLimited,
 		Status:     http.StatusTooManyRequests,
 		Message:    reason,
+		RetryAfter: wait,
+		ResetAt:    time.Now().Add(wait),
+	}
+}
+
+// poolBusyError is v1's full-pool concurrency answer: 429, string code
+// pool_busy, and a fixed 5-second retry. It is not a 503 because waiting or
+// retrying genuinely helps; the pool itself is healthy.
+func poolBusyError(reason string) *APIError {
+	if strings.TrimSpace(reason) == "" {
+		reason = "every usable WorkBuddy account is already serving its concurrency cap"
+	}
+	wait := 5 * time.Second
+	return &APIError{
+		Kind:       KindRateLimited,
+		Status:     http.StatusTooManyRequests,
+		Message:    reason,
+		Code:       "pool_busy",
 		RetryAfter: wait,
 		ResetAt:    time.Now().Add(wait),
 	}

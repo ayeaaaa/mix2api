@@ -75,6 +75,15 @@ type GatewayHint interface {
 	GatewayHint() string
 }
 
+// ErrorCoder is implemented by provider errors that need v1's string error
+// code instead of the numeric HTTP status in the envelope (for example
+// "pool_busy"). An empty code keeps the existing numeric `error.code` shape.
+type ErrorCoder interface {
+	error
+
+	ErrorCode() string
+}
+
 // AccountSummary is the provider-neutral account row used by the panel health
 // identity block and the usage summary's accounts_map/current-account fields.
 // It contains no credential value; CredentialFile is only the file's basename.

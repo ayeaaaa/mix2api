@@ -1258,8 +1258,11 @@ func TestChatGuardAndBusyAdmission429(t *testing.T) {
 		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
 			t.Fatalf("busy error = %v, want 429", err)
 		}
-		if apiErr.RetryAfter <= 0 || apiErr.RetryAfter > time.Minute {
-			t.Fatalf("busy RetryAfter = %v", apiErr.RetryAfter)
+		if apiErr.RetryAfter != 5*time.Second {
+			t.Fatalf("busy RetryAfter = %v, want 5s", apiErr.RetryAfter)
+		}
+		if apiErr.ErrorCode() != "pool_busy" {
+			t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
 		}
 		if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrency") {
 			t.Fatalf("busy message = %q", apiErr.SafeMessage())
@@ -1306,6 +1309,57 @@ func TestChatGuardAndBusyAdmission429(t *testing.T) {
 	})
 }
 
+func TestPoolBusyAdmission429(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "pool-busy", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"workbuddy": map[string]any{"intl": map[string]any{"max_concurrent": 1}},
+	})
+	fake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	server := newChatTestServer(t, fake)
+	provider.chatBaseURL = server.URL
+
+	admission := NewAdmissionWithWait(1, 20*time.Millisecond)
+	provider.SetAdmission(admission)
+	if err := admission.Acquire(context.Background()); err != nil {
+		t.Fatalf("manual admission acquire: %v", err)
+	}
+	defer admission.Release()
+
+	_, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err == nil {
+		t.Fatal("saturated admission unexpectedly succeeded")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("busy error = %T %v", err, err)
+	}
+	if apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("busy status = %d, want 429", apiErr.HTTPStatus())
+	}
+	if apiErr.ErrorType() != "rate_limit_error" {
+		t.Fatalf("busy type = %q, want rate_limit_error", apiErr.ErrorType())
+	}
+	if apiErr.ErrorCode() != "pool_busy" {
+		t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
+	}
+	if apiErr.RetryAfter != 5*time.Second {
+		t.Fatalf("busy RetryAfter = %v, want 5s", apiErr.RetryAfter)
+	}
+	if apiErr.ResetAt.IsZero() || !apiErr.ResetAt.After(time.Now()) {
+		t.Fatalf("busy ResetAt = %v", apiErr.ResetAt)
+	}
+	if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrent") {
+		t.Fatalf("busy message = %q", apiErr.SafeMessage())
+	}
+	if calls := fake.snapshot(); len(calls) != 0 {
+		t.Fatalf("saturated admission made %d upstream calls", len(calls))
+	}
+}
+
 func TestChatMaxConcurrentAdmission(t *testing.T) {
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "intl-admission", realmIntl, map[string]any{"product": productDesktop})
@@ -1332,8 +1386,11 @@ func TestChatMaxConcurrentAdmission(t *testing.T) {
 
 	_, err = provider.OpenChat(context.Background(), request)
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusServiceUnavailable {
-		t.Fatalf("second OpenChat err = %v, want 503 busy", err)
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("second OpenChat err = %v, want 429 busy", err)
+	}
+	if apiErr.ErrorCode() != "pool_busy" {
+		t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
 	}
 	if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrent") {
 		t.Fatalf("busy message = %q", apiErr.SafeMessage())
@@ -1406,8 +1463,11 @@ func TestChatSharedAdmissionAcrossRealmsAndFallback(t *testing.T) {
 		}
 		_, err = cn.OpenChat(context.Background(), request)
 		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusServiceUnavailable {
-			t.Fatalf("cn OpenChat while intl holds the shared permit = %v, want 503 busy", err)
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+			t.Fatalf("cn OpenChat while intl holds the shared permit = %v, want 429 busy", err)
+		}
+		if apiErr.ErrorCode() != "pool_busy" {
+			t.Fatalf("cn busy code = %q, want pool_busy", apiErr.ErrorCode())
 		}
 		if calls := cnFake.snapshot(); len(calls) != 0 {
 			t.Fatalf("saturated cn request reached upstream %d times", len(calls))

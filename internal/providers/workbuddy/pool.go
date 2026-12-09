@@ -1629,12 +1629,14 @@ func (p *Pool) NoteSearchSuccess(a *Account) error {
 
 // AdmissionWait explains why Pick found no candidate and, when the reason is a
 // temporary local admission limit, returns the shortest wait until one could
-// become usable. Guard-blocked and concurrency-busy pools are rate-limited
-// (429) in the chat layer, not reported as an unavailable pool (503). A pool
-// with genuinely disabled/cooling/expired accounts returns 0 and stays 503.
-func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Duration, string) {
+// become usable plus whether every usable account is merely concurrency-busy.
+// Guard-blocked and concurrency-busy pools are rate-limited (429) in the chat
+// layer, not reported as an unavailable pool (503); concurrency-busy also uses
+// v1's pool_busy code and 5-second retry. A pool with genuinely
+// disabled/cooling/expired accounts returns 0 and stays 503.
+func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Duration, string, bool) {
 	if p == nil {
-		return 0, ""
+		return 0, "", false
 	}
 	model = strings.TrimSpace(model)
 	lower := strings.ToLower(model)
@@ -1706,7 +1708,7 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 			continue
 		}
 		if busy {
-			consider(time.Second, "every usable WorkBuddy account is already serving its concurrency cap")
+			consider(5*time.Second, admissionBusyReason)
 			continue
 		}
 		if guard != nil && guard(account, model) {
@@ -1720,10 +1722,14 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 		usable = true
 	}
 	if usable || candidates == 0 {
-		return 0, ""
+		return 0, "", false
 	}
-	return best, reason
+	return best, reason, best > 0 && reason == admissionBusyReason
 }
+
+// admissionBusyReason is both the v1-facing explanation and the marker the
+// chat layer uses to classify a pool-wide concurrency wait as pool_busy.
+const admissionBusyReason = "every usable WorkBuddy account is already serving its concurrency cap"
 
 func guardAdmissionWait(guard string, now, midnight time.Time) time.Duration {
 	switch guard {
