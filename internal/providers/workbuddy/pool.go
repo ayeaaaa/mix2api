@@ -2055,6 +2055,10 @@ func (p *Pool) Add(auth Auth) (*Account, error) {
 		// Resolve the slot before taking Account.mu: resolveProxySlot snapshots
 		// Pool.mu, and the documented lock order is Pool.mu before Account.mu.
 		runtimeProxy := p.resolveProxySlot(saved.ProxySlot, saved.Extra)
+		p.mu.RLock()
+		limitsApplied := p.limitsApplied
+		limitValues := p.limitValues
+		p.mu.RUnlock()
 		existing.mu.Lock()
 		if existing.removed {
 			existing.mu.Unlock()
@@ -2063,6 +2067,13 @@ func (p *Pool) Add(auth Auth) (*Account, error) {
 		existing.Auth = saved
 		existing.Auth.ProxyURL = runtimeProxy
 		existing.Path = saved.Path
+		if limitsApplied {
+			applyReserveCredits(existing, limitValues)
+		} else if saved.ReserveCreditsOverride != nil {
+			existing.ReserveCredits = *saved.ReserveCreditsOverride
+		} else {
+			existing.ReserveCredits = 0
+		}
 		existing.Credits = credits
 		existing.DisabledModels = disabledModelSet(saved.DisabledModels)
 		existing.Group = saved.Group
@@ -2128,6 +2139,9 @@ func preserveStableAuth(auth *Auth, old Auth) {
 	}
 	if auth.Weight <= minWeight && old.Weight > minWeight {
 		auth.Weight = old.Weight
+	}
+	if auth.ReserveCreditsOverride == nil {
+		auth.ReserveCreditsOverride = cloneIntPointer(old.ReserveCreditsOverride)
 	}
 	if len(auth.DisabledModels) == 0 && len(old.DisabledModels) > 0 {
 		auth.DisabledModels = append([]string(nil), old.DisabledModels...)

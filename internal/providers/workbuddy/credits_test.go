@@ -2306,3 +2306,28 @@ func TestReserveOverrideInvalidNegativeIsIgnored(t *testing.T) {
 		t.Fatalf("raw negative override survived = %d", *loaded.ReserveCreditsOverride)
 	}
 }
+
+func TestReserveOverrideAddExplicitValueWins(t *testing.T) {
+	_, pool, _ := newCreditsPool(t, realmIntl, map[string]map[string]any{"a": nil})
+	existing := 25
+	if err := pool.SetReserveCreditsOverride("a", &existing); err != nil {
+		t.Fatalf("SetReserveCreditsOverride: %v", err)
+	}
+	explicitZero := 0
+	account, err := pool.Add(Auth{
+		UID:                    "a",
+		AccessToken:            "access-a",
+		RefreshToken:           "refresh-a",
+		Realm:                  realmIntl,
+		ReserveCreditsOverride: &explicitZero,
+	})
+	if err != nil {
+		t.Fatalf("Add explicit override: %v", err)
+	}
+	if account.Auth.ReserveCreditsOverride == nil || *account.Auth.ReserveCreditsOverride != 0 {
+		t.Fatalf("explicit override lost = %v", account.Auth.ReserveCreditsOverride)
+	}
+	if account.ReserveCredits != 0 {
+		t.Fatalf("explicit override effective reserve = %d, want 0", account.ReserveCredits)
+	}
+}
