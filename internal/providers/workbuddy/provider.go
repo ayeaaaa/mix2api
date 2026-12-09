@@ -68,6 +68,9 @@ type Provider struct {
 	// searchBaseURL is a same-package test seam for the agentic search
 	// endpoint. Its zero value uses the account domain or product endpoint.
 	searchBaseURL string
+	// searchDoer is a same-package test seam for the agentic search request.
+	// Its zero value uses the provider transport.
+	searchDoer ContextHTTPDoer
 
 	// transport is the shared core HTTP client wired in by the auth/chat
 	// slices. New creates it but performs no network I/O.

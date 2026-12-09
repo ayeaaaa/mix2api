@@ -1602,6 +1602,31 @@ func (p *Pool) NoteSuccess(a *Account, model ...string) error {
 	return err
 }
 
+// NoteSearchSuccess clears account-level error/cooldown state after a
+// successful agentic search. Unlike NoteSuccess it never clears per-model
+// quota windows: a search does not exercise any chat model, so wiping those
+// windows would make chat retry an exhausted model.
+func (p *Pool) NoteSearchSuccess(a *Account) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("workbuddy: pool is nil")
+	}
+	a.mu.Lock()
+	a.State.ErrCount = 0
+	a.State.LastError = ""
+	a.State.CoolUntil = time.Time{}
+	a.tokenExpired = false
+	if !a.State.ManualDisabled && !taskBanned(a.Auth) {
+		a.State.Disabled = false
+		a.State.DisabledBy = ""
+		a.State.Reason = ""
+	}
+	a.mu.Unlock()
+	return nil
+}
+
 // AdmissionWait explains why Pick found no candidate and, when the reason is a
 // temporary local admission limit, returns the shortest wait until one could
 // become usable. Guard-blocked and concurrency-busy pools are rate-limited

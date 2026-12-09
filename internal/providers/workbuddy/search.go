@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
@@ -24,8 +25,8 @@ const (
 
 // OpenAgenticSearch starts one upstream cloud search for the opt-in
 // `web_search` backend. It reuses this provider's pool, identity headers,
-// transport, and cooldown state; it never creates a second account path or a
-// second billing path.
+// transport, token refresh, admission slot, and cooldown state; it never
+// creates a second account path or a second billing path.
 func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticSearchRequest) (providers.AgenticSearchStream, error) {
 	if p == nil {
 		return providers.AgenticSearchStream{}, errors.New("workbuddy: provider is nil")
@@ -38,7 +39,10 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 	if pool == nil {
 		return providers.AgenticSearchStream{}, ErrNoAccount
 	}
-	doer := p.transport
+	doer := p.searchDoer
+	if doer == nil {
+		doer = p.transport
+	}
 	if doer == nil {
 		return providers.AgenticSearchStream{}, errors.New("workbuddy: search transport is unavailable")
 	}
@@ -50,6 +54,10 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 		timeout = agenticSearchMaxTimeout
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
+	if err := requestCtx.Err(); err != nil {
+		cancel()
+		return providers.AgenticSearchStream{}, err
+	}
 
 	exclude := agenticExcludedAccounts(pool, req.AllowedAccounts)
 	body, err := json.Marshal(map[string]any{
@@ -65,6 +73,10 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
+		if err := requestCtx.Err(); err != nil {
+			cancel()
+			return providers.AgenticSearchStream{}, err
+		}
 		account, pickErr := pool.Pick("", "", exclude)
 		if pickErr != nil || account == nil {
 			if lastErr == nil {
@@ -72,10 +84,31 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 			}
 			break
 		}
-		uid := account.UID()
-		if uid != "" {
-			exclude[uid] = true
+		uid := strings.TrimSpace(account.UID())
+		if uid == "" {
+			exclude[""] = true
+			continue
 		}
+		exclude[uid] = true
+		if !pool.Acquire(account) {
+			continue
+		}
+
+		if tokenErr := p.EnsureToken(requestCtx, account); tokenErr != nil {
+			pool.Release(account)
+			if ctxErr := requestCtx.Err(); ctxErr != nil {
+				cancel()
+				return providers.AgenticSearchStream{}, ctxErr
+			}
+			currentUID := strings.TrimSpace(account.UID())
+			if currentUID == "" {
+				currentUID = uid
+			}
+			exclude[currentUID] = true
+			lastErr = tokenErr
+			continue
+		}
+
 		account.mu.RLock()
 		auth := cloneAuth(account.Auth)
 		proxyURL := strings.TrimSpace(account.Auth.ProxyURL)
@@ -85,36 +118,71 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 		target := agenticSearchTarget(p, auth, product)
 		request, requestErr := http.NewRequestWithContext(requestCtx, http.MethodPost, target, bytes.NewReader(body))
 		if requestErr != nil {
+			pool.Release(account)
 			lastErr = errors.New("agentic search request could not be created")
 			break
 		}
+		deviceToken, deviceTokenError := p.chatDeviceToken(auth, product)
 		request.Header = p.IdentityHeaders(IdentityOptions{
-			UID:          auth.UID,
-			Token:        auth.AccessToken,
-			Product:      product,
-			EnterpriseID: auth.EnterpriseID,
-			TenantID:     auth.EnterpriseID,
+			UID:              auth.UID,
+			Token:            auth.AccessToken,
+			Product:          product,
+			EnterpriseID:     auth.EnterpriseID,
+			TenantID:         auth.EnterpriseID,
+			DeviceToken:      deviceToken,
+			DeviceTokenError: deviceTokenError,
 		})
+		// Match chat's desktop/VSCode browser headers. CLI identities do not
+		// send X-Requested-With.
+		if product != productCLI && !(product == productDesktop && desktopChatCompatEnabled()) {
+			origin := oauthOriginForRealm(p.realm)
+			language := "en-US"
+			if p.realm == realmCN {
+				language = "zh-CN"
+			}
+			request.Header.Set("X-Requested-With", "XMLHttpRequest")
+			request.Header.Set("Origin", origin)
+			request.Header.Set("Referer", origin+"/")
+			request.Header.Set("X-CodeBuddy-Request", "1")
+			request.Header.Set("Accept-Language", language)
+		}
 		request.Header.Set("Accept", "text/event-stream")
 		request.Header.Set("Content-Type", "application/json; charset=utf-8")
 		request.Header.Set("Accept-Encoding", "identity")
 
 		response, doErr := doer.Do(requestCtx, request, proxyURL)
 		if doErr != nil {
+			if ctxErr := requestCtx.Err(); ctxErr != nil {
+				pool.Release(account)
+				cancel()
+				return providers.AgenticSearchStream{}, ctxErr
+			}
 			_ = pool.NoteError(account, "agentic search transport failed", false, false)
+			pool.Release(account)
 			lastErr = errors.New("agentic search transport failed")
 			continue
 		}
 		if response == nil {
+			pool.Release(account)
 			_ = pool.NoteError(account, "agentic search returned no response", false, false)
 			lastErr = errors.New("agentic search returned no response")
 			continue
 		}
+		if ctxErr := requestCtx.Err(); ctxErr != nil {
+			drainAndClose(response.Body)
+			pool.Release(account)
+			cancel()
+			return providers.AgenticSearchStream{}, ctxErr
+		}
 		status := response.StatusCode
 		if status >= 200 && status < 300 && response.Body != nil {
-			_ = pool.NoteSuccess(account)
+			_ = pool.NoteSearchSuccess(account)
 			return providers.AgenticSearchStream{
-				Body:    &agenticBody{ReadCloser: response.Body, cancel: cancel},
+				Body: &agenticBody{
+					ReadCloser: response.Body,
+					cancel:     cancel,
+					release:    func() { pool.Release(account) },
+				},
 				Account: uid,
 			}, nil
 		}
@@ -122,14 +190,17 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 		switch {
 		case status == http.StatusUnauthorized || status == http.StatusTooManyRequests:
 			_ = pool.NoteCooldown(account, fmt.Sprintf("agentic search HTTP %d", status), 10*time.Minute)
+			pool.Release(account)
 			lastErr = fmt.Errorf("agentic search upstream HTTP %d", status)
 			continue
 		case status >= 500:
 			_ = pool.NoteError(account, fmt.Sprintf("agentic search HTTP %d", status), false, false)
+			pool.Release(account)
 			lastErr = fmt.Errorf("agentic search upstream HTTP %d", status)
 			continue
 		default:
 			_ = pool.NoteError(account, fmt.Sprintf("agentic search HTTP %d", status), false, false)
+			pool.Release(account)
 			cancel()
 			return providers.AgenticSearchStream{}, fmt.Errorf("agentic search upstream HTTP %d", status)
 		}
@@ -195,17 +266,25 @@ func drainAndClose(body io.ReadCloser) {
 	_ = body.Close()
 }
 
-// agenticBody cancels the request context once the caller closes the SSE
-// stream, so a successful search does not leak its deadline timer.
+// agenticBody cancels the request context and returns the account admission
+// slot once the caller closes the SSE stream. Close is idempotent.
 type agenticBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	release func()
+	once    sync.Once
 }
 
 func (b *agenticBody) Close() error {
-	err := b.ReadCloser.Close()
-	if b.cancel != nil {
-		b.cancel()
-	}
+	var err error
+	b.once.Do(func() {
+		err = b.ReadCloser.Close()
+		if b.cancel != nil {
+			b.cancel()
+		}
+		if b.release != nil {
+			b.release()
+		}
+	})
 	return err
 }
