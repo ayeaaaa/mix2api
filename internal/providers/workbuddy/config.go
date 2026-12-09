@@ -78,8 +78,9 @@ type Config struct {
 	// RealmFallbackChain is the opt-in ordered exit list used after the primary
 	// exit fails. It is independent of RealmFallbackEnabled so deployments can
 	// keep the legacy intl→cn switch while adopting an explicit chain. Empty
-	// means off; invalid realms and the provider's own realm are dropped, and
-	// duplicates keep their first position.
+	// means off; invalid realms are dropped and duplicates keep their first
+	// position. The provider's own realm is kept in storage/view so the full
+	// chain round-trips; runtime target selection skips it.
 	RealmFallbackChain []string `json:"realm_fallback_chain"`
 
 	// Restricted403RotateMax mirrors v1's default 0: an account-level 403/11140
@@ -303,9 +304,17 @@ func SaveConfig(store *config.Store, realm string, patch map[string]any) (Config
 	}
 	merged := normalizeConfig(raw, normalized)
 
-	if _, err := store.Merge(map[string]any{
+	stored := map[string]any{
 		"workbuddy": map[string]any{normalized: configValues(merged)},
-	}); err != nil {
+	}
+	if _, present := patch["realm_fallback_chain"]; present {
+		// The chain is a single global setting shared by both realm
+		// contributors. Keep the top-level key authoritative so the intl and
+		// cn SettingsView payloads cannot overwrite each other with a
+		// realm-filtered copy.
+		stored["realm_fallback_chain"] = append([]string(nil), merged.RealmFallbackChain...)
+	}
+	if _, err := store.Merge(stored); err != nil {
 		return Config{}, fmt.Errorf("workbuddy: save config: %w", err)
 	}
 	return LoadConfig(store, normalized), nil
@@ -353,7 +362,7 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 	cfg.AccountMaxConcurrent = accountMaxConcurrentValue(raw["account_max_concurrent"])
 	cfg.AutoSwitchProduct = isTrue(raw["auto_switch_product"])
 	cfg.RealmFallbackEnabled = isTrue(raw["realm_fallback_enabled"])
-	cfg.RealmFallbackChain = realmFallbackChainValue(raw["realm_fallback_chain"], realm)
+	cfg.RealmFallbackChain = realmFallbackChainValue(raw["realm_fallback_chain"])
 	cfg.Restricted403RotateMax = boundedInt(raw["restricted_403_rotate_max"], 0, 0, 100)
 	cfg.AutoSwitchProducts = autoSwitchProductsValue(raw["auto_switch_products"])
 	if value, exists := raw["identity_versions"]; exists {
@@ -432,10 +441,11 @@ func autoSwitchProductsValue(value any) []string {
 }
 
 // realmFallbackChainValue normalizes an ordered exit list. The provider's own
-// realm is dropped so a chain can never point back at itself, invalid names are
-// ignored, and duplicates keep their first position. A string is accepted as a
+// realm is deliberately kept so the settings projection can round-trip a
+// reverse chain; runtime target selection skips it. Invalid names are ignored
+// and duplicates keep their first position. A string is accepted as a
 // comma/whitespace-separated list for hand-edited settings.
-func realmFallbackChainValue(value any, realm string) []string {
+func realmFallbackChainValue(value any) []string {
 	var values []any
 	switch typed := value.(type) {
 	case []any:
@@ -457,12 +467,11 @@ func realmFallbackChainValue(value any, realm string) []string {
 		return nil
 	}
 
-	self := realmOrDefault(realm)
 	out := make([]string, 0, len(values))
 	seen := make(map[string]bool)
 	for _, item := range values {
 		normalized, ok := normalizeRealm(stringValue(item))
-		if !ok || normalized == self || seen[normalized] {
+		if !ok || seen[normalized] {
 			continue
 		}
 		seen[normalized] = true

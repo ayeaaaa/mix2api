@@ -3256,6 +3256,23 @@ func (p *Provider) handleRealm(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// realmFallbackChainSetting returns the single global chain shared by both
+// realm contributors. The stored top-level key is authoritative; when an older
+// install only has the nested per-realm value, intl supplies the fallback so cn
+// cannot overwrite it with a self-filtered copy.
+func (p *Provider) realmFallbackChainSetting(settings map[string]any) []string {
+	if raw, exists := settings["realm_fallback_chain"]; exists {
+		return realmFallbackChainValue(raw)
+	}
+	if intl := p.providerForRealm(realmIntl); intl != nil {
+		return append([]string(nil), intl.refreshSettings().RealmFallbackChain...)
+	}
+	if p != nil {
+		return append([]string(nil), p.refreshSettings().RealmFallbackChain...)
+	}
+	return nil
+}
+
 func (p *Provider) settingsView() map[string]any {
 	p.refreshSettings()
 	settings := map[string]any{}
@@ -3293,7 +3310,7 @@ func (p *Provider) settingsView() map[string]any {
 		"identity":                       map[string]any{"private_data": intlCfg.PrivateData, "versions": versions},
 		"account_max_concurrent":         intlCfg.AccountMaxConcurrent,
 		"realm_fallback_enabled":         intlCfg.RealmFallbackEnabled,
-		"realm_fallback_chain":           append([]string(nil), intlCfg.RealmFallbackChain...),
+		"realm_fallback_chain":           p.realmFallbackChainSetting(settings),
 		"upstream": map[string]any{
 			"header_timeout_seconds": intlCfg.TimeoutSeconds,
 			"idle_timeout_seconds":   intlCfg.StreamTimeoutSeconds,

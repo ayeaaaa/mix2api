@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/settings"
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 // ---------------------------------------------------------------------------
@@ -119,12 +121,12 @@ func TestExitFallbackChainConfigOrderAndDedupe(t *testing.T) {
 		"realm_fallback_chain": []any{"cn", "intl", " CN ", "cn", "bogus", "intl"},
 	}
 	intl := normalizeConfig(raw, realmIntl)
-	if got := strings.Join(intl.RealmFallbackChain, ","); got != "cn" {
-		t.Fatalf("intl chain = %v, want [cn] (self and invalid exits removed)", intl.RealmFallbackChain)
+	if got := strings.Join(intl.RealmFallbackChain, ","); got != "cn,intl" {
+		t.Fatalf("intl chain = %v, want [cn intl] (self kept, invalid dropped, deduped)", intl.RealmFallbackChain)
 	}
 	cn := normalizeConfig(raw, realmCN)
-	if got := strings.Join(cn.RealmFallbackChain, ","); got != "intl" {
-		t.Fatalf("cn chain = %v, want [intl]", cn.RealmFallbackChain)
+	if got := strings.Join(cn.RealmFallbackChain, ","); got != "cn,intl" {
+		t.Fatalf("cn chain = %v, want [cn intl]", cn.RealmFallbackChain)
 	}
 
 	dir := t.TempDir()
@@ -136,11 +138,79 @@ func TestExitFallbackChainConfigOrderAndDedupe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	if got := strings.Join(saved.RealmFallbackChain, ","); got != "cn" {
-		t.Fatalf("saved chain = %v, want [cn]", saved.RealmFallbackChain)
+	if got := strings.Join(saved.RealmFallbackChain, ","); got != "cn,intl" {
+		t.Fatalf("saved chain = %v, want [cn intl]", saved.RealmFallbackChain)
 	}
-	if got := strings.Join(LoadConfig(store, realmIntl).RealmFallbackChain, ","); got != "cn" {
-		t.Fatalf("reloaded chain = %v, want [cn]", LoadConfig(store, realmIntl).RealmFallbackChain)
+	if got := strings.Join(LoadConfig(store, realmIntl).RealmFallbackChain, ","); got != "cn,intl" {
+		t.Fatalf("reloaded chain = %v, want [cn intl]", LoadConfig(store, realmIntl).RealmFallbackChain)
+	}
+	// The chain is global: a nested save must keep the top-level key in sync
+	// so both realm contributors expose the same value.
+	settings, err := store.Load()
+	if err != nil {
+		t.Fatalf("load settings: %v", err)
+	}
+	top, _ := settings["realm_fallback_chain"].([]any)
+	if len(top) != 2 || top[0] != "cn" || top[1] != "intl" {
+		t.Fatalf("top-level chain = %#v, want [cn intl]", settings["realm_fallback_chain"])
+	}
+}
+
+func TestExitFallbackChainSettingsViewRoundTripAcrossRealms(t *testing.T) {
+	dir := t.TempDir()
+	writePoolSettings(t, dir, map[string]any{})
+	intl, _ := newPoolProvider(t, realmIntl, dir)
+	cn, _ := newPoolProvider(t, realmCN, dir)
+	intl.SetPeer(cn)
+	cn.SetPeer(intl)
+	service := settings.New(settings.Service{
+		Store:       intl.store,
+		Providers:   []providers.Provider{intl, cn},
+		AccountsDir: dir,
+	})
+
+	for _, chain := range [][]string{{"cn"}, {"intl"}, {"cn", "intl"}} {
+		t.Run(strings.Join(chain, ","), func(t *testing.T) {
+			if _, err := service.Save(context.Background(), map[string]any{
+				"realm_fallback_chain": chain,
+			}); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			view, err := service.View(context.Background())
+			if err != nil {
+				t.Fatalf("View: %v", err)
+			}
+			assertStringList(t, "settings view chain", view["realm_fallback_chain"], chain)
+
+			// Both providers contribute the same top-level value; cn must not
+			// overwrite intl's chain with a self-filtered copy.
+			for name, provider := range map[string]*Provider{"intl": intl, "cn": cn} {
+				section, err := provider.SettingsView(context.Background())
+				if err != nil {
+					t.Fatalf("%s SettingsView: %v", name, err)
+				}
+				assertStringList(t, name+" settings chain", section["realm_fallback_chain"], chain)
+			}
+		})
+	}
+}
+
+func assertStringList(t *testing.T, name string, raw any, want []string) {
+	t.Helper()
+	var got []string
+	switch typed := raw.(type) {
+	case []string:
+		got = append(got, typed...)
+	case []any:
+		for _, item := range typed {
+			text, _ := item.(string)
+			got = append(got, text)
+		}
+	default:
+		t.Fatalf("%s = %#v, want %v", name, raw, want)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("%s = %v, want %v", name, got, want)
 	}
 }
 
@@ -295,6 +365,49 @@ func TestExitFallbackChain(t *testing.T) {
 			t.Fatalf("disabled target exit fell back %d times", len(calls))
 		}
 	})
+}
+
+func TestExitFallbackChainReverse(t *testing.T) {
+	dir := t.TempDir()
+	writePoolSettings(t, dir, map[string]any{
+		"workbuddy": map[string]any{
+			"intl": map[string]any{},
+			"cn":   map[string]any{"realm_fallback_chain": []any{"intl"}},
+		},
+	})
+	writeChatAccount(t, dir, "intl-a", realmIntl, map[string]any{"product": productDesktop})
+	writeChatAccount(t, dir, "cn-a", realmCN, map[string]any{"product": productDesktop})
+	intl, _ := newPoolProvider(t, realmIntl, dir)
+	cn, _ := newPoolProvider(t, realmCN, dir)
+	intl.SetPeer(cn)
+	cn.SetPeer(intl)
+
+	intlFake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	cnFake := &chatTestFake{respond: func(*http.Request, []byte) (int, http.Header, []byte) {
+		return http.StatusTooManyRequests, http.Header{"Content-Type": []string{"application/json"}},
+			[]byte(`{"error":{"message":"cn throttled"}}`)
+	}}
+	intl.chatBaseURL = newChatTestServer(t, intlFake).URL
+	cn.chatBaseURL = newChatTestServer(t, cnFake).URL
+
+	stream, err := cn.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("reverse OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if calls := cnFake.snapshot(); len(calls) != 1 {
+		t.Fatalf("cn calls = %d, want 1", len(calls))
+	}
+	if calls := intlFake.snapshot(); len(calls) != 1 {
+		t.Fatalf("intl fallback calls = %d, want 1", len(calls))
+	}
+	usage := chatStreamUsage(t, stream)
+	if usage.Realm != realmIntl || usage.Account != "intl-a" {
+		t.Fatalf("reverse usage realm/account = %q/%q, want intl/intl-a", usage.Realm, usage.Account)
+	}
 }
 
 func TestExitFallbackExplicitRealmSuppressesChain(t *testing.T) {
