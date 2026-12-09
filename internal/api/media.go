@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -383,6 +382,9 @@ func (h *MediaHandlers) writeMediaError(w http.ResponseWriter, err error) {
 	case "invalid_request", "no_media_model", "rejected":
 		status, errorType = http.StatusBadRequest, "invalid_request_error"
 		message += "（本次未扣积分，改完参数可立即重试）"
+	case "unsupported_image_format":
+		status, errorType = http.StatusUnsupportedMediaType, "invalid_request_error"
+		message += "（本次未扣积分，换图后可立即重试）"
 	case "no_route":
 		status, errorType = http.StatusNotFound, "invalid_request_error"
 	case "no_credit":
@@ -517,31 +519,44 @@ func multipartImageValue(filename, contentType string, data []byte) (string, boo
 }
 
 func sniffMultipartImageMIME(data []byte) (string, string) {
-	switch {
-	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
-		return "image/png", "png"
-	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
-		return "image/jpeg", "jpg"
-	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
-		return "image/webp", "webp"
-	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
-		return "image/gif", "gif"
-	default:
+	format := media.DetectImageFormat(data)
+	if format == "" {
 		return "", ""
 	}
+	return media.ImageMIMEForFormat(format), media.ImageExtensionForFormat(format)
 }
 
 func multipartImageMIMEByFilename(filename string) string {
 	lower := strings.ToLower(strings.TrimSpace(filename))
-	switch {
-	case strings.HasSuffix(lower, ".png"):
+	dot := strings.LastIndexByte(lower, '.')
+	if dot < 0 {
+		return ""
+	}
+	switch lower[dot+1:] {
+	case "png":
 		return "image/png"
-	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+	case "jpg", "jpeg":
 		return "image/jpeg"
-	case strings.HasSuffix(lower, ".webp"):
+	case "webp":
 		return "image/webp"
-	case strings.HasSuffix(lower, ".gif"):
+	case "gif":
 		return "image/gif"
+	case "tif", "tiff":
+		return "image/tiff"
+	case "svg":
+		return "image/svg+xml"
+	case "avif":
+		return "image/avif"
+	case "heic", "heif":
+		return "image/heic"
+	case "bmp":
+		return "image/bmp"
+	case "jp2", "jpx":
+		return "image/jp2"
+	case "ico":
+		return "image/x-icon"
+	case "tga":
+		return "image/x-tga"
 	default:
 		return ""
 	}

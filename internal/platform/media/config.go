@@ -24,6 +24,7 @@ type Config struct {
 	DailyCreditsPerKey int    `json:"daily_credits_per_key"`
 	VideoConcurrency   int    `json:"video_concurrency"`
 	StripWatermark     bool   `json:"strip_watermark_enabled"`
+	ImageFormatPolicy  string `json:"image_format_policy"`
 }
 
 // The v1 defaults and bounds are part of the wire contract; the panel shows
@@ -72,6 +73,7 @@ func DefaultConfig() Config {
 		DailyCreditsPerKey: 0,
 		VideoConcurrency:   DefaultVideoConcurrency,
 		StripWatermark:     false,
+		ImageFormatPolicy:  DefaultImageFormatPolicy,
 	}
 }
 
@@ -131,6 +133,15 @@ func ConfigFromSettings(data map[string]any, environ func(string) string) Config
 			if ok && number >= Minimum(key) && number <= Limit(key) {
 				*target = number
 			}
+		}
+	}
+	// image_format_policy is a top-level setting in v1, but accept a media
+	// section copy so older hand-edited settings files keep working.
+	if value, ok := data["image_format_policy"].(string); ok && ValidImageFormatPolicy(value) {
+		cfg.ImageFormatPolicy = NormalizeImageFormatPolicy(value)
+	} else if stored != nil {
+		if value, ok := stored["image_format_policy"].(string); ok && ValidImageFormatPolicy(value) {
+			cfg.ImageFormatPolicy = NormalizeImageFormatPolicy(value)
 		}
 	}
 	if environ == nil {

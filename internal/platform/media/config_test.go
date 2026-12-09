@@ -96,3 +96,25 @@ func TestMediaRaccoonRealmAccepted(t *testing.T) {
 		t.Fatalf("matching raccoon realm = %q err=%v", realm, err)
 	}
 }
+
+func TestImageFormatPolicyFromSettings(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"", ImageFormatPolicyAuto},
+		{"jpeg", ImageFormatPolicyJPEG},
+		{"off", ImageFormatPolicyOff},
+		{"png", ImageFormatPolicyPNG},
+		{"bogus", ImageFormatPolicyAuto},
+	} {
+		cfg := ConfigFromSettings(map[string]any{"image_format_policy": tc.value}, nil)
+		if cfg.ImageFormatPolicy != tc.want {
+			t.Fatalf("policy %q = %q, want %q", tc.value, cfg.ImageFormatPolicy, tc.want)
+		}
+	}
+	cfg := ConfigFromSettings(map[string]any{"media": map[string]any{"image_format_policy": "jpeg"}}, nil)
+	if cfg.ImageFormatPolicy != ImageFormatPolicyJPEG {
+		t.Fatalf("media-section policy = %q", cfg.ImageFormatPolicy)
+	}
+}

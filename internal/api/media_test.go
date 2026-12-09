@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -861,5 +862,172 @@ func TestMediaRaccoonMultipartEdit(t *testing.T) {
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(images[0], prefix))
 	if err != nil || !bytes.Equal(decoded, imageBytes) {
 		t.Fatalf("decoded image = %q err=%v, want %q", decoded, err, imageBytes)
+	}
+}
+
+func mediaTestBMP(width, height int) []byte {
+	const bpp = 24
+	rowSize := ((bpp*width + 31) / 32) * 4
+	pixelBytes := rowSize * height
+	const offset = 54
+	data := make([]byte, offset+pixelBytes)
+	copy(data, "BM")
+	binary.LittleEndian.PutUint32(data[2:], uint32(len(data)))
+	binary.LittleEndian.PutUint32(data[10:], offset)
+	binary.LittleEndian.PutUint32(data[14:], 40)
+	binary.LittleEndian.PutUint32(data[18:], uint32(width))
+	binary.LittleEndian.PutUint32(data[22:], uint32(height))
+	binary.LittleEndian.PutUint16(data[26:], 1)
+	binary.LittleEndian.PutUint16(data[28:], bpp)
+	binary.LittleEndian.PutUint32(data[34:], uint32(pixelBytes))
+	for y := 0; y < height; y++ {
+		base := offset + y*rowSize
+		for x := 0; x < width; x++ {
+			pos := base + x*3
+			data[pos] = 0
+			data[pos+1] = 0
+			data[pos+2] = 255
+		}
+	}
+	return data
+}
+
+func mediaTestPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{10, 20, 30, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestImageFormatProviderBoundary(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+
+	bmpBytes := mediaTestBMP(4, 4)
+	bmpURL := "data:image/bmp;base64," + base64.StdEncoding.EncodeToString(bmpBytes)
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+bmpURL+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bmp edit = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	images := mediaImages(fixture.Provider.lastImage.Body["image"])
+	fixture.Provider.mu.Unlock()
+	if len(images) != 1 || !strings.HasPrefix(images[0], "data:image/png;base64,") {
+		t.Fatalf("provider image = %#v", images)
+	}
+	converted, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(images[0], "data:image/png;base64,"))
+	if err != nil {
+		t.Fatalf("decode provider image: %v", err)
+	}
+	if !bytes.HasPrefix(converted, []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatalf("provider image magic = %q", converted[:8])
+	}
+	if decoded, err := png.Decode(bytes.NewReader(converted)); err != nil || decoded.Bounds().Dx() != 4 {
+		t.Fatalf("provider png = %v err=%v", decoded, err)
+	}
+
+	pngBytes := mediaTestPNG(t, 3, 3)
+	pngURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+	rec = doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+pngURL+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("png edit = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	images = mediaImages(fixture.Provider.lastImage.Body["image"])
+	fixture.Provider.mu.Unlock()
+	if len(images) != 1 || images[0] != pngURL {
+		t.Fatalf("png passthrough changed bytes: %#v", images)
+	}
+}
+
+func TestImageFormatUnsupportedReturns415(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+	corrupt := "data:image/tiff;base64," + base64.StdEncoding.EncodeToString([]byte("not an image"))
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+corrupt+`"}`, nil)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("corrupt tiff = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	calls := fixture.Provider.imageCalls
+	fixture.Provider.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("unsupported image reached provider: %d calls", calls)
+	}
+}
+
+func TestImageFormatPolicyOffPassthrough(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	cfg.ImageFormatPolicy = media.ImageFormatPolicyOff
+	fixture := newMediaFixture(t, cfg, nil)
+	bmpBytes := mediaTestBMP(2, 2)
+	bmpURL := "data:image/bmp;base64," + base64.StdEncoding.EncodeToString(bmpBytes)
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+bmpURL+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("off bmp edit = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	images := mediaImages(fixture.Provider.lastImage.Body["image"])
+	fixture.Provider.mu.Unlock()
+	if len(images) != 1 || images[0] != bmpURL {
+		t.Fatalf("off policy changed bytes: %#v", images)
+	}
+}
+
+func TestImageFormatMultipartBMP(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+	bmpBytes := mediaTestBMP(3, 3)
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "edit-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteField("prompt", "add a hat"); err != nil {
+		t.Fatal(err)
+	}
+	header := make(map[string][]string)
+	header["Content-Disposition"] = []string{`form-data; name="image"; filename="input.bmp"`}
+	header["Content-Type"] = []string{"image/bmp"}
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(bmpBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	fixture.Server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("multipart bmp = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	images := mediaImages(fixture.Provider.lastImage.Body["image"])
+	fixture.Provider.mu.Unlock()
+	if len(images) != 1 || !strings.HasPrefix(images[0], "data:image/png;base64,") {
+		t.Fatalf("multipart provider image = %#v", images)
 	}
 }

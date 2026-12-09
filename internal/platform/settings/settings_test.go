@@ -898,3 +898,29 @@ func TestSettingsReserveCreditsKeepsZeroAndPositive(t *testing.T) {
 		t.Fatalf("updated reserve limits = %#v", entry)
 	}
 }
+
+func TestImageFormatPolicyViewAndSave(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view["image_format_policy"] != "auto" {
+		t.Fatalf("default image_format_policy = %#v", view["image_format_policy"])
+	}
+	view, err = service.Save(context.Background(), map[string]any{"image_format_policy": "jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view["image_format_policy"] != "jpeg" {
+		t.Fatalf("saved image_format_policy = %#v", view["image_format_policy"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"image_format_policy": "bogus"}); err == nil {
+		t.Fatal("bogus image_format_policy accepted")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"image_format_policy": 1}); err == nil {
+		t.Fatal("non-string image_format_policy accepted")
+	}
+}

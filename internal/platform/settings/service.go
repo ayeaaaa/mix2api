@@ -207,6 +207,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"media":                       mediaView(data),
 		"media_limits":                mediaLimits(),
 		"media_minimums":              mediaMinimums(),
+		"image_format_policy":         imageFormatPolicyView(data),
 		"media_realms":                []string{"cn", "intl", media.MediaRealmRaccoon},
 		"media_identities":            []string{"desktop", "cli"},
 		"log_db_enabled":              boolTrue(data["log_db_enabled"]),
@@ -711,6 +712,18 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch["update_check_proxy_slot"] = value
 		reply["update_check_proxy_slot"] = value
+	}
+	if raw, present := patch["image_format_policy"]; present {
+		text, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("image_format_policy must be a string")
+		}
+		text = strings.ToLower(strings.TrimSpace(text))
+		if !media.ValidImageFormatPolicy(text) {
+			return nil, errors.New("image_format_policy must be one of off, png, jpeg, auto")
+		}
+		platformPatch["image_format_policy"] = text
+		reply["image_format_policy"] = text
 	}
 	for _, group := range []struct {
 		key      string
@@ -1616,6 +1629,11 @@ func validatePrompt(patch map[string]any) (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+func imageFormatPolicyView(data map[string]any) string {
+	value, _ := data["image_format_policy"].(string)
+	return media.NormalizeImageFormatPolicy(value)
 }
 
 func mediaView(data map[string]any) map[string]any {

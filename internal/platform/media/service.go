@@ -245,6 +245,9 @@ func (s *Service) Config() Config {
 	if cfg.VideoConcurrency <= 0 {
 		cfg.VideoConcurrency = defaults.VideoConcurrency
 	}
+	if !ValidImageFormatPolicy(cfg.ImageFormatPolicy) {
+		cfg.ImageFormatPolicy = defaults.ImageFormatPolicy
+	}
 	return cfg
 }
 
@@ -801,10 +804,6 @@ func (s *Service) SubmitVideo(ctx context.Context, request VideoRequest) (VideoS
 	if len(refImages) > 0 {
 		normalized := make([]string, 0, len(refImages))
 		for _, item := range refImages {
-			if isDataURL(item) {
-				normalized = append(normalized, item)
-				continue
-			}
 			resolved, resolveErr := s.resolveInputImage(ctx, item)
 			if resolveErr != nil {
 				return VideoSubmission{}, resolveErr
@@ -812,6 +811,13 @@ func (s *Service) SubmitVideo(ctx context.Context, request VideoRequest) (VideoS
 			normalized = append(normalized, resolved)
 		}
 		requestCopy["reference_images"] = normalized
+	}
+	if last := nonEmpty(payload["last_image"]); last != "" {
+		resolved, resolveErr := s.resolveInputImage(ctx, last)
+		if resolveErr != nil {
+			return VideoSubmission{}, resolveErr
+		}
+		requestCopy["last_image"] = resolved
 	}
 	params, err := ResolveVideoParams(requestCopy, generation)
 	if err != nil {
@@ -987,8 +993,17 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	if err != nil {
 		return "", fromProtocol(err)
 	}
+	policy := s.Config().ImageFormatPolicy
 	if kind == "data_url" {
-		return normalized, nil
+		data, mimeType, decodeErr := decodeImageDataURL(normalized)
+		if decodeErr != nil {
+			return "", fromProtocol(decodeErr)
+		}
+		out, outMIME, normalizeErr := NormalizeImageWithMIME(data, mimeType, policy)
+		if normalizeErr != nil {
+			return "", normalizeErr
+		}
+		return "data:" + outMIME + ";base64," + base64.StdEncoding.EncodeToString(out), nil
 	}
 	parsed, err := url.Parse(normalized)
 	if err != nil || parsed.Hostname() == "" {
@@ -1011,7 +1026,27 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = sniffImageMIME(data)
 	}
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	out, outMIME, normalizeErr := NormalizeImageWithMIME(data, mimeType, policy)
+	if normalizeErr != nil {
+		return "", normalizeErr
+	}
+	return "data:" + outMIME + ";base64," + base64.StdEncoding.EncodeToString(out), nil
+}
+
+// decodeImageDataURL decodes a data:image/...;base64 URL into bytes plus its
+// declared MIME type. It is the only place the service turns an inline input
+// into raw bytes before the format boundary.
+func decodeImageDataURL(text string) ([]byte, string, error) {
+	match := dataURLPattern.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil {
+		return nil, "", invalidMedia("不是 data URL")
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(match[1]))
+	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(match[2]))
+	if err != nil || len(data) == 0 {
+		return nil, "", invalidMedia("data URL 解不出内容")
+	}
+	return data, mimeType, nil
 }
 
 func (s *Service) assertPublicHost(host string) error {
@@ -1085,23 +1120,12 @@ func (s *Service) fetchImageBytes(ctx context.Context, target string) ([]byte, e
 func IsPublicIP(ip net.IP) bool { return netguard.IsPublicIP(ip) }
 
 func sniffImageMIME(data []byte) string {
-	if len(data) >= 4 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' {
-		return "image/png"
-	}
-	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
-		return "image/jpeg"
-	}
-	if len(data) >= 4 && string(data[:4]) == "GIF8" {
-		return "image/gif"
-	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return "image/webp"
+	if format := DetectImageFormat(data); format != "" {
+		if mime := ImageMIMEForFormat(format); mime != "" {
+			return mime
+		}
 	}
 	return "image/png"
-}
-
-func isDataURL(text string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "data:")
 }
 
 func number(value any) (float64, bool) {
