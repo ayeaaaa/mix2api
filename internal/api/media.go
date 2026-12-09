@@ -1,10 +1,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"strconv"
@@ -394,7 +398,15 @@ func (h *MediaHandlers) writeMediaError(w http.ResponseWriter, err error) {
 }
 
 func readMediaPayload(w http.ResponseWriter, r *http.Request, limit int64) (map[string]any, *apiFailure) {
+	if r == nil || r.Body == nil {
+		return map[string]any{}, nil
+	}
 	defer func() { _ = r.Body.Close() }()
+	if mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil &&
+		strings.EqualFold(mediaType, "multipart/form-data") {
+		return readMediaMultipartPayload(w, r, limit, params["boundary"])
+	}
+
 	body := http.MaxBytesReader(w, r.Body, limit)
 	decoder := json.NewDecoder(body)
 	decoder.UseNumber()
@@ -414,6 +426,125 @@ func readMediaPayload(w http.ResponseWriter, r *http.Request, limit int64) (map[
 		return nil, localFailure(http.StatusBadRequest, "invalid JSON body")
 	}
 	return payload, nil
+}
+
+// readMediaMultipartPayload converts an OpenAI images multipart body into the
+// same payload shape the JSON path consumes. Image file parts become
+// data:image/*;base64 URLs so the shared media service keeps owning input
+// validation; text image parts (URL or data URL) pass through unchanged.
+func readMediaMultipartPayload(w http.ResponseWriter, r *http.Request, limit int64, boundary string) (map[string]any, *apiFailure) {
+	if strings.TrimSpace(boundary) == "" {
+		return nil, localFailure(http.StatusBadRequest, "multipart/form-data 缺少 boundary")
+	}
+	reader := multipart.NewReader(http.MaxBytesReader(w, r.Body, limit), boundary)
+	payload := map[string]any{}
+	images := make([]string, 0)
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				return nil, localFailure(http.StatusRequestEntityTooLarge, "request body too large")
+			}
+			return nil, localFailure(http.StatusBadRequest, "invalid multipart body")
+		}
+		field := strings.TrimSpace(part.FormName())
+		filename := part.FileName()
+		contentType := strings.ToLower(strings.TrimSpace(part.Header.Get("Content-Type")))
+		data, readErr := io.ReadAll(part)
+		_ = part.Close()
+		if readErr != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(readErr, &maxErr) {
+				return nil, localFailure(http.StatusRequestEntityTooLarge, "request body too large")
+			}
+			return nil, localFailure(http.StatusBadRequest, "invalid multipart body")
+		}
+		if field == "" {
+			continue
+		}
+		if field == "image" || field == "image[]" {
+			value, isImage, valueErr := multipartImageValue(filename, contentType, data)
+			if valueErr != nil {
+				return nil, localFailure(http.StatusBadRequest, valueErr.Error())
+			}
+			if isImage {
+				images = append(images, value)
+			}
+			continue
+		}
+		if filename != "" || (contentType != "" && !strings.HasPrefix(contentType, "text/")) {
+			// Ignore extra binary attachments such as a mask.
+			continue
+		}
+		payload[field] = string(data)
+	}
+	if len(images) > 0 {
+		payload["image"] = images
+	}
+	return payload, nil
+}
+
+func multipartImageValue(filename, contentType string, data []byte) (string, bool, error) {
+	if len(data) == 0 {
+		return "", false, errors.New("multipart 中的输入图不能为空")
+	}
+	mimeType, _ := sniffMultipartImageMIME(data)
+	if filename == "" && mimeType == "" && (contentType == "" || strings.HasPrefix(contentType, "text/")) {
+		text := strings.TrimSpace(string(data))
+		if text == "" {
+			return "", false, errors.New("multipart 中的输入图不能为空")
+		}
+		return text, true, nil
+	}
+	if len(data) > media.MaxInputImageBytes {
+		return "", false, fmt.Errorf("输入图 %.1f MB，超过 %.0f MB 上限",
+			float64(len(data))/1048576, float64(media.MaxInputImageBytes)/1048576)
+	}
+	if mimeType == "" && strings.HasPrefix(contentType, "image/") {
+		mimeType = contentType
+	}
+	if mimeType == "" {
+		mimeType = multipartImageMIMEByFilename(filename)
+	}
+	if mimeType == "" {
+		mimeType = "image/png"
+	}
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), true, nil
+}
+
+func sniffMultipartImageMIME(data []byte) (string, string) {
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png", "png"
+	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
+		return "image/jpeg", "jpg"
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp", "webp"
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		return "image/gif", "gif"
+	default:
+		return "", ""
+	}
+}
+
+func multipartImageMIMEByFilename(filename string) string {
+	lower := strings.ToLower(strings.TrimSpace(filename))
+	switch {
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".webp"):
+		return "image/webp"
+	case strings.HasSuffix(lower, ".gif"):
+		return "image/gif"
+	default:
+		return ""
+	}
 }
 
 func stringPayload(payload map[string]any, key string) string {

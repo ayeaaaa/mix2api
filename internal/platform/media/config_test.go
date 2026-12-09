@@ -81,3 +81,18 @@ func TestMediaSaveAndRealmMismatch(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestMediaRaccoonRealmAccepted(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := Save(dir, map[string]any{"enabled": true, "realm": MediaRealmRaccoon, "identity": "desktop"})
+	if err != nil || cfg.Realm != MediaRealmRaccoon {
+		t.Fatalf("Save = %#v err=%v", cfg, err)
+	}
+	service := &Service{ConfigFunc: func() Config { return cfg }}
+	if got := service.Config().Realm; got != MediaRealmRaccoon {
+		t.Fatalf("service.Config().Realm = %q, want raccoon", got)
+	}
+	if realm, err := service.Realm(MediaRealmRaccoon); err != nil || realm != MediaRealmRaccoon {
+		t.Fatalf("matching raccoon realm = %q err=%v", realm, err)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -199,7 +200,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"media":                       mediaView(data),
 		"media_limits":                mediaLimits(),
 		"media_minimums":              mediaMinimums(),
-		"media_realms":                []string{"cn", "intl"},
+		"media_realms":                []string{"cn", "intl", media.MediaRealmRaccoon},
 		"media_identities":            []string{"desktop", "cli"},
 		"log_db_enabled":              boolTrue(data["log_db_enabled"]),
 		"log_db_max_rows":             logMaxRows(data),
@@ -1580,7 +1581,7 @@ func mediaView(data map[string]any) map[string]any {
 			}
 		case "realm":
 			text, _ := value.(string)
-			if text == "cn" || text == "intl" {
+			if media.ValidRealm(text) {
 				out[key] = text
 			} else {
 				out[key] = def
@@ -1616,8 +1617,8 @@ func validateMedia(patch map[string]any) (map[string]any, error) {
 			out[key] = boolean
 		case "realm":
 			text, _ := value.(string)
-			if text != "cn" && text != "intl" {
-				return nil, errors.New("realm must be one of cn, intl")
+			if !media.ValidRealm(text) {
+				return nil, errors.New("realm must be one of cn, intl, raccoon")
 			}
 			out[key] = text
 		case "identity":

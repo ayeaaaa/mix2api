@@ -11,8 +11,10 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -809,5 +811,55 @@ func TestStripWatermarkEndpointRejectsNonPNG(t *testing.T) {
 	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/strip-watermark", string(payload), nil)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("non-png status=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestMediaRaccoonMultipartEdit(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+	imageBytes := []byte("\x89PNG\r\n\x1a\nfake-api-image")
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if err := writer.WriteField("model", "edit-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.WriteField("prompt", "add a hat"); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreateFormFile("image", "input.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(imageBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	fixture.Server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("multipart edit = %d %s", rec.Code, rec.Body)
+	}
+
+	fixture.Provider.mu.Lock()
+	images := mediaImages(fixture.Provider.lastImage.Body["image"])
+	prompt, _ := fixture.Provider.lastImage.Body["prompt"].(string)
+	fixture.Provider.mu.Unlock()
+	if prompt != "add a hat" || len(images) != 1 {
+		t.Fatalf("provider body prompt=%q images=%#v", prompt, images)
+	}
+	prefix := "data:image/png;base64,"
+	if !strings.HasPrefix(images[0], prefix) {
+		t.Fatalf("image data URL = %q", images[0])
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(images[0], prefix))
+	if err != nil || !bytes.Equal(decoded, imageBytes) {
+		t.Fatalf("decoded image = %q err=%v, want %q", decoded, err, imageBytes)
 	}
 }

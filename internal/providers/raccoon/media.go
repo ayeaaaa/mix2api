@@ -1,9 +1,19 @@
 package raccoon
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
@@ -42,6 +52,32 @@ var (
 	}
 )
 
+// Raccoon image endpoints and limits mirror upstream wb_raccoon.py. The
+// generation endpoint takes JSON and the edit endpoint takes multipart; neither
+// carries a model id, because the upstream picks the model from the account.
+const (
+	raccoonImagesGenPath   = "/api/web/llm/v2/images/gen"
+	raccoonImagesEditsPath = "/api/web/llm/v2/images/edits"
+	raccoonImageModelID    = "raccoon-image-gen"
+	raccoonImageMaxEdge    = 3840
+	raccoonImageMaxPixels  = raccoonImageMaxEdge * 2160
+	raccoonImageMaxEdits   = 16
+	raccoonImageMaxBytes   = 8 << 20
+	raccoonImageTimeout    = 300 * time.Second
+)
+
+var raccoonImageSizePattern = regexp.MustCompile(`^(\d{1,5})\s*[xX×*]\s*(\d{1,5})$`)
+
+// mediaEnabled is the direct-call gate. The platform also checks Capabilities,
+// but a provider method must never reach upstream while the feature is off.
+func (p *Provider) mediaEnabled() bool {
+	if p == nil || p.store == nil {
+		return false
+	}
+	cfg := LoadConfig(p.store)
+	return cfg.Enabled && cfg.MediaEnabled
+}
+
 // MediaModels implements providers.MediaProvider. It reuses the existing
 // Raccoon catalog request path and returns image models with their upstream
 // tags plus normalized modalities. The platform caches this result.
@@ -58,16 +94,605 @@ func (p *Provider) MediaModels(ctx context.Context, realm string) ([]providers.M
 	return p.pool.MediaModels(ctx)
 }
 
-// GenerateImage implements providers.MediaProvider. Task 2 replaces this stub
-// with the real Raccoon image call.
+// GenerateImage implements providers.MediaProvider. Raccoon's generation
+// endpoint is JSON and never carries a model id: the upstream chooses the
+// model from the account's product configuration.
 func (p *Provider) GenerateImage(ctx context.Context, req providers.MediaRequest) (providers.MediaImageResult, error) {
-	return providers.MediaImageResult{}, mediaUnsupported("图片生成")
+	if !p.mediaEnabled() {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "no_route", Message: "Raccoon 媒体出口未启用",
+		}
+	}
+	body, err := buildRaccoonGenerateBody(req)
+	if err != nil {
+		return providers.MediaImageResult{}, err
+	}
+	return p.runRaccoonImage(ctx, req, raccoonImagesGenPath, body, "application/json")
 }
 
-// EditImage implements providers.MediaProvider. Task 2 replaces this stub with
-// the real Raccoon image edit call.
+// EditImage implements providers.MediaProvider. Edits are sent as
+// multipart/form-data with one image part per decoded data URL.
 func (p *Provider) EditImage(ctx context.Context, req providers.MediaRequest) (providers.MediaImageResult, error) {
-	return providers.MediaImageResult{}, mediaUnsupported("图片编辑")
+	if !p.mediaEnabled() {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "no_route", Message: "Raccoon 媒体出口未启用",
+		}
+	}
+	body, contentType, err := buildRaccoonEditBody(req)
+	if err != nil {
+		return providers.MediaImageResult{}, err
+	}
+	return p.runRaccoonImage(ctx, req, raccoonImagesEditsPath, body, contentType)
+}
+
+// runRaccoonImage rotates accounts exactly like chat/media upstream: pick a
+// ready account, ensure its token, call the image endpoint, and only fail over
+// on failures that another account can plausibly fix.
+func (p *Provider) runRaccoonImage(
+	ctx context.Context,
+	req providers.MediaRequest,
+	path string,
+	raw []byte,
+	contentType string,
+) (providers.MediaImageResult, error) {
+	if p == nil || p.pool == nil {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "no_route", Message: "Raccoon 媒体出口不可用",
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	client := p.pool.HTTPClient()
+	if client == nil {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "upstream", Message: "Raccoon 媒体 HTTP 客户端未配置",
+		}
+	}
+	tokens := p.pool.TokenManager()
+	accounts := p.pool.Accounts()
+	if len(accounts) == 0 {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "no_route", Message: "没有可用的 Raccoon 账号执行生图请求",
+		}
+	}
+
+	exclude := blockedRaccoonAccounts(accounts, mediaAllowedAccounts(req.Params))
+	attempts := len(accounts) + 1
+	if attempts < 2 {
+		attempts = 2
+	}
+	var lastErr *providers.MediaError
+
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return providers.MediaImageResult{}, err
+		}
+		account, pickErr := p.pool.Pick(raccoonImageModelID, "", exclude)
+		if pickErr != nil {
+			if p.pool.anyBusy() && len(exclude) < len(accounts) {
+				if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
+					return providers.MediaImageResult{}, err
+				}
+				continue
+			}
+			break
+		}
+		uid, _ := account.currentUID()
+		if !p.pool.Acquire(account) {
+			if uid != "" {
+				exclude[uid] = true
+			}
+			continue
+		}
+
+		result, callErr := p.sendRaccoonImage(ctx, account, client, tokens, path, raw, contentType)
+		p.pool.Release(account)
+		if callErr == nil {
+			_ = p.pool.NoteSuccess(account)
+			if current, _ := account.currentUID(); current != "" {
+				uid = current
+			}
+			result.Account = uid
+			result.Kind = "image"
+			return result, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return providers.MediaImageResult{}, err
+		}
+
+		mediaErr := mediaErrorFromRaccoon(callErr)
+		lastErr = mediaErr
+		if mediaErr.Code == "invalid_request" {
+			return providers.MediaImageResult{}, mediaErr
+		}
+		p.noteMediaFailure(account, mediaErr)
+		if current, _ := account.currentUID(); current != "" {
+			uid = current
+		}
+		if uid != "" {
+			exclude[uid] = true
+		}
+	}
+	if lastErr != nil {
+		return providers.MediaImageResult{}, lastErr
+	}
+	return providers.MediaImageResult{}, &providers.MediaError{
+		Code: "no_route", Message: "没有可用的 Raccoon 账号执行生图请求",
+	}
+}
+
+func (p *Provider) sendRaccoonImage(
+	ctx context.Context,
+	account *Account,
+	client *HTTPClient,
+	tokens *TokenManager,
+	path string,
+	raw []byte,
+	contentType string,
+) (providers.MediaImageResult, error) {
+	if tokens != nil {
+		if err := tokens.Ensure(ctx, account); err != nil {
+			return providers.MediaImageResult{}, err
+		}
+	}
+	snapshot := account.refreshCredentials()
+	if snapshot.Deleted {
+		return providers.MediaImageResult{}, ErrAccountDeleted
+	}
+	headers := chatHeaders(snapshot.Auth)
+	headers.Set("Content-Type", contentType)
+	headers.Set("Accept", "application/json")
+	payload, err := client.DoMediaJSON(
+		ctx, http.MethodPost, path, headers, raw,
+		p.pool.ProxyURL(account), raccoonImageTimeout,
+		authSecretValues(snapshot.Auth)...,
+	)
+	if err != nil {
+		return providers.MediaImageResult{}, err
+	}
+	return parseRaccoonImage(payload)
+}
+
+func (p *Provider) noteMediaFailure(account *Account, mediaErr *providers.MediaError) {
+	if p == nil || p.pool == nil || account == nil || mediaErr == nil {
+		return
+	}
+	switch mediaErr.Code {
+	case "auth":
+		_ = p.pool.NoteError(account, mediaErr.Message, false, true)
+	case "no_credit", "rate_limit":
+		_ = p.pool.NoteError(account, mediaErr.Message, true, false)
+	case "upstream":
+		soft := mediaErr.Status == 0 || mediaErr.Status >= http.StatusInternalServerError
+		_ = p.pool.NoteError(account, mediaErr.Message, soft, false)
+	default:
+		_ = p.pool.NoteError(account, mediaErr.Message, false, false)
+	}
+}
+
+func mediaAllowedAccounts(params map[string]any) []string {
+	if params == nil {
+		return nil
+	}
+	switch typed := params["allowed_accounts"].(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+				out = append(out, strings.TrimSpace(text))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mediaErrorFromRaccoon(err error) *providers.MediaError {
+	if err == nil {
+		return nil
+	}
+	var mediaErr *providers.MediaError
+	if errors.As(err, &mediaErr) && mediaErr != nil {
+		return mediaErr
+	}
+	if errors.Is(err, ErrAccountDeleted) {
+		return &providers.MediaError{Code: "auth", Message: "Raccoon 账号已删除"}
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		code := "upstream"
+		switch {
+		case apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden:
+			code = "auth"
+		case apiErr.Status == http.StatusPaymentRequired:
+			code = "no_credit"
+		case apiErr.Status == http.StatusTooManyRequests:
+			code = "rate_limit"
+		case apiErr.Status >= http.StatusBadRequest && apiErr.Status < http.StatusInternalServerError:
+			code = "invalid_request"
+		case apiErr.Kind == KindAuth:
+			code = "auth"
+		}
+		message := strings.TrimSpace(apiErr.SafeMessage())
+		if message == "" {
+			message = "Raccoon 生图请求失败"
+		}
+		return &providers.MediaError{
+			Code: code, Message: message, Status: apiErr.Status,
+		}
+	}
+	return &providers.MediaError{Code: "upstream", Message: "Raccoon 生图请求失败"}
+}
+
+// buildRaccoonGenerateBody mirrors upstream generate_image: prompt is the only
+// required field, size is clamped, and model is never sent.
+func buildRaccoonGenerateBody(req providers.MediaRequest) ([]byte, error) {
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" && req.Body != nil {
+		prompt = raccoonString(req.Body["prompt"])
+	}
+	if prompt == "" {
+		return nil, &providers.MediaError{Code: "invalid_request", Message: "prompt 必填且不能为空"}
+	}
+	if req.Body != nil {
+		if value, ok := req.Body["image"]; ok && value != nil {
+			return nil, &providers.MediaError{
+				Code: "invalid_request", Message: "/v1/images/generations 不接受 image 参数，请改用 /v1/images/edits",
+			}
+		}
+	}
+
+	body := map[string]any{"prompt": prompt}
+	source := req.Body
+	if size := raccoonString(source["size"]); size != "" {
+		body["size"] = clampRaccoonImageSize(size)
+	} else if size := raccoonString(req.Params["size"]); size != "" {
+		body["size"] = clampRaccoonImageSize(size)
+	}
+	for _, key := range []string{"quality", "n", "response_format"} {
+		if value, ok := source[key]; ok && value != nil {
+			body[key] = value
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, &providers.MediaError{Code: "invalid_request", Message: "无法编码生图请求"}
+	}
+	return raw, nil
+}
+
+// buildRaccoonEditBody mirrors upstream edit_image: prompt/size/quality/n/
+// response_format form fields plus one image part per data URL.
+func buildRaccoonEditBody(req providers.MediaRequest) ([]byte, string, error) {
+	prompt := strings.TrimSpace(req.Prompt)
+	source := req.Body
+	if prompt == "" && source != nil {
+		prompt = raccoonString(source["prompt"])
+	}
+	if prompt == "" {
+		return nil, "", &providers.MediaError{Code: "invalid_request", Message: "prompt 必填且不能为空"}
+	}
+	var imagesValue any
+	if source != nil {
+		imagesValue = source["image"]
+		if imagesValue == nil {
+			imagesValue = source["images"]
+		}
+	}
+	if imagesValue == nil && req.Params != nil {
+		imagesValue = req.Params["images"]
+	}
+	images, err := decodeRaccoonImages(imagesValue)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(images) == 0 {
+		return nil, "", &providers.MediaError{
+			Code: "invalid_request", Message: "改图必须至少提供一张 image",
+		}
+	}
+	if len(images) > raccoonImageMaxEdits {
+		return nil, "", &providers.MediaError{
+			Code: "invalid_request", Message: fmt.Sprintf("单次改图最多 %d 张参考图", raccoonImageMaxEdits),
+		}
+	}
+
+	var buffer bytes.Buffer
+	writer := multipart.NewWriter(&buffer)
+	if err := writer.WriteField("prompt", prompt); err != nil {
+		return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+	}
+	size := raccoonString(source["size"])
+	if size == "" {
+		size = raccoonString(req.Params["size"])
+	}
+	if size != "" {
+		if err := writer.WriteField("size", clampRaccoonImageSize(size)); err != nil {
+			return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+		}
+	}
+	for _, key := range []string{"quality", "response_format"} {
+		if value := raccoonString(source[key]); value != "" {
+			if err := writer.WriteField(key, value); err != nil {
+				return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+			}
+		}
+	}
+	if value, ok := source["n"]; ok && value != nil {
+		if err := writer.WriteField("n", raccoonWholeNumber(value)); err != nil {
+			return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+		}
+	}
+	for index, image := range images {
+		headers := make(textproto.MIMEHeader)
+		headers.Set("Content-Disposition", fmt.Sprintf(
+			`form-data; name="image"; filename="image_%d.%s"`, index, image.ext,
+		))
+		headers.Set("Content-Type", image.mime)
+		part, err := writer.CreatePart(headers)
+		if err != nil {
+			return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+		}
+		if _, err := part.Write(image.data); err != nil {
+			return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", &providers.MediaError{Code: "invalid_request", Message: "无法编码改图请求"}
+	}
+	return buffer.Bytes(), writer.FormDataContentType(), nil
+}
+
+type raccoonImagePart struct {
+	data []byte
+	mime string
+	ext  string
+}
+
+func decodeRaccoonImages(value any) ([]raccoonImagePart, error) {
+	var items []any
+	switch typed := value.(type) {
+	case string:
+		items = []any{typed}
+	case []string:
+		items = make([]any, 0, len(typed))
+		for _, item := range typed {
+			items = append(items, item)
+		}
+	case []any:
+		items = typed
+	case nil:
+		return nil, nil
+	default:
+		return nil, &providers.MediaError{Code: "invalid_request", Message: "image 必须是字符串或字符串数组"}
+	}
+	out := make([]raccoonImagePart, 0, len(items))
+	for _, item := range items {
+		var raw []byte
+		switch typed := item.(type) {
+		case []byte:
+			raw = typed
+		case string:
+			decoded, err := decodeRaccoonImageData(typed)
+			if err != nil {
+				return nil, err
+			}
+			raw = decoded
+		default:
+			return nil, &providers.MediaError{Code: "invalid_request", Message: "image 必须是字符串或字符串数组"}
+		}
+		if len(raw) == 0 {
+			return nil, &providers.MediaError{Code: "invalid_request", Message: "解码后的图片为空"}
+		}
+		if len(raw) > raccoonImageMaxBytes {
+			return nil, &providers.MediaError{
+				Code: "invalid_request",
+				Message: fmt.Sprintf("输入图 %.1f MB，超过 %.0f MB 上限",
+					float64(len(raw))/1048576, float64(raccoonImageMaxBytes)/1048576),
+			}
+		}
+		mimeType, ext := sniffRaccoonImageMIME(raw)
+		out = append(out, raccoonImagePart{data: raw, mime: mimeType, ext: ext})
+	}
+	return out, nil
+}
+
+func decodeRaccoonImageData(value string) ([]byte, error) {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return nil, &providers.MediaError{Code: "invalid_request", Message: "image 不能为空"}
+	}
+	lower := strings.ToLower(text)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return nil, &providers.MediaError{
+			Code: "invalid_request", Message: "改图的 image 必须已经归一成 data:image/*;base64,... 形式",
+		}
+	}
+	encoded := text
+	if strings.HasPrefix(lower, "data:") {
+		comma := strings.IndexByte(text, ',')
+		if comma < 0 || !strings.Contains(strings.ToLower(text[:comma]), ";base64") {
+			return nil, &providers.MediaError{Code: "invalid_request", Message: "无效的 data URI 图片"}
+		}
+		encoded = text[comma+1:]
+	}
+	encoded = strings.TrimSpace(encoded)
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		raw, err = base64.RawStdEncoding.DecodeString(encoded)
+	}
+	if err != nil {
+		raw, err = base64.URLEncoding.DecodeString(encoded)
+	}
+	if err != nil {
+		return nil, &providers.MediaError{Code: "invalid_request", Message: "无法解码 base64 图片输入"}
+	}
+	return raw, nil
+}
+
+func sniffRaccoonImageMIME(raw []byte) (string, string) {
+	switch {
+	case bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png", "png"
+	case bytes.HasPrefix(raw, []byte("\xff\xd8\xff")):
+		return "image/jpeg", "jpg"
+	case len(raw) >= 12 && bytes.HasPrefix(raw, []byte("RIFF")) && bytes.Equal(raw[8:12], []byte("WEBP")):
+		return "image/webp", "webp"
+	case bytes.HasPrefix(raw, []byte("GIF87a")) || bytes.HasPrefix(raw, []byte("GIF89a")):
+		return "image/gif", "gif"
+	default:
+		return "image/png", "png"
+	}
+}
+
+// clampRaccoonImageSize keeps a request inside the 3840-edge / 3840x2160
+// pixel box used by Raccoon. The exact 9999x9999 -> 3840x2160 result is part
+// of the provider contract.
+func clampRaccoonImageSize(value string) string {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return ""
+	}
+	match := raccoonImageSizePattern.FindStringSubmatch(text)
+	if match == nil {
+		return text
+	}
+	width, _ := strconv.Atoi(match[1])
+	height, _ := strconv.Atoi(match[2])
+	if width <= 0 || height <= 0 {
+		return text
+	}
+	originalWidth, originalHeight := width, height
+	if width > raccoonImageMaxEdge {
+		width = raccoonImageMaxEdge
+	}
+	if height > raccoonImageMaxEdge {
+		height = raccoonImageMaxEdge
+	}
+	if width*height > raccoonImageMaxPixels {
+		height = raccoonImageMaxPixels / width
+		if height < 1 {
+			height = 1
+		}
+	}
+	if width > 8 {
+		width = (width / 8) * 8
+	}
+	if height > 8 {
+		height = (height / 8) * 8
+	}
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	if width == originalWidth && height == originalHeight {
+		return text
+	}
+	return fmt.Sprintf("%dx%d", width, height)
+}
+
+func raccoonString(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+func raccoonWholeNumber(value any) string {
+	switch typed := value.(type) {
+	case json.Number:
+		return typed.String()
+	case float64:
+		return strconv.FormatInt(int64(typed), 10)
+	case float32:
+		return strconv.FormatInt(int64(typed), 10)
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case string:
+		return strings.TrimSpace(typed)
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func parseRaccoonImage(payload map[string]any) (providers.MediaImageResult, error) {
+	root := payload
+	if nested, ok := payload["data"].(map[string]any); ok {
+		if _, hasItems := nested["data"]; hasItems {
+			root = nested
+		}
+	}
+	var first map[string]any
+	if items, ok := root["data"].([]any); ok && len(items) > 0 {
+		first, _ = items[0].(map[string]any)
+	}
+	if first == nil {
+		if direct, ok := root["data"].(map[string]any); ok {
+			first = direct
+		}
+	}
+	if first == nil {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "empty_result", Message: "上游返回成功，但 data[0] 里既没有 url 也没有 b64_json",
+		}
+	}
+
+	result := providers.MediaImageResult{}
+	result.URL, _ = first["url"].(string)
+	result.B64JSON, _ = first["b64_json"].(string)
+	result.RevisedPrompt, _ = first["revised_prompt"].(string)
+	result.URL = strings.TrimSpace(result.URL)
+	result.B64JSON = strings.TrimSpace(result.B64JSON)
+	if result.URL == "" && result.B64JSON == "" {
+		return providers.MediaImageResult{}, &providers.MediaError{
+			Code: "empty_result", Message: "上游返回成功，但 data[0] 里既没有 url 也没有 b64_json",
+		}
+	}
+	if created, ok := raccoonNumber(root["created"]); ok {
+		result.Created = int64(created)
+	}
+	if result.Created == 0 {
+		if created, ok := raccoonNumber(payload["created"]); ok {
+			result.Created = int64(created)
+		}
+	}
+	for _, source := range []map[string]any{root, payload} {
+		if usage, ok := source["usage"].(map[string]any); ok {
+			if credit, ok := raccoonNumber(usage["credit"]); ok {
+				value := credit
+				result.Credit = &value
+				break
+			}
+		}
+	}
+	return result, nil
+}
+
+func raccoonNumber(value any) (float64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		number, err := typed.Float64()
+		return number, err == nil
+	case float64:
+		return typed, true
+	case float32:
+		return float64(typed), true
+	case int:
+		return float64(typed), true
+	case int64:
+		return float64(typed), true
+	case string:
+		number, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
+		return number, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // SubmitVideo implements providers.MediaProvider. Raccoon's video surface is
@@ -282,13 +907,19 @@ func withCanonicalMediaTags(tags []string) []string {
 			out = append(out, tag)
 		}
 	}
-	if containsCatalogTag(out, "image_edit") ||
+	edit := containsCatalogTag(out, "image_edit") ||
 		containsCatalogTag(out, "image_editing") ||
-		containsCatalogTag(out, "image-to-image") {
+		containsCatalogTag(out, "image-to-image")
+	if edit {
 		add("image-to-image")
 	}
+	// Raccoon's live catalog uses a generic "image" tag. Treat it as
+	// text-to-image unless the row is explicitly an edit model, so the row is
+	// selectable by the shared media service instead of being listed but
+	// unusable.
 	if containsCatalogTag(out, "image_generation") ||
-		containsCatalogTag(out, "text-to-image") {
+		containsCatalogTag(out, "text-to-image") ||
+		(containsCatalogTag(out, "image") && !edit) {
 		add("text-to-image")
 	}
 	return out

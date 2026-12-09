@@ -230,7 +230,7 @@ func (s *Service) Config() Config {
 	}
 	cfg := s.ConfigFunc()
 	defaults := DefaultConfig()
-	if cfg.Realm != "cn" && cfg.Realm != "intl" {
+	if !ValidRealm(cfg.Realm) {
 		cfg.Realm = defaults.Realm
 	}
 	if cfg.Identity != "desktop" && cfg.Identity != "cli" {
@@ -307,8 +307,8 @@ func (s *Service) Models(ctx context.Context, realm, tag string) (map[string]any
 	if realm == "" {
 		realm = cfg.Realm
 	}
-	if realm != "cn" && realm != "intl" {
-		return nil, mediaError("invalid_request", "realm must be one of cn, intl")
+	if !ValidRealm(realm) {
+		return nil, mediaError("invalid_request", "realm must be one of cn, intl, raccoon")
 	}
 	models, err := s.catalogModels(ctx, realm)
 	if err != nil {

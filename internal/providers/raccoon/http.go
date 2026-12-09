@@ -32,6 +32,10 @@ const (
 	// grow memory without limit.
 	maxHTTPBodyBytes = 256 * 1024
 
+	// maxMediaHTTPBodyBytes bounds image responses, which may carry a
+	// multi-megabyte base64 payload. It still caps a broken upstream.
+	maxMediaHTTPBodyBytes = 32 << 20
+
 	// maxErrorMessageBytes caps upstream-derived reasons, matching v1.
 	maxErrorMessageBytes = 500
 )
@@ -227,6 +231,37 @@ func (c *HTTPClient) DoJSON(
 	proxyURL string,
 	redactValues ...string,
 ) (map[string]any, error) {
+	return c.doJSON(ctx, method, path, headers, body, proxyURL, c.timeout, maxHTTPBodyBytes, redactValues...)
+}
+
+// DoMediaJSON is DoJSON for image responses. It uses a longer timeout and a
+// larger body cap because generated images are returned as base64 or long
+// signed URLs. Error classification and redaction stay identical.
+func (c *HTTPClient) DoMediaJSON(
+	ctx context.Context,
+	method, path string,
+	headers http.Header,
+	body []byte,
+	proxyURL string,
+	timeout time.Duration,
+	redactValues ...string,
+) (map[string]any, error) {
+	if timeout <= 0 {
+		timeout = c.timeout
+	}
+	return c.doJSON(ctx, method, path, headers, body, proxyURL, timeout, maxMediaHTTPBodyBytes, redactValues...)
+}
+
+func (c *HTTPClient) doJSON(
+	ctx context.Context,
+	method, path string,
+	headers http.Header,
+	body []byte,
+	proxyURL string,
+	timeout time.Duration,
+	maxBytes int64,
+	redactValues ...string,
+) (map[string]any, error) {
 	if c == nil {
 		return nil, errors.New("raccoon: http client is nil")
 	}
@@ -236,11 +271,14 @@ func (c *HTTPClient) DoJSON(
 	if c.client == nil {
 		return nil, errors.New("raccoon: http transport is nil")
 	}
+	if maxBytes <= 0 {
+		maxBytes = maxHTTPBodyBytes
+	}
 
 	requestCtx := ctx
-	if c.timeout > 0 {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		requestCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		requestCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
@@ -273,7 +311,7 @@ func (c *HTTPClient) DoJSON(
 	}
 	defer response.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxHTTPBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr == context.Canceled {
 			return nil, ctxErr
