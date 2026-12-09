@@ -240,7 +240,7 @@ func (p *Provider) sendRaccoonImage(
 	if snapshot.Deleted {
 		return providers.MediaImageResult{}, ErrAccountDeleted
 	}
-	headers := chatHeaders(snapshot.Auth)
+	headers := chatHeaders(snapshot.Auth, "")
 	headers.Set("Content-Type", contentType)
 	headers.Set("Accept", "application/json")
 	payload, err := client.DoMediaJSON(

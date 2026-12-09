@@ -6,14 +6,15 @@ import "sort"
 // timeline, policy table, markup and override maps once so a full usage scan
 // does not stat or lock the same local files for every row.
 type RowPricer struct {
-	enabled   bool
-	usdCNY    float64
-	models    map[string]Entry
-	policies  map[string]Policy
-	timeline  []TimelineRow
-	markup    map[string]float64
-	overrides map[string]string
-	estimate  bool
+	enabled         bool
+	usdCNY          float64
+	models          map[string]Entry
+	policies        map[string]Policy
+	timeline        []TimelineRow
+	markup          map[string]float64
+	overrides       map[string]string
+	estimate        bool
+	raccoonEstimate bool
 }
 
 // NewRowPricer snapshots the current local pricing inputs. The returned value
@@ -24,14 +25,15 @@ func (s *Snapshot) NewRowPricer() *RowPricer {
 		return &RowPricer{usdCNY: 1}
 	}
 	return &RowPricer{
-		enabled:   s.Enabled(),
-		usdCNY:    s.USDCNY(),
-		models:    s.Models,
-		policies:  s.policiesRef(),
-		timeline:  s.timelineRef(),
-		markup:    s.markupRef(),
-		overrides: s.overridesRef(),
-		estimate:  s.CodeArtsEstimate(),
+		enabled:         s.Enabled(),
+		usdCNY:          s.USDCNY(),
+		models:          s.Models,
+		policies:        s.policiesRef(),
+		timeline:        s.timelineRef(),
+		markup:          s.markupRef(),
+		overrides:       s.overridesRef(),
+		estimate:        s.CodeArtsEstimate(),
+		raccoonEstimate: s.RaccoonEstimate(),
 	}
 }
 
@@ -48,6 +50,11 @@ func (p *RowPricer) CostForRow(row map[string]any) Cost {
 	if pid == "codearts:unpriced" || pid == "raccoon:unpriced" {
 		if pid == "codearts:unpriced" && p.estimate {
 			if cost, ok := p.codeartsEstimateCost(row, model); ok {
+				return cost
+			}
+		}
+		if pid == "raccoon:unpriced" && p.raccoonEstimate {
+			if cost, ok := p.raccoonEstimateCost(row, model); ok {
 				return cost
 			}
 		}
@@ -130,7 +137,15 @@ func policyRefAtTimeline(timeline []TimelineRow, epoch float64, model string) (s
 
 // codeartsEstimateCost is the batch form of Snapshot.codeartsEstimateCost.
 func (p *RowPricer) codeartsEstimateCost(row map[string]any, name string) (Cost, bool) {
-	for _, candidate := range codeartsEstimateCandidates(name) {
+	return p.estimateCostForCandidates(row, codeartsEstimateCandidates(name))
+}
+
+func (p *RowPricer) raccoonEstimateCost(row map[string]any, name string) (Cost, bool) {
+	return p.estimateCostForCandidates(row, raccoonEstimateCandidates(name))
+}
+
+func (p *RowPricer) estimateCostForCandidates(row map[string]any, candidates []string) (Cost, bool) {
+	for _, candidate := range candidates {
 		ref, backfilled := policyRefAtTimeline(p.timeline, asFloatDefault(row["at"]), candidate)
 		if ref == "" {
 			continue

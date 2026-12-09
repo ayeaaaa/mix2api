@@ -29,6 +29,7 @@ var exitModelAliases = map[string]map[string]map[string]string{
 // opened with the same settings the gate just checked.
 type exitFallbackTarget struct {
 	provider *Provider
+	external providers.Provider
 	config   Config
 	model    string
 }
@@ -213,6 +214,24 @@ func (p *Provider) exitFallbackTargets(
 		targets := make([]exitFallbackTarget, 0, len(cfg.RealmFallbackChain))
 		for _, realm := range cfg.RealmFallbackChain {
 			if realm == p.realm {
+				continue
+			}
+			if realm == "raccoon" {
+				external := p.raccoonFallbackTarget()
+				if external == nil {
+					continue
+				}
+				targetModel, ok := external.ResolveFallbackModel(model)
+				if !ok || !providers.ModelAllowed(req.AllowedModels, targetModel) {
+					continue
+				}
+				if !external.ReadyForModel(targetModel) {
+					continue
+				}
+				targets = append(targets, exitFallbackTarget{
+					external: external,
+					model:    targetModel,
+				})
 				continue
 			}
 			peer := p.providerForRealm(realm)

@@ -27,6 +27,12 @@ const (
 	defaultMaxConcurrent        = 1
 	minMaxConcurrent            = 1
 	maxMaxConcurrent            = 10
+
+	// defaultMinOutputTokens mirrors v1's min_output_tokens floor. It only
+	// raises an output-token value the client already sent; it never invents
+	// a max_tokens field.
+	defaultMinOutputTokens = 2048
+	maxMinOutputTokens     = 131072
 )
 
 // Config is the Raccoon provider settings stored under the "raccoon" key of
@@ -39,9 +45,37 @@ type Config struct {
 	MaxConcurrent        int     `json:"max_concurrent"`
 	AutoClaimLogin       bool    `json:"auto_claim_login"`
 	MediaEnabled         bool    `json:"media_enabled"`
-	DailyActive          bool    `json:"daily_active"`
-	DailyActiveModel     string  `json:"daily_active_model"`
-	DailyActiveTime      string  `json:"daily_active_time"`
+	// MinOutputTokens floors an explicit max_tokens/max_completion_tokens,
+	// matching v1's build_chat_body. 0 disables the floor.
+	MinOutputTokens int `json:"min_output_tokens"`
+	// StripTemperature removes temperature for thinking/reasoning models
+	// (and for bodies that explicitly enable thinking), matching v1's
+	// thinking-model protocol.
+	StripTemperature bool   `json:"strip_temperature"`
+	DailyActive      bool   `json:"daily_active"`
+	DailyActiveModel string `json:"daily_active_model"`
+	DailyActiveTime  string `json:"daily_active_time"`
+
+	// protocolDefaults distinguishes a zero-value Config (tests/embedders)
+	// from a normalized settings document that explicitly set these fields.
+	minOutputSet        bool
+	stripTemperatureSet bool
+}
+
+// effectiveMinOutputTokens applies the v1 default when a zero-value Config was
+// constructed directly instead of loaded from settings.
+func (c Config) effectiveMinOutputTokens() int {
+	if !c.minOutputSet {
+		return defaultMinOutputTokens
+	}
+	return c.MinOutputTokens
+}
+
+func (c Config) effectiveStripTemperature() bool {
+	if !c.stripTemperatureSet {
+		return true
+	}
+	return c.StripTemperature
 }
 
 func defaultConfig() Config {
@@ -53,6 +87,10 @@ func defaultConfig() Config {
 		MaxConcurrent:        defaultMaxConcurrent,
 		AutoClaimLogin:       false,
 		MediaEnabled:         false,
+		MinOutputTokens:      defaultMinOutputTokens,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 		DailyActive:          false,
 		DailyActiveModel:     "",
 	}
@@ -87,7 +125,8 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 		switch key {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "auto_claim_login",
-			"media_enabled", "daily_active", "daily_active_model", "daily_active_time":
+			"media_enabled", "min_output_tokens", "strip_temperature",
+			"daily_active", "daily_active_model", "daily_active_time":
 			raw[key] = value
 		}
 	}
@@ -108,6 +147,8 @@ func configValues(cfg Config) map[string]any {
 		"max_concurrent":         cfg.MaxConcurrent,
 		"auto_claim_login":       cfg.AutoClaimLogin,
 		"media_enabled":          cfg.MediaEnabled,
+		"min_output_tokens":      cfg.MinOutputTokens,
+		"strip_temperature":      cfg.StripTemperature,
 		"daily_active":           cfg.DailyActive,
 		"daily_active_model":     cfg.DailyActiveModel,
 		"daily_active_time":      cfg.DailyActiveTime,
@@ -136,6 +177,12 @@ func normalizeConfig(raw map[string]any) Config {
 	)
 	cfg.AutoClaimLogin = isTrue(raw["auto_claim_login"])
 	cfg.MediaEnabled = isTrue(raw["media_enabled"])
+	cfg.MinOutputTokens = boundedInt(
+		raw["min_output_tokens"], defaultMinOutputTokens, 0, maxMinOutputTokens,
+	)
+	cfg.minOutputSet = true
+	cfg.StripTemperature = raw["strip_temperature"] != false
+	cfg.stripTemperatureSet = true
 	cfg.DailyActive = isTrue(raw["daily_active"])
 	cfg.DailyActiveModel = strings.TrimSpace(pointsText(raw["daily_active_model"]))
 	cfg.DailyActiveTime = normalizeClockTime(raw["daily_active_time"])

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 const (
@@ -54,6 +55,10 @@ type Provider struct {
 	// peer is the sibling WorkBuddy realm provider used only for the opt-in
 	// intl→cn fallback. SetPeer wires it from app composition (Task 11).
 	peer *Provider
+
+	// raccoonFallback is the opt-in cross-provider target for a chain entry
+	// named "raccoon". It is wired by app composition and nil by default.
+	raccoonFallback providers.Provider
 
 	// admission is the process-wide chat limiter shared by the intl/cn
 	// instances when app composition calls SetAdmission. Nil falls back to a

@@ -2,6 +2,7 @@ package workbuddy
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/settings"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
@@ -113,8 +115,82 @@ func TestExitModelTranslationUsesLiveTargetCatalog(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Chain configuration
+// Cross-provider Raccoon target
 // ---------------------------------------------------------------------------
+
+type fakeExitFallback struct {
+	model  string
+	ready  bool
+	opened int
+}
+
+func (f *fakeExitFallback) ID() string    { return "raccoon" }
+func (f *fakeExitFallback) Realm() string { return "raccoon" }
+func (f *fakeExitFallback) Overview(context.Context, bool) (any, error) {
+	return nil, nil
+}
+func (f *fakeExitFallback) Health(context.Context, bool) (providers.Health, error) {
+	return nil, nil
+}
+func (f *fakeExitFallback) Models(context.Context, bool) ([]providers.Model, error) {
+	return []providers.Model{{"id": f.model}}, nil
+}
+func (f *fakeExitFallback) OpenChat(context.Context, providers.ChatRequest) (providers.ChatStream, error) {
+	f.opened++
+	return &stubChatStream{}, nil
+}
+func (f *fakeExitFallback) Routes() []providers.Route { return nil }
+func (f *fakeExitFallback) Jobs() []scheduler.Job     { return nil }
+func (f *fakeExitFallback) ResolveFallbackModel(string) (string, bool) {
+	if f.model == "" {
+		return "", false
+	}
+	return f.model, true
+}
+func (f *fakeExitFallback) ReadyForModel(string) bool { return f.ready }
+
+type stubChatStream struct{}
+
+func (s *stubChatStream) Next() ([]byte, error) { return nil, io.EOF }
+func (s *stubChatStream) Close() error          { return nil }
+
+func TestExitFallbackChainIncludesRaccoonCandidate(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "intl-raccoon", realmIntl, map[string]any{"product": productDesktop})
+	intl, _ := newPoolProvider(t, realmIntl, dir)
+	external := &fakeExitFallback{model: "sn-kimi-k3", ready: true}
+	intl.SetRaccoonFallback(external)
+	cfg := Config{Enabled: true, RealmFallbackChain: []string{"raccoon"}}
+
+	primaryErr := &APIError{Kind: KindRateLimited, Status: http.StatusTooManyRequests, Message: "rate limited"}
+	targets := intl.exitFallbackTargets(providers.ChatRequest{}, "kimi-k3", primaryErr, cfg)
+	if len(targets) != 1 {
+		t.Fatalf("targets = %#v, want one Raccoon target", targets)
+	}
+	if targets[0].external != external || targets[0].model != "sn-kimi-k3" {
+		t.Fatalf("target = %#v", targets[0])
+	}
+
+	// A target with no ready account or no matching model is skipped.
+	external.ready = false
+	if targets := intl.exitFallbackTargets(providers.ChatRequest{}, "kimi-k3", primaryErr, cfg); len(targets) != 0 {
+		t.Fatalf("unready Raccoon target = %#v", targets)
+	}
+	external.ready = true
+	external.model = ""
+	if targets := intl.exitFallbackTargets(providers.ChatRequest{}, "kimi-k3", primaryErr, cfg); len(targets) != 0 {
+		t.Fatalf("unknown-model Raccoon target = %#v", targets)
+	}
+}
+
+func TestRealmFallbackChainKeepsRaccoon(t *testing.T) {
+	cfg := normalizeConfig(map[string]any{
+		"realm_fallback_chain": []any{"raccoon", "cn", "raccoon", "bogus"},
+	}, realmIntl)
+	if got := strings.Join(cfg.RealmFallbackChain, ","); got != "raccoon,cn" {
+		t.Fatalf("chain = %q, want raccoon,cn", got)
+	}
+}
 
 func TestExitFallbackChainConfigOrderAndDedupe(t *testing.T) {
 	raw := map[string]any{

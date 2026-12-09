@@ -770,6 +770,59 @@ func TestRealmFallbackChainSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRealmFallbackChainAcceptsRaccoon(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"raccoon", "cn", "raccoon"},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	chain, _ := reply["realm_fallback_chain"].([]string)
+	if got := strings.Join(chain, ","); got != "raccoon,cn" {
+		t.Fatalf("saved chain = %v, want [raccoon cn]", reply["realm_fallback_chain"])
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	viewChain, _ := view["realm_fallback_chain"].([]string)
+	if got := strings.Join(viewChain, ","); got != "raccoon,cn" {
+		t.Fatalf("view chain = %v, want [raccoon cn]", view["realm_fallback_chain"])
+	}
+}
+
+func TestRaccoonPricingEstimateSettingsDefaultOff(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["raccoon_pricing_estimate"] != false {
+		t.Fatalf("default raccoon_pricing_estimate = %#v, want false", view["raccoon_pricing_estimate"])
+	}
+	reply, err := service.Save(context.Background(), map[string]any{
+		"raccoon_pricing_estimate": true,
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if reply["raccoon_pricing_estimate"] != true {
+		t.Fatalf("reply = %#v", reply["raccoon_pricing_estimate"])
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["raccoon_pricing_estimate"] != true {
+		t.Fatalf("stored = %#v", view["raccoon_pricing_estimate"])
+	}
+}
+
 func TestIPGuardSettingsValidation(t *testing.T) {
 	dir := t.TempDir()
 	store := config.New(filepath.Join(dir, "settings.json"))

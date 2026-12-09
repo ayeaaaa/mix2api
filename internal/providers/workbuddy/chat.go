@@ -120,6 +120,31 @@ func (p *Provider) Peer() *Provider {
 	return p.peer
 }
 
+// SetRaccoonFallback wires the opt-in Raccoon provider for a chain entry named
+// "raccoon". A nil provider disconnects it; the chain stays off by default.
+func (p *Provider) SetRaccoonFallback(target providers.Provider) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.raccoonFallback = target
+	p.mu.Unlock()
+}
+
+func (p *Provider) raccoonFallbackTarget() providers.ExitFallbackProvider {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	target := p.raccoonFallback
+	p.mu.RUnlock()
+	if target == nil {
+		return nil
+	}
+	hook, _ := target.(providers.ExitFallbackProvider)
+	return hook
+}
+
 // OpenChat starts one WorkBuddy chat completion. The upstream is always asked
 // for SSE; non-streaming clients are aggregated by the generic API.
 func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (providers.ChatStream, error) {
@@ -486,7 +511,13 @@ func (p *Provider) openChatDepth(
 		for _, target := range targets {
 			next := originalRequest
 			next.Model = target.model
-			stream, err := target.provider.openChat(ctx, next, target.config, false)
+			var stream providers.ChatStream
+			var err error
+			if target.external != nil {
+				stream, err = target.external.OpenChat(ctx, next)
+			} else {
+				stream, err = target.provider.openChat(ctx, next, target.config, false)
+			}
 			if err == nil {
 				return stream, nil
 			}

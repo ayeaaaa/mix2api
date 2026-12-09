@@ -84,6 +84,17 @@ type ErrorCoder interface {
 	ErrorCode() string
 }
 
+// ExitFallbackProvider is an optional hook for a cross-exit fallback target
+// owned by another provider (currently Raccoon). ResolveFallbackModel maps a
+// model requested from the primary exit onto the target catalogue without
+// network I/O, and ReadyForModel reports whether a usable account exists.
+type ExitFallbackProvider interface {
+	Provider
+
+	ResolveFallbackModel(model string) (string, bool)
+	ReadyForModel(model string) bool
+}
+
 // AccountSummary is the provider-neutral account row used by the panel health
 // identity block and the usage summary's accounts_map/current-account fields.
 // It contains no credential value; CredentialFile is only the file's basename.

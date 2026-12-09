@@ -150,6 +150,17 @@ func normalizeRealm(realm string) (string, bool) {
 	}
 }
 
+// normalizeFallbackRealm accepts every exit a WorkBuddy realm may fall back
+// to. Raccoon is a cross-provider target, so it is not a WorkBuddy realm and
+// never goes through normalizeRealm.
+func normalizeFallbackRealm(realm string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(realm))
+	if normalized == "raccoon" {
+		return "raccoon", true
+	}
+	return normalizeRealm(normalized)
+}
+
 func realmOrDefault(realm string) string {
 	if normalized, ok := normalizeRealm(realm); ok {
 		return normalized
@@ -482,7 +493,7 @@ func realmFallbackChainValue(value any) []string {
 	out := make([]string, 0, len(values))
 	seen := make(map[string]bool)
 	for _, item := range values {
-		normalized, ok := normalizeRealm(stringValue(item))
+		normalized, ok := normalizeFallbackRealm(stringValue(item))
 		if !ok || seen[normalized] {
 			continue
 		}

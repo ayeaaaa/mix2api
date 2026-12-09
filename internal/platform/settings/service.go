@@ -199,6 +199,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"pricing_variant_inherit":     boolDefaultTrue(data["pricing_variant_inherit"]),
 		"pricing_enabled":             boolDefaultTrue(data["pricing_enabled"]),
 		"codearts_pricing_estimate":   boolTrue(data["codearts_pricing_estimate"]),
+		"raccoon_pricing_estimate":    boolTrue(data["raccoon_pricing_estimate"]),
 		"stats_model_aliases":         statsModelAliasesView(data["stats_model_aliases"]),
 		"credits_refresh_hours":       creditsRefreshHours(data),
 		"section_max_height":          sectionMaxHeight(data),
@@ -566,7 +567,7 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 	}
 
 	boolFields := []string{
-		"pricing_enabled", "pricing_variant_inherit", "codearts_pricing_estimate", "update_check_enabled",
+		"pricing_enabled", "pricing_variant_inherit", "codearts_pricing_estimate", "raccoon_pricing_estimate", "update_check_enabled",
 		"local_web_tools", "window_probe", "remaining_priority_enabled",
 		"egress_backoff_enabled", "enable_anthropic_messages", "filter_models_by_key",
 		"reasoning_effort_map", "models_only_available", "free_model_credit_fallback",
@@ -1878,7 +1879,7 @@ func realmFallbackChainView(raw any) []string {
 	seen := map[string]bool{}
 	for _, item := range stringSlice(raw) {
 		item = strings.ToLower(strings.TrimSpace(item))
-		if (item != "intl" && item != "cn") || seen[item] {
+		if (item != "intl" && item != "cn" && item != "raccoon") || seen[item] {
 			continue
 		}
 		seen[item] = true
@@ -1906,7 +1907,7 @@ func validateRealmFallbackChain(raw any) ([]string, error) {
 		if item == "" {
 			continue
 		}
-		if item != "intl" && item != "cn" {
+		if item != "intl" && item != "cn" && item != "raccoon" {
 			return nil, fmt.Errorf("realm_fallback_chain contains an invalid exit: %s", item)
 		}
 		if seen[item] {
