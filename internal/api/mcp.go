@@ -385,13 +385,27 @@ func mcpAccountSet(allowed []string) map[string]bool {
 	return out
 }
 
+type mcpCreditGroup struct {
+	provider string
+	realm    string
+	total    float64
+	enabled  int
+	known    int
+}
+
 // mcpCreditBalance aggregates the providers' cached credit snapshots. It never
 // calls an upstream refresh, and a provider with no known snapshot contributes
 // nothing so the result stays null instead of pretending the balance is zero.
+//
+// Providers report credits in their own unit (WorkBuddy remain/size, CodeArts
+// remain/amount), so a single-realm result may sum one provider's unit while
+// realm "all" deliberately returns a null aggregate plus a per-provider/realm
+// breakdown instead of adding incompatible units together.
 func (s *Server) mcpCreditBalance(ctx context.Context, realm string, allowed []string) map[string]any {
 	allowedSet := mcpAccountSet(allowed)
+	groups := make([]*mcpCreditGroup, 0)
+	index := map[string]*mcpCreditGroup{}
 	enabled, known := 0, 0
-	total := 0.0
 	for _, provider := range s.providers {
 		source, ok := provider.(providers.NotificationAccountProvider)
 		if !ok {
@@ -401,16 +415,26 @@ func (s *Server) mcpCreditBalance(ctx context.Context, realm string, allowed []s
 		if err != nil {
 			continue
 		}
+		providerID := strings.TrimSpace(provider.ID())
 		for _, row := range rows {
 			if row.Disabled {
 				continue
 			}
-			if realm != "" && realm != "all" && !strings.EqualFold(strings.TrimSpace(row.Realm), realm) {
+			rowRealm := strings.ToLower(strings.TrimSpace(row.Realm))
+			if realm != "" && realm != "all" && rowRealm != realm {
 				continue
 			}
 			if allowedSet != nil && !allowedSet[strings.TrimSpace(row.UID)] {
 				continue
 			}
+			key := providerID + "\x1f" + rowRealm
+			group := index[key]
+			if group == nil {
+				group = &mcpCreditGroup{provider: providerID, realm: rowRealm}
+				index[key] = group
+				groups = append(groups, group)
+			}
+			group.enabled++
 			enabled++
 			// NotificationAccount uses zero remain/total to mean "no known
 			// snapshot", so a zero pair stays unknown rather than a zero balance.
@@ -420,20 +444,60 @@ func (s *Server) mcpCreditBalance(ctx context.Context, realm string, allowed []s
 			if math.IsNaN(row.CreditsRemain) || math.IsInf(row.CreditsRemain, 0) || row.CreditsRemain < 0 {
 				continue
 			}
-			total += row.CreditsRemain
+			group.total += row.CreditsRemain
+			group.known++
 			known++
 		}
 	}
-	var balance any
-	if known > 0 {
-		balance = math.Round(total*100) / 100
+
+	if realm != "all" {
+		total := 0.0
+		for _, group := range groups {
+			total += group.total
+		}
+		var balance any
+		if known > 0 {
+			balance = math.Round(total*100) / 100
+		}
+		return map[string]any{
+			"balance":                   balance,
+			"unit":                      "credit",
+			"realm":                     realm,
+			"accounts_enabled":          enabled,
+			"accounts_with_credit_data": known,
+		}
 	}
+
+	breakdown := make([]map[string]any, 0, len(groups))
+	for _, group := range groups {
+		var balance any
+		if group.known > 0 {
+			balance = math.Round(group.total*100) / 100
+		}
+		breakdown = append(breakdown, map[string]any{
+			"provider":                  group.provider,
+			"realm":                     group.realm,
+			"balance":                   balance,
+			"unit":                      "credit",
+			"accounts_enabled":          group.enabled,
+			"accounts_with_credit_data": group.known,
+		})
+	}
+	sort.SliceStable(breakdown, func(i, j int) bool {
+		leftRealm := breakdown[i]["realm"].(string)
+		rightRealm := breakdown[j]["realm"].(string)
+		if leftRealm != rightRealm {
+			return leftRealm < rightRealm
+		}
+		return breakdown[i]["provider"].(string) < breakdown[j]["provider"].(string)
+	})
 	return map[string]any{
-		"balance":                   balance,
+		"balance":                   nil,
 		"unit":                      "credit",
-		"realm":                     realm,
+		"realm":                     "all",
 		"accounts_enabled":          enabled,
 		"accounts_with_credit_data": known,
+		"breakdown":                 breakdown,
 	}
 }
 
@@ -694,7 +758,7 @@ func mcpTools() []map[string]any {
 		{
 			"name": "get_credit_balance",
 			"description": "Read the cached account credit balance summary without an upstream request or credit spend. " +
-				"A null balance means no valid snapshot yet, not zero.",
+				"A null balance means no valid snapshot yet, not zero. realm \"all\" returns balance null plus a per-provider/realm breakdown because providers use different credit units.",
 			"inputSchema": object(map[string]any{
 				"realm": map[string]any{"type": "string", "enum": []string{"cn", "intl", "codearts", "raccoon", "all"}},
 			}),

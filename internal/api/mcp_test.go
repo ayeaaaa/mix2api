@@ -195,10 +195,13 @@ func TestMCPGenerateImageTool(t *testing.T) {
 type mcpPreflightCreditSource struct {
 	*stubProvider
 
-	mu    sync.Mutex
-	rows  []providers.NotificationAccount
-	err   error
-	calls int
+	mu            sync.Mutex
+	rows          []providers.NotificationAccount
+	err           error
+	calls         int
+	modelsCalls   int
+	openCalls     int
+	overviewCalls int
 }
 
 func (p *mcpPreflightCreditSource) NotificationAccounts(ctx context.Context) ([]providers.NotificationAccount, error) {
@@ -208,10 +211,39 @@ func (p *mcpPreflightCreditSource) NotificationAccounts(ctx context.Context) ([]
 	return append([]providers.NotificationAccount(nil), p.rows...), p.err
 }
 
+// The explicit wrappers shadow the embedded stub methods so the no-upstream
+// test can prove the preflight path never calls them.
+func (p *mcpPreflightCreditSource) Models(ctx context.Context, force bool) ([]providers.Model, error) {
+	p.mu.Lock()
+	p.modelsCalls++
+	p.mu.Unlock()
+	return p.stubProvider.Models(ctx, force)
+}
+
+func (p *mcpPreflightCreditSource) OpenChat(ctx context.Context, req providers.ChatRequest) (providers.ChatStream, error) {
+	p.mu.Lock()
+	p.openCalls++
+	p.mu.Unlock()
+	return p.stubProvider.OpenChat(ctx, req)
+}
+
+func (p *mcpPreflightCreditSource) Overview(ctx context.Context, force bool) (any, error) {
+	p.mu.Lock()
+	p.overviewCalls++
+	p.mu.Unlock()
+	return p.stubProvider.Overview(ctx, force)
+}
+
 func (p *mcpPreflightCreditSource) snapshotCalls() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls
+}
+
+func (p *mcpPreflightCreditSource) providerCalls() (models, open, overview int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.modelsCalls, p.openCalls, p.overviewCalls
 }
 
 func newMCPPreflightFixture(t *testing.T) (*mediaFixture, *mcpPreflightCreditSource, *usage.Service) {
@@ -315,6 +347,18 @@ func mcpFloat(t *testing.T, value any) float64 {
 	}
 }
 
+func mcpBreakdownEntry(t *testing.T, breakdown []any, realm string) map[string]any {
+	t.Helper()
+	for _, item := range breakdown {
+		entry, ok := item.(map[string]any)
+		if ok && entry["realm"] == realm {
+			return entry
+		}
+	}
+	t.Fatalf("breakdown realm %s missing in %#v", realm, breakdown)
+	return nil
+}
+
 func mcpFindRow(t *testing.T, rows any, uid string) map[string]any {
 	t.Helper()
 	var typed []map[string]any
@@ -409,12 +453,65 @@ func TestMCPPreflightCreditBalance(t *testing.T) {
 		t.Fatalf("bound realm balance = %#v", payload)
 	}
 	payload = mcpToolPayload(t, mcpPreflightTool(t, fixture, &keys.Entry{Realm: "gateway"}, "get_credit_balance", nil))
-	if payload["realm"] != "all" || mcpFloat(t, payload["balance"]) != 170.5 {
-		t.Fatalf("gateway balance = %#v", payload)
+	if payload["realm"] != "all" || payload["balance"] != nil {
+		t.Fatalf("gateway aggregate must be null: %#v", payload)
+	}
+	if mcpFloat(t, payload["accounts_enabled"]) != 3 || mcpFloat(t, payload["accounts_with_credit_data"]) != 2 {
+		t.Fatalf("gateway counts = %#v", payload)
+	}
+	breakdown := payload["breakdown"].([]any)
+	if len(breakdown) != 2 {
+		t.Fatalf("gateway breakdown = %#v", breakdown)
+	}
+	intlEntry := mcpBreakdownEntry(t, breakdown, "intl")
+	if intlEntry["provider"] != "credit" || mcpFloat(t, intlEntry["balance"]) != 120.5 || mcpFloat(t, intlEntry["accounts_enabled"]) != 2 {
+		t.Fatalf("intl breakdown = %#v", intlEntry)
+	}
+	cnEntry := mcpBreakdownEntry(t, breakdown, "cn")
+	if mcpFloat(t, cnEntry["balance"]) != 50 || mcpFloat(t, cnEntry["accounts_enabled"]) != 1 {
+		t.Fatalf("cn breakdown = %#v", cnEntry)
 	}
 
 	if result := mcpPreflightTool(t, fixture, nil, "get_credit_balance", map[string]any{"realm": "mars"}); !mcpToolIsError(result) {
 		t.Fatalf("invalid realm should fail: %#v", result)
+	}
+}
+
+func TestMCPPreflightCreditBalanceBreakdownByProvider(t *testing.T) {
+	fixture, source, _ := newMCPPreflightFixture(t)
+	source.rows = []providers.NotificationAccount{
+		{UID: "u1", Realm: "intl", CreditsRemain: 120.5, CreditsTotal: 200},
+	}
+	second := &mcpPreflightCreditSource{stubProvider: &stubProvider{id: "codearts", realm: "codearts"}}
+	second.rows = []providers.NotificationAccount{
+		{UID: "c1", Realm: "codearts", CreditsRemain: 7, CreditsTotal: 10},
+	}
+	fixture.Server.providers = append(fixture.Server.providers, second)
+
+	payload := mcpToolPayload(t, mcpPreflightTool(t, fixture, nil, "get_credit_balance", map[string]any{"realm": "all"}))
+	if payload["balance"] != nil || payload["realm"] != "all" || payload["unit"] != "credit" {
+		t.Fatalf("all-provider aggregate = %#v", payload)
+	}
+	if mcpFloat(t, payload["accounts_enabled"]) != 2 || mcpFloat(t, payload["accounts_with_credit_data"]) != 2 {
+		t.Fatalf("all-provider counts = %#v", payload)
+	}
+	breakdown := payload["breakdown"].([]any)
+	if len(breakdown) != 2 {
+		t.Fatalf("breakdown = %#v", breakdown)
+	}
+	intlEntry := mcpBreakdownEntry(t, breakdown, "intl")
+	if intlEntry["provider"] != "credit" || mcpFloat(t, intlEntry["balance"]) != 120.5 || intlEntry["unit"] != "credit" {
+		t.Fatalf("intl provider breakdown = %#v", intlEntry)
+	}
+	codeartsEntry := mcpBreakdownEntry(t, breakdown, "codearts")
+	if codeartsEntry["provider"] != "codearts" || mcpFloat(t, codeartsEntry["balance"]) != 7 || codeartsEntry["unit"] != "credit" {
+		t.Fatalf("codearts provider breakdown = %#v", codeartsEntry)
+	}
+
+	// Single-realm calls keep the original aggregate shape without a breakdown.
+	single := mcpToolPayload(t, mcpPreflightTool(t, fixture, nil, "get_credit_balance", map[string]any{"realm": "codearts"}))
+	if mcpFloat(t, single["balance"]) != 7 || single["breakdown"] != nil {
+		t.Fatalf("single realm changed shape = %#v", single)
 	}
 }
 
@@ -520,7 +617,11 @@ func TestMCPPreflightNoUpstreamOrUsageRow(t *testing.T) {
 	imageCalls, modelCalls, submitCalls, pollCalls := fixture.Provider.imageCalls, fixture.Provider.modelCalls, fixture.Provider.submitCalls, fixture.Provider.pollCalls
 	fixture.Provider.mu.Unlock()
 	if imageCalls != 0 || modelCalls != 0 || submitCalls != 0 || pollCalls != 0 {
-		t.Fatalf("preflight reached upstream: image=%d model=%d submit=%d poll=%d", imageCalls, modelCalls, submitCalls, pollCalls)
+		t.Fatalf("preflight reached media upstream: image=%d model=%d submit=%d poll=%d", imageCalls, modelCalls, submitCalls, pollCalls)
+	}
+	modelsCalls, openCalls, overviewCalls := source.providerCalls()
+	if modelsCalls != 0 || openCalls != 0 || overviewCalls != 0 {
+		t.Fatalf("preflight reached provider methods: models=%d open=%d overview=%d", modelsCalls, openCalls, overviewCalls)
 	}
 	if source.snapshotCalls() != 1 {
 		t.Fatalf("credit snapshot calls = %d", source.snapshotCalls())
