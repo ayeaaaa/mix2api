@@ -51,6 +51,39 @@ func forceImageFormatConverter(t *testing.T, kind string) {
 	t.Cleanup(func() { imageFormatConverterForTest = nil })
 }
 
+func TestImageMagickPolicyHardensExternalConversion(t *testing.T) {
+	dir := t.TempDir()
+	policyDir, err := imageMagickPolicyDir(dir)
+	if err != nil {
+		t.Fatalf("policy dir: %v", err)
+	}
+	policy, err := os.ReadFile(filepath.Join(policyDir, "policy.xml"))
+	if err != nil {
+		t.Fatalf("read policy: %v", err)
+	}
+	text := string(policy)
+	for _, marker := range []string{
+		`domain="delegate" rights="none"`,
+		`domain="coder" rights="none"`,
+		`MSL`, `URL`, `HTTP`, `@*`,
+	} {
+		if !strings.Contains(text, marker) {
+			t.Fatalf("policy missing %q: %s", marker, text)
+		}
+	}
+	env := imageMagickEnv(policyDir)
+	found := false
+	for _, entry := range env {
+		if entry == "MAGICK_CONFIGURE_PATH="+policyDir {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("MAGICK_CONFIGURE_PATH not set to %q: %v", policyDir, env)
+	}
+}
+
 func TestImageFormatPolicyNormalization(t *testing.T) {
 	for _, tc := range []struct {
 		in   string

@@ -476,6 +476,38 @@ func encodeJPEG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// imageMagickPolicyXML disables every dangerous ImageMagick feature that
+// matters for untrusted input: external delegates (which can execute helpers),
+// URL/HTTP/FTP/MSL coders (remote fetch and scripting), and @-file indirection.
+// It is installed per conversion in an isolated MAGICK_CONFIGURE_PATH.
+const imageMagickPolicyXML = `<?xml version="1.0" encoding="UTF-8"?>
+<policymap>
+  <policy domain="delegate" rights="none" pattern="*" />
+  <policy domain="coder" rights="none" pattern="{MSL,URL,HTTP,HTTPS,FTP,EPHEMERAL}" />
+  <policy domain="module" rights="none" pattern="{MSL,URL,HTTP,HTTPS,FTP}" />
+  <policy domain="path" rights="none" pattern="@*" />
+</policymap>
+`
+
+func imageMagickPolicyDir(parent string) (string, error) {
+	dir := filepath.Join(parent, "magick-config")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "policy.xml"), []byte(imageMagickPolicyXML), 0o600); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func imageMagickEnv(policyDir string) []string {
+	env := os.Environ()
+	if strings.TrimSpace(policyDir) == "" {
+		return env
+	}
+	return append(env, "MAGICK_CONFIGURE_PATH="+policyDir)
+}
+
 func convertWithExternal(ctx context.Context, data []byte, src, dst string) ([]byte, error) {
 	converter := imageFormatConverter()
 	if converter == "" {
@@ -498,6 +530,10 @@ func convertWithExternal(ctx context.Context, data []byte, src, dst string) ([]b
 	var cmd *exec.Cmd
 	switch converter {
 	case "magick", "convert":
+		policyDir, policyErr := imageMagickPolicyDir(dir)
+		if policyErr != nil {
+			return nil, policyErr
+		}
 		args := []string{"-limit", "memory", "256MiB", "-limit", "map", "512MiB", source}
 		if dst == "jpeg" {
 			args = append(args, "-background", "white", "-alpha", "remove", "-alpha", "off",
@@ -505,12 +541,15 @@ func convertWithExternal(ctx context.Context, data []byte, src, dst string) ([]b
 		}
 		args = append(args, dstPath)
 		cmd = exec.CommandContext(ctx, converter, args...)
+		cmd.Env = imageMagickEnv(policyDir)
 	case "ffmpeg":
 		codec := "png"
 		if dst == "jpeg" {
 			codec = "mjpeg"
 		}
-		args := []string{"-v", "error", "-y", "-i", srcPath, "-frames:v", "1", "-c:v", codec}
+		// The input is a local temp file. Restrict ffmpeg to the file protocol
+		// so a crafted playlist/segment reference cannot fetch a URL.
+		args := []string{"-v", "error", "-y", "-protocol_whitelist", "file", "-i", srcPath, "-frames:v", "1", "-c:v", codec}
 		if dst == "jpeg" {
 			args = append(args, "-q:v", "2")
 		}
@@ -592,6 +631,10 @@ func probeWithImageMagick(ctx context.Context, data []byte, src string) imagePro
 	if src == "tiff" || src == "ico" {
 		source += "[0]"
 	}
+	policyDir, policyErr := imageMagickPolicyDir(dir)
+	if policyErr != nil {
+		return imageProbe{}
+	}
 	format := "%w %h %[opaque] %[colors]"
 	var cmd *exec.Cmd
 	if _, err := exec.LookPath("identify"); err == nil {
@@ -601,6 +644,7 @@ func probeWithImageMagick(ctx context.Context, data []byte, src string) imagePro
 	} else {
 		cmd = exec.CommandContext(ctx, "convert", source, "-format", format, "info:")
 	}
+	cmd.Env = imageMagickEnv(policyDir)
 	cmd.WaitDelay = imageFormatCommandWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
