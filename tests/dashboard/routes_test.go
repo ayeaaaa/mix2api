@@ -202,6 +202,7 @@ func dashboardRoutes() []dashboardRoute {
 
 		get("/usage", false),
 		get("/usage/analytics", false),
+		get("/usage/board", false),
 		get("/usage/by-account", false),
 		get("/usage/perf", false),
 		get("/usage/recent", false),

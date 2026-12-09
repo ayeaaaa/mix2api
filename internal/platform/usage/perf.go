@@ -100,7 +100,9 @@ func (s *Service) Perf(ctx context.Context, opts PerfOptions) (map[string]any, e
 	}
 	window := ParseRange(opts.Range, opts.Since, opts.Until)
 	realm := scopeRealm(opts.Realm)
-	cacheKey := fmt.Sprintf("%d|%s|%s|%s", sample, realm, boundKey(window.Since), boundKey(window.Until))
+	aliases := s.statsAliasTable()
+	cacheKey := fmt.Sprintf("%d|%s|%s|%s|%s", sample, realm, boundKey(window.Since), boundKey(window.Until),
+		CacheFingerprint(statsAliasesFingerprint(aliases)))
 	if value, _, ok := s.resultGet("perf", cacheKey); ok {
 		return value.(map[string]any), nil
 	}
@@ -132,7 +134,7 @@ func (s *Service) Perf(ctx context.Context, opts PerfOptions) (map[string]any, e
 			continue
 		}
 		agg.total++
-		model := rowModelKey(row)
+		model := canonicalModelWith(aliases, rowModelKey(row))
 		if model == "" {
 			model = "unknown"
 		}

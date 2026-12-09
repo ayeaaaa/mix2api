@@ -253,6 +253,13 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 	usageService.AccountsFunc, usageService.CurrentAccountFunc = usageAccountInventory(providerList)
 	usageService.DefaultRealm = realm.Active(context.Background())
 	usageService.DefaultRealmFunc = func() string { return realm.Active(context.Background()) }
+	usageService.StatsModelAliasesFunc = func() map[string]string {
+		data, err := setup.Store.Load()
+		if err != nil {
+			return nil
+		}
+		return usage.NormalizeStatsModelAliasesAny(data["stats_model_aliases"])
+	}
 	usageService.KeyName = func(id string) string {
 		entries, err := keyStore.List(false)
 		if err != nil {

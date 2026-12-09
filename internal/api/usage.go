@@ -38,6 +38,7 @@ func (h *UsageHandlers) Register(mux *http.ServeMux) {
 	}{
 		{"/usage", h.handleSnapshot},
 		{"/v1/usage", h.handleSnapshot},
+		{"/usage/board", h.handleBoard},
 		{"/usage/recent", h.handleRecent},
 		{"/usage/analytics", h.handleAnalytics},
 		{"/usage/perf", h.handlePerf},
@@ -112,6 +113,22 @@ func (h *UsageHandlers) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeCached(w, r, stableETag(before, h.Service.SnapshotETag(opts)), data)
+}
+
+func (h *UsageHandlers) handleBoard(w http.ResponseWriter, r *http.Request) {
+	if h.Service == nil {
+		writeV1Error(w, http.StatusServiceUnavailable, "server_error", "usage service unavailable")
+		return
+	}
+	window := h.window(r)
+	opts := usage.BoardOptions{Realm: h.analyticsRealm(r), Range: window.Range, Since: window.Since, Until: window.Until}
+	before := h.Service.BoardETag(opts)
+	data, err := h.Service.Board(r.Context(), opts)
+	if err != nil {
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "usage board failed")
+		return
+	}
+	h.writeCached(w, r, stableETag(before, h.Service.BoardETag(opts)), data)
 }
 
 func (h *UsageHandlers) handleRecent(w http.ResponseWriter, r *http.Request) {

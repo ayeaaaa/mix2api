@@ -19,6 +19,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -197,6 +198,8 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"pricing_refresh_minutes":     pricingRefreshMinutes(data),
 		"pricing_variant_inherit":     boolDefaultTrue(data["pricing_variant_inherit"]),
 		"pricing_enabled":             boolDefaultTrue(data["pricing_enabled"]),
+		"codearts_pricing_estimate":   boolTrue(data["codearts_pricing_estimate"]),
+		"stats_model_aliases":         statsModelAliasesView(data["stats_model_aliases"]),
 		"credits_refresh_hours":       creditsRefreshHours(data),
 		"section_max_height":          sectionMaxHeight(data),
 		"site_title":                  siteTitleValue(data["site_title"]),
@@ -513,9 +516,22 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		platformPatch["model_fallback"] = value
 		reply["model_fallback"] = value
 	}
+	if raw, present := patch["stats_model_aliases"]; present {
+		var value map[string]string
+		switch typed := raw.(type) {
+		case map[string]any:
+			value = usage.NormalizeStatsModelAliasesAny(typed)
+		case map[string]string:
+			value = usage.NormalizeStatsModelAliases(typed)
+		default:
+			return nil, errors.New("stats_model_aliases must be an object")
+		}
+		platformPatch["stats_model_aliases"] = value
+		reply["stats_model_aliases"] = value
+	}
 
 	boolFields := []string{
-		"pricing_enabled", "pricing_variant_inherit", "update_check_enabled",
+		"pricing_enabled", "pricing_variant_inherit", "codearts_pricing_estimate", "update_check_enabled",
 		"local_web_tools", "window_probe", "remaining_priority_enabled",
 		"egress_backoff_enabled", "enable_anthropic_messages", "filter_models_by_key",
 		"reasoning_effort_map", "models_only_available", "free_model_credit_fallback",
@@ -742,19 +758,28 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 
 	if len(platformPatch) > 0 {
 		var err error
-		if _, touched := platformPatch["affinity_model_pool_sizes"]; touched {
+		_, affinityTouched := platformPatch["affinity_model_pool_sizes"]
+		_, aliasesTouched := platformPatch["stats_model_aliases"]
+		if affinityTouched || aliasesTouched {
 			_, err = s.Store.Update(func(current map[string]any) error {
 				merged := mergeMaps(current, platformPatch)
-				active := map[string]any{}
-				for key, size := range providers.LoadAffinityOptions(merged).ModelPoolSizes {
-					if size > 0 {
-						active[key] = size
+				if affinityTouched {
+					active := map[string]any{}
+					for key, size := range providers.LoadAffinityOptions(merged).ModelPoolSizes {
+						if size > 0 {
+							active[key] = size
+						}
 					}
+					if len(active) > 256 {
+						return errors.New("affinity_model_pool_sizes supports at most 256 active entries")
+					}
+					merged["affinity_model_pool_sizes"] = active
 				}
-				if len(active) > 256 {
-					return errors.New("affinity_model_pool_sizes supports at most 256 active entries")
+				if aliasesTouched {
+					// The alias table is replaced as a whole: a deep merge
+					// would keep removed aliases alive forever.
+					merged["stats_model_aliases"] = platformPatch["stats_model_aliases"]
 				}
-				merged["affinity_model_pool_sizes"] = active
 				for key, value := range merged {
 					current[key] = value
 				}
@@ -1461,6 +1486,10 @@ func clearableCap(value any, name string) (any, error) {
 		number = limit
 	}
 	return number, nil
+}
+
+func statsModelAliasesView(value any) map[string]string {
+	return usage.NormalizeStatsModelAliasesAny(value)
 }
 
 func usageView(data map[string]any) map[string]any {

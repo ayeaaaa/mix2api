@@ -54,6 +54,13 @@ check('全部区域选项覆盖当前版本', page.analyticsQuery().includes('re
 page.setAnalyticsScope('view');
 check('切回当前版本恢复 CN', page.analyticsQuery().includes('realm=cn'), page.analyticsQuery());
 
+/* 显式出口筛选：全部 / 国际 / 国内 / CodeArts / Raccoon。 */
+page.setAnalyticsScope('intl');
+check('显式国际筛选', page.analyticsQuery().includes('realm=intl'), page.analyticsQuery());
+page.setAnalyticsScope('raccoon');
+check('显式 Raccoon 筛选', page.analyticsQuery().includes('realm=raccoon'), page.analyticsQuery());
+page.setAnalyticsScope('view');
+
 /* 页面的点击处理必须能真正切换，而不是只测试 state 函数。 */
 const seg = document.getElementById('analyticsScopeSeg');
 const allBtn = dom.makeElement('button');

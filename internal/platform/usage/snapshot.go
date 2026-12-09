@@ -99,7 +99,7 @@ type costLike struct {
 	CNY      float64
 }
 
-func (s *Service) foldSnapshotRow(stats *UsageStats, row Row, realm string, pricer *pricing.RowPricer) {
+func (s *Service) foldSnapshotRow(stats *UsageStats, row Row, realm string, pricer *pricing.RowPricer, aliases map[string]string) {
 	if !s.matchesRealm(row, realm) {
 		return
 	}
@@ -138,7 +138,7 @@ func (s *Service) foldSnapshotRow(stats *UsageStats, row Row, realm string, pric
 		stats.WallSamples++
 	}
 
-	modelKey := rowModelKey(row)
+	modelKey := canonicalModelWith(aliases, rowModelKey(row))
 	if modelKey == "" {
 		modelKey = "unknown"
 	}
@@ -210,11 +210,13 @@ func (s *Service) Snapshot(ctx context.Context, opts SnapshotOptions) (map[strin
 	}
 	window := ParseRange(opts.Range, opts.Since, opts.Until)
 	realm := scopeRealm(opts.Realm)
-	cacheKey := fmt.Sprintf("%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until))
+	aliases := s.statsAliasTable()
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until),
+		CacheFingerprint(statsAliasesFingerprint(aliases)))
 	if value, _, ok := s.resultGet("snapshot", cacheKey); ok {
 		return value.(map[string]any), nil
 	}
-	stats, err := s.snapshotStats(ctx, realm, window)
+	stats, err := s.snapshotStats(ctx, realm, window, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -222,9 +224,9 @@ func (s *Service) Snapshot(ctx context.Context, opts SnapshotOptions) (map[strin
 	return stats, nil
 }
 
-func (s *Service) snapshotStats(ctx context.Context, realm string, window Range) (map[string]any, error) {
+func (s *Service) snapshotStats(ctx context.Context, realm string, window Range, aliases map[string]string) (map[string]any, error) {
 	if window.Since == nil && window.Until == nil {
-		if stats, ok := s.adoptSnapshot(ctx, realm); ok {
+		if stats, ok := s.adoptSnapshot(ctx, realm, aliases); ok {
 			return stats, nil
 		}
 	}
@@ -234,19 +236,19 @@ func (s *Service) snapshotStats(ctx context.Context, realm string, window Range)
 		if !inRange(number(row, "at"), window) {
 			return nil
 		}
-		s.foldSnapshotRow(&stats, row, realm, pricer)
+		s.foldSnapshotRow(&stats, row, realm, pricer, aliases)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if window.Since == nil && window.Until == nil {
-		s.saveSnapshotAt(realm, stats, offset)
+		s.saveSnapshotAt(realm, stats, offset, aliases)
 	}
 	return s.snapshotMap(stats, realm), nil
 }
 
-func (s *Service) adoptSnapshot(ctx context.Context, realm string) (map[string]any, bool) {
+func (s *Service) adoptSnapshot(ctx context.Context, realm string, aliases map[string]string) (map[string]any, bool) {
 	if s.Cache == nil {
 		return nil, false
 	}
@@ -257,6 +259,9 @@ func (s *Service) adoptSnapshot(ctx context.Context, realm string) (map[string]a
 			continue
 		}
 		if !s.cacheFingerprintOK(entry) {
+			continue
+		}
+		if !s.cacheStatsFingerprintOK(entry) {
 			continue
 		}
 		offset, ok := ValidateCachePosition(entry, s.Store.Paths.Log)
@@ -293,21 +298,21 @@ func (s *Service) adoptSnapshot(ctx context.Context, realm string) (map[string]a
 		}
 		pricer := s.newRowPricer()
 		newOffset, err := s.scan(ctx, s.Store.Paths.Log, offset, func(row Row) error {
-			s.foldSnapshotRow(&stats, row, realm, pricer)
+			s.foldSnapshotRow(&stats, row, realm, pricer, aliases)
 			return nil
 		})
 		if err != nil {
 			return nil, false
 		}
 		if newOffset != offset || !v2 {
-			s.saveSnapshotAt(realm, stats, newOffset)
+			s.saveSnapshotAt(realm, stats, newOffset, aliases)
 		}
 		return s.snapshotMap(stats, realm), true
 	}
 	return nil, false
 }
 
-func (s *Service) saveSnapshotAt(realm string, stats UsageStats, offset int64) {
+func (s *Service) saveSnapshotAt(realm string, stats UsageStats, offset int64, aliases map[string]string) {
 	if s.Cache == nil || offset <= 0 {
 		return
 	}
@@ -319,6 +324,7 @@ func (s *Service) saveSnapshotAt(realm string, stats UsageStats, offset int64) {
 		"realm":    realm,
 		"pricing":  CacheFingerprint(s.pricingFingerprint()),
 		"realm_fp": CacheFingerprint(s.realmFingerprint()),
+		"stats_fp": CacheFingerprint(statsAliasesFingerprint(aliases)),
 		"data":     stats,
 	}
 	for key, value := range position {

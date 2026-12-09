@@ -6839,7 +6839,11 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
     </div>
     <div class="seg analytics-scope-seg" id="analyticsScopeSeg" role="group" aria-label="数据区域">
       <button type="button" data-scope="view" class="on" aria-pressed="true">当前区域</button>
-      <button type="button" data-scope="all" aria-pressed="false">全部区域</button>
+      <button type="button" data-scope="all" aria-pressed="false">全部</button>
+      <button type="button" data-scope="intl" aria-pressed="false">国际</button>
+      <button type="button" data-scope="cn" aria-pressed="false">国内</button>
+      <button type="button" data-scope="codearts" aria-pressed="false">CodeArts</button>
+      <button type="button" data-scope="raccoon" aria-pressed="false">Raccoon</button>
     </div>
   </div>
 
@@ -23760,6 +23764,10 @@ function onRangeCustomChange(){
  * 区间——那正是「卡片与表格口径不一致」的复发路径。 */
 function analyticsRealmValue(){
   if(analyticsScope === 'all') return 'all';
+  if(analyticsScope === 'intl' || analyticsScope === 'cn'
+     || analyticsScope === 'codearts' || analyticsScope === 'raccoon'){
+    return analyticsScope;
+  }
   const realm = window.VIEW_REALM;
   return (realm === 'intl' || realm === 'cn' || realm === 'codearts'
           || realm === 'codearts-intl' || realm === 'raccoon' || realm === 'doubao')
@@ -23768,6 +23776,10 @@ function analyticsRealmValue(){
 
 function analyticsScopeLabel(){
   if(analyticsScope === 'all') return '全部区域';
+  if(analyticsScope === 'intl') return '国际版';
+  if(analyticsScope === 'cn') return '国内版';
+  if(analyticsScope === 'codearts') return 'CodeArts';
+  if(analyticsScope === 'raccoon') return '小浣熊';
   const realm = window.VIEW_REALM;
   return realm === 'cn' ? '国内版'
     : realm === 'intl' ? '国际版'
@@ -23778,7 +23790,8 @@ function analyticsScopeLabel(){
 }
 
 function setAnalyticsScope(scope){
-  analyticsScope = scope === 'all' ? 'all' : 'view';
+  analyticsScope = (scope === 'all' || scope === 'intl' || scope === 'cn'
+    || scope === 'codearts' || scope === 'raccoon') ? scope : 'view';
   const seg = document.getElementById('analyticsScopeSeg');
   if(seg){
     [...seg.children].forEach(b => {
@@ -25172,14 +25185,13 @@ async function loadRange(polled){
   $('kpis').style.opacity = .55;
   const rp = rangeParams(state.range, untilAt);
   try{
-    const [analytics, series, prev] = await Promise.all([
-      api(`/usage/analytics?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
-      api(`/usage/timeseries?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
+    const [board, prev] = await Promise.all([
+      api(`/usage/board?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
       loadPrevSummary(untilAt),
     ]);
     if (gen !== WBA_GEN) return;
-    state.analytics = analytics;
-    state.series = series;
+    state.analytics = (board && board.analytics) || null;
+    state.series = (board && board.series) || null;
     prevSummary = prev;
   } catch(e){
     if (gen !== WBA_GEN) return;

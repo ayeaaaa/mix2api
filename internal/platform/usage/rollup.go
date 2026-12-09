@@ -137,7 +137,7 @@ func (r *Rollup) openLocked() (*sql.DB, error) {
 
 // Analytics builds the v1 analytics maps from the persistent table. The
 // returned offset is the log offset covered by the table.
-func (r *Rollup) Analytics(ctx context.Context, service *Service, realm string) (analyticsMaps, int64, bool) {
+func (r *Rollup) Analytics(ctx context.Context, service *Service, realm string, aliases map[string]string) (analyticsMaps, int64, bool) {
 	if r == nil || service == nil || service.Store == nil {
 		return analyticsMaps{}, 0, false
 	}
@@ -179,6 +179,7 @@ func (r *Rollup) Analytics(ctx context.Context, service *Service, realm string) 
 		); err != nil {
 			return analyticsMaps{}, 0, false
 		}
+		model = canonicalModelWith(aliases, model)
 		addRollupAggregate(&all, day, rowRealm, account, model, keyBucket, stat, maxAt)
 	}
 	if err := rows.Err(); err != nil {

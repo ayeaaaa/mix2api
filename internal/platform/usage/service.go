@@ -52,6 +52,14 @@ type SeriesOptions struct {
 	BucketSeconds int
 }
 
+// BoardOptions selects the combined dashboard board payload.
+type BoardOptions struct {
+	Realm string
+	Range string
+	Since *time.Time
+	Until *time.Time
+}
+
 // KeyInfo is the narrow key-store view analytics needs. Keys == nil lets the
 // service treat every non-empty key in the log as a named row, which keeps the
 // package usable before the key store is wired.
@@ -104,6 +112,13 @@ type Service struct {
 	// returned unchanged; an empty id returns "".
 	KeyName func(string) string
 	Keys    []KeyInfo
+
+	// StatsModelAliases folds mirror model ids into one canonical id for
+	// aggregation only (analytics, snapshot, perf). Raw usage rows, recent
+	// requests, routing and billing keep the original id. The function form
+	// reads the live settings table.
+	StatsModelAliases     map[string]string
+	StatsModelAliasesFunc func() map[string]string
 
 	Accounts       map[string]AccountInfo
 	CurrentAccount AccountInfo
@@ -314,6 +329,15 @@ func (s *Service) RemainingETag() string {
 	return s.QueryETag("remaining", RemainingETagKey())
 }
 
+// BoardETag returns the validator for one dashboard board query.
+func (s *Service) BoardETag(opts BoardOptions) string {
+	if s == nil {
+		return ""
+	}
+	window := ParseRange(opts.Range, opts.Since, opts.Until)
+	return s.QueryETag("board", BoardETagKey(opts.Realm, window))
+}
+
 // ETag signatures deliberately contain every query dimension that changes the
 // payload. They are built by the same helpers on the service and HTTP sides so
 // one query can never be served another query's validator.
@@ -326,6 +350,11 @@ func SnapshotETagKey(realm string, window Range) string {
 // AnalyticsETagKey identifies an analytics query.
 func AnalyticsETagKey(realm string, window Range) string {
 	return strings.Join([]string{"analytics", scopeRealm(realm), boundKey(window.Since), boundKey(window.Until)}, "\x1f")
+}
+
+// BoardETagKey identifies a dashboard board query.
+func BoardETagKey(realm string, window Range) string {
+	return strings.Join([]string{"board", boardRealm(realm), boundKey(window.Since), boundKey(window.Until)}, "\x1f")
 }
 
 // PerfETagKey identifies a perf query.
@@ -468,6 +497,22 @@ func scopeRealm(realm string) string {
 		return ""
 	}
 	return realm
+}
+
+// boardRealm validates the board's exit filter. The board is a dashboard
+// overview, so an unknown value is ignored (treated as all) instead of
+// silently filtering every row out.
+func boardRealm(realm string) string {
+	realm = strings.TrimSpace(realm)
+	if realm == "" || strings.EqualFold(realm, "all") {
+		return ""
+	}
+	switch strings.ToLower(realm) {
+	case "intl", "cn", "codearts", "codearts-intl", "raccoon", "doubao":
+		return strings.ToLower(realm)
+	default:
+		return ""
+	}
 }
 
 func (s *Service) matchesRealm(row Row, realm string) bool {
