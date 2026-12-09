@@ -38,6 +38,7 @@ type Config struct {
 	ModelsTTLSeconds     float64 `json:"models_ttl_seconds"`
 	MaxConcurrent        int     `json:"max_concurrent"`
 	AutoClaimLogin       bool    `json:"auto_claim_login"`
+	MediaEnabled         bool    `json:"media_enabled"`
 	DailyActive          bool    `json:"daily_active"`
 	DailyActiveModel     string  `json:"daily_active_model"`
 	DailyActiveTime      string  `json:"daily_active_time"`
@@ -51,6 +52,7 @@ func defaultConfig() Config {
 		ModelsTTLSeconds:     defaultModelsTTLSeconds,
 		MaxConcurrent:        defaultMaxConcurrent,
 		AutoClaimLogin:       false,
+		MediaEnabled:         false,
 		DailyActive:          false,
 		DailyActiveModel:     "",
 	}
@@ -85,7 +87,7 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 		switch key {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "auto_claim_login",
-			"daily_active", "daily_active_model", "daily_active_time":
+			"media_enabled", "daily_active", "daily_active_model", "daily_active_time":
 			raw[key] = value
 		}
 	}
@@ -105,6 +107,7 @@ func configValues(cfg Config) map[string]any {
 		"models_ttl_seconds":     cfg.ModelsTTLSeconds,
 		"max_concurrent":         cfg.MaxConcurrent,
 		"auto_claim_login":       cfg.AutoClaimLogin,
+		"media_enabled":          cfg.MediaEnabled,
 		"daily_active":           cfg.DailyActive,
 		"daily_active_model":     cfg.DailyActiveModel,
 		"daily_active_time":      cfg.DailyActiveTime,
@@ -132,6 +135,7 @@ func normalizeConfig(raw map[string]any) Config {
 		raw["max_concurrent"], defaultMaxConcurrent, minMaxConcurrent, maxMaxConcurrent,
 	)
 	cfg.AutoClaimLogin = isTrue(raw["auto_claim_login"])
+	cfg.MediaEnabled = isTrue(raw["media_enabled"])
 	cfg.DailyActive = isTrue(raw["daily_active"])
 	cfg.DailyActiveModel = strings.TrimSpace(pointsText(raw["daily_active_model"]))
 	cfg.DailyActiveTime = normalizeClockTime(raw["daily_active_time"])

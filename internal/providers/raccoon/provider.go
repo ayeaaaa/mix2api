@@ -101,6 +101,7 @@ type raccoonCatalogStatus struct {
 }
 
 var _ providers.Provider = (*Provider)(nil)
+var _ providers.MediaProvider = (*Provider)(nil)
 var _ providers.HTTPError = (*APIError)(nil)
 
 // New returns the production Raccoon provider. The accounts directory is the

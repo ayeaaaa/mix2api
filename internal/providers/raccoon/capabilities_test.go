@@ -10,3 +10,14 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("raccoon capabilities = %#v", caps)
 	}
 }
+
+func TestCapabilitiesMediaEnabled(t *testing.T) {
+	provider := newTestProviderWithMedia(t)
+	caps := provider.Capabilities()
+	if !caps.MediaGeneration || !caps.MediaImages {
+		t.Fatalf("media flags not enabled: %#v", caps)
+	}
+	if caps.MediaVideos {
+		t.Fatalf("raccoon advertises video without an implementation: %#v", caps)
+	}
+}
