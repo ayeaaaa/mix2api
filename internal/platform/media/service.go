@@ -995,6 +995,10 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	}
 	policy := s.Config().ImageFormatPolicy
 	if kind == "data_url" {
+		if policy == ImageFormatPolicyOff {
+			// off means true passthrough: keep the caller's exact encoding.
+			return normalized, nil
+		}
 		data, mimeType, decodeErr := decodeImageDataURL(normalized)
 		if decodeErr != nil {
 			return "", fromProtocol(decodeErr)
@@ -1026,6 +1030,12 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = sniffImageMIME(data)
 	}
+	if policy == ImageFormatPolicyOff {
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	}
 	out, outMIME, normalizeErr := NormalizeImageWithMIME(data, mimeType, policy)
 	if normalizeErr != nil {
 		return "", normalizeErr
@@ -1035,18 +1045,37 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 
 // decodeImageDataURL decodes a data:image/...;base64 URL into bytes plus its
 // declared MIME type. It is the only place the service turns an inline input
-// into raw bytes before the format boundary.
+// into raw bytes before the format boundary. Clients legitimately send padded
+// standard, unpadded standard, padded URL-safe, and unpadded URL-safe base64;
+// all four must decode so the shared boundary does not regress older clients.
 func decodeImageDataURL(text string) ([]byte, string, error) {
 	match := dataURLPattern.FindStringSubmatch(strings.TrimSpace(text))
 	if match == nil {
 		return nil, "", invalidMedia("不是 data URL")
 	}
 	mimeType := strings.ToLower(strings.TrimSpace(match[1]))
-	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(match[2]))
+	data, err := decodeBase64Bytes(strings.TrimSpace(match[2]))
 	if err != nil || len(data) == 0 {
 		return nil, "", invalidMedia("data URL 解不出内容")
 	}
 	return data, mimeType, nil
+}
+
+func decodeBase64Bytes(payload string) ([]byte, error) {
+	var lastErr error
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		data, err := encoding.DecodeString(payload)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (s *Service) assertPublicHost(host string) error {
@@ -1120,12 +1149,11 @@ func (s *Service) fetchImageBytes(ctx context.Context, target string) ([]byte, e
 func IsPublicIP(ip net.IP) bool { return netguard.IsPublicIP(ip) }
 
 func sniffImageMIME(data []byte) string {
-	if format := DetectImageFormat(data); format != "" {
-		if mime := ImageMIMEForFormat(format); mime != "" {
-			return mime
-		}
+	format := DetectImageFormat(data)
+	if format == "" {
+		return ""
 	}
-	return "image/png"
+	return ImageMIMEForFormat(format)
 }
 
 func number(value any) (float64, bool) {

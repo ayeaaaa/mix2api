@@ -255,7 +255,8 @@ func TestImageEditValidation(t *testing.T) {
 			t.Fatalf("payload %s = %d %s", payload, rec.Code, rec.Body)
 		}
 	}
-	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits", `{"prompt":"x","model":"edit-1","image":"data:image/png;base64,aGk="}`, nil)
+	validPNG := "data:image/png;base64," + base64.StdEncoding.EncodeToString(mediaTestPNG(t, 2, 2))
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits", `{"prompt":"x","model":"edit-1","image":"`+validPNG+`"}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("valid edit = %d %s", rec.Code, rec.Body)
 	}
@@ -1029,5 +1030,65 @@ func TestImageFormatMultipartBMP(t *testing.T) {
 	fixture.Provider.mu.Unlock()
 	if len(images) != 1 || !strings.HasPrefix(images[0], "data:image/png;base64,") {
 		t.Fatalf("multipart provider image = %#v", images)
+	}
+}
+
+func TestImageFormatGarbageNativeMIME415(t *testing.T) {
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+	garbage := base64.StdEncoding.EncodeToString([]byte("not an image"))
+	for _, mime := range []string{"image/png", "image/jpeg", "image/gif", "image/webp"} {
+		rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+			`{"prompt":"x","model":"edit-1","image":"data:`+mime+`;base64,`+garbage+`"}`, nil)
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("garbage %s = %d %s", mime, rec.Code, rec.Body)
+		}
+	}
+	fixture.Provider.mu.Lock()
+	calls := fixture.Provider.imageCalls
+	fixture.Provider.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("garbage image reached provider: %d calls", calls)
+	}
+}
+
+func TestImageFormatDataURLBase64Fallback(t *testing.T) {
+	bmpBytes := mediaTestBMP(3, 3)
+	rawURL := base64.RawURLEncoding.EncodeToString(bmpBytes)
+	if !strings.ContainsAny(rawURL, "-_") || strings.Contains(rawURL, "=") {
+		t.Fatalf("fixture is not URL-safe/unpadded: %q", rawURL)
+	}
+	bmpURL := "data:image/bmp;base64," + rawURL
+
+	cfg := media.DefaultConfig()
+	cfg.Enabled = true
+	fixture := newMediaFixture(t, cfg, nil)
+	rec := doRequest(fixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+bmpURL+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("url-safe bmp edit = %d %s", rec.Code, rec.Body)
+	}
+	fixture.Provider.mu.Lock()
+	images := mediaImages(fixture.Provider.lastImage.Body["image"])
+	fixture.Provider.mu.Unlock()
+	if len(images) != 1 || !strings.HasPrefix(images[0], "data:image/png;base64,") {
+		t.Fatalf("url-safe provider image = %#v", images)
+	}
+
+	cfg = media.DefaultConfig()
+	cfg.Enabled = true
+	cfg.ImageFormatPolicy = media.ImageFormatPolicyOff
+	offFixture := newMediaFixture(t, cfg, nil)
+	rec = doRequest(offFixture.Server, http.MethodPost, "/v1/images/edits",
+		`{"prompt":"x","model":"edit-1","image":"`+bmpURL+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("off url-safe bmp edit = %d %s", rec.Code, rec.Body)
+	}
+	offFixture.Provider.mu.Lock()
+	offImages := mediaImages(offFixture.Provider.lastImage.Body["image"])
+	offFixture.Provider.mu.Unlock()
+	if len(offImages) != 1 || offImages[0] != bmpURL {
+		t.Fatalf("off policy did not passthrough exact encoding: %#v", offImages)
 	}
 }

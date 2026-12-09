@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"image/color"
@@ -351,5 +352,63 @@ func TestImageFormatTimeout(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "超时") {
 		t.Fatalf("timeout error = %v", err)
+	}
+}
+
+func TestImageFormatNativeMIMEGarbage(t *testing.T) {
+	for _, mime := range []string{
+		"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff",
+	} {
+		_, _, err := NormalizeImageWithMIME([]byte("not an image"), mime, "auto")
+		if err == nil {
+			t.Fatalf("garbage declared %s was accepted", mime)
+		}
+		var mediaErr *Error
+		if !errors.As(err, &mediaErr) || mediaErr.Code != "unsupported_image_format" || mediaErr.Status != 415 {
+			t.Fatalf("garbage declared %s error = %#v", mime, err)
+		}
+	}
+	// off remains an explicit passthrough, even for garbage the caller declared.
+	out, mime, err := NormalizeImageWithMIME([]byte("not an image"), "image/png", "off")
+	if err != nil || !bytes.Equal(out, []byte("not an image")) || mime != "image/png" {
+		t.Fatalf("off garbage passthrough = %q %q err=%v", mime, out, err)
+	}
+}
+
+func TestImageFormatWeakMIMEFallback(t *testing.T) {
+	if got := sniffImageFormat([]byte("tga-without-footer"), "image/x-tga"); got != "tga" {
+		t.Fatalf("tga declared fallback = %q", got)
+	}
+	for _, mime := range []string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff", "image/svg+xml"} {
+		if got := sniffImageFormat([]byte("not an image"), mime); got != "" {
+			t.Fatalf("garbage declared %s sniffed as %q", mime, got)
+		}
+	}
+}
+
+func TestImageFormatDataURLBase64Encodings(t *testing.T) {
+	bmp := testBMP(2, 2, 24, 0)
+	encodings := []struct {
+		name string
+		enc  *base64.Encoding
+	}{
+		{"std", base64.StdEncoding},
+		{"raw-std", base64.RawStdEncoding},
+		{"url", base64.URLEncoding},
+		{"raw-url", base64.RawURLEncoding},
+	}
+	for _, tc := range encodings {
+		payload := tc.enc.EncodeToString(bmp)
+		data, mime, err := decodeImageDataURL("data:image/bmp;base64," + payload)
+		if err != nil {
+			t.Fatalf("%s decode: %v", tc.name, err)
+		}
+		if !bytes.Equal(data, bmp) || mime != "image/bmp" {
+			t.Fatalf("%s decoded = %d bytes mime=%q", tc.name, len(data), mime)
+		}
+	}
+	rawURL := base64.RawURLEncoding.EncodeToString(bmp)
+	if !strings.ContainsAny(rawURL, "-_") || strings.Contains(rawURL, "=") {
+		t.Fatalf("fixture is not URL-safe/unpadded: %q", rawURL)
 	}
 }

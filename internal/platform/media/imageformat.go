@@ -209,13 +209,18 @@ func DetectImageFormat(data []byte) string {
 	return ""
 }
 
-// sniffImageFormat uses magic bytes first and the declared MIME as the tie
-// breaker (TGA has no reliable header magic; some clients only send the MIME).
+// sniffImageFormat uses magic bytes first. The declared MIME is only trusted
+// for formats with no reliable header magic (TGA); native formats and formats
+// with strong magic must never bypass detection, otherwise arbitrary bytes
+// declared image/png would be forwarded verbatim.
 func sniffImageFormat(data []byte, declaredMIME string) string {
 	if format := DetectImageFormat(data); format != "" {
 		return format
 	}
-	return imageFormatFromMIME(declaredMIME)
+	if imageFormatFromMIME(declaredMIME) == "tga" {
+		return "tga"
+	}
+	return ""
 }
 
 func imageFormatError(message string) *Error {
