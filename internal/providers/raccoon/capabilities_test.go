@@ -1,6 +1,11 @@
 package raccoon
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+)
 
 func TestCapabilities(t *testing.T) {
 	provider := &Provider{}
@@ -19,5 +24,20 @@ func TestCapabilitiesMediaEnabled(t *testing.T) {
 	}
 	if caps.MediaVideos {
 		t.Fatalf("raccoon advertises video without an implementation: %#v", caps)
+	}
+}
+
+func TestCapabilitiesMediaRequiresEnabledProvider(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	if _, err := SaveConfig(store, map[string]any{
+		"enabled":       false,
+		"media_enabled": true,
+	}); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	caps := (&Provider{store: store}).Capabilities()
+	if caps.MediaGeneration || caps.MediaImages || caps.MediaVideos {
+		t.Fatalf("disabled provider advertised media: %#v", caps)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -127,6 +128,24 @@ func TestRaccoonMediaModelsExposeImageTag(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no model with image_generation tag: %#v", models)
+	}
+
+	// The shared media service selects models through PickModel with the
+	// canonical tags. A Raccoon row must therefore be selectable by them even
+	// though its upstream tags use image_generation/image_edit spellings.
+	generation, err := media.PickModel(models, "raccoon-image-alpha", media.TagTextToImage)
+	if err != nil {
+		t.Fatalf("PickModel(text-to-image): %v", err)
+	}
+	if generation["id"] != "raccoon-image-alpha" {
+		t.Fatalf("generation model = %#v", generation)
+	}
+	edit, err := media.PickModel(models, "raccoon-image-alpha-edit", media.TagImageToImage)
+	if err != nil {
+		t.Fatalf("PickModel(image-to-image): %v", err)
+	}
+	if edit["id"] != "raccoon-image-alpha-edit" {
+		t.Fatalf("edit model = %#v", edit)
 	}
 }
 

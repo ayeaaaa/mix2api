@@ -226,6 +226,7 @@ func normalizeMediaCatalog(payload map[string]any) []providers.Model {
 				}
 				tags = append(tags, imageCategoryTag(categoryType))
 			}
+			tags = withCanonicalMediaTags(tags)
 			seen[strings.ToLower(id)] = true
 
 			display := catalogTruthyText(item["display_name"])
@@ -271,8 +272,30 @@ func containsAnyMediaTag(tags []string, allowed map[string]bool) bool {
 	return false
 }
 
-// mediaModelEntry is the provider-neutral media catalog row. It carries both
-// the upstream tags and the modality spelling clients read.
+// withCanonicalMediaTags preserves Raccoon's upstream tags while adding the
+// platform media service's canonical vocabulary, so PickModel can select the
+// same rows by text-to-image / image-to-image.
+func withCanonicalMediaTags(tags []string) []string {
+	out := append([]string(nil), tags...)
+	add := func(tag string) {
+		if !containsCatalogTag(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	if containsCatalogTag(out, "image_edit") ||
+		containsCatalogTag(out, "image_editing") ||
+		containsCatalogTag(out, "image-to-image") {
+		add("image-to-image")
+	}
+	if containsCatalogTag(out, "image_generation") ||
+		containsCatalogTag(out, "text-to-image") {
+		add("text-to-image")
+	}
+	return out
+}
+
+// mediaModelEntry is the provider-neutral media catalog row. It carries the
+// upstream tags, canonical media tags, and the modality spelling clients read.
 func mediaModelEntry(id, name string, tags []string) providers.Model {
 	inputs := []string{"text"}
 	if containsCatalogTag(tags, "image_edit") ||
