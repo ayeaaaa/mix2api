@@ -1435,6 +1435,66 @@ func TestCodeArtsIntlRoutesUsePrefix(t *testing.T) {
 	}
 }
 
+func TestCodeArtsOAuthTrialFallsThroughToPeerStation(t *testing.T) {
+	fake, server := newOAuthFake(t)
+
+	intl := International
+	intl.STS = server.URL
+	intl.SnapHost = server.URL
+	intl.Portal = "https://portal.example.test/portal"
+	intl.LoginURL = "https://auth.example.test/authui/login?site=intl"
+
+	store := newTestStore(t)
+	mainland, err := NewWithStation(store, Mainland)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intlProvider, err := NewWithStation(store, intl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainland.SetListenerPort(54321)
+	intlProvider.SetListenerPort(54321)
+	mainland.SetOAuthPeer(intlProvider)
+	mux := http.NewServeMux()
+	api.RegisterProviderRoutes(mux, mainland)
+	api.RegisterProviderRoutes(mux, intlProvider)
+
+	// Both stations have a pending login. The code belongs to intl: the local
+	// mainland trial must fail without touching its session, and the shared
+	// browser callback must then try the peer station.
+	_, mainlandSession := mustBegin(t, mainland.oauthSessions, store, 54321)
+	_, intlSession := mustBegin(t, intlProvider.oauthSessions, store, 54321)
+	fake.tokenFn = func() map[string]any {
+		fake.mu.Lock()
+		verifier := fake.lastTokenForm.Get("code_verifier")
+		fake.mu.Unlock()
+		if verifier == mainlandSession.Verifier {
+			return map[string]any{} // unusable token response: local trial fails
+		}
+		return defaultTokenPayload()
+	}
+
+	callback := "/oauth/callback?code=PEER-CODE&state=" + strings.Repeat("ab", 36)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, callback, nil))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "登录成功") {
+		t.Fatalf("peer callback status=%d body=%s", recorder.Code, recorder.Body)
+	}
+	if mainlandSession.Status != "pending" {
+		t.Fatalf("mainland trial touched its session: %q", mainlandSession.Status)
+	}
+	if intlSession.Status != "done" {
+		t.Fatalf("intl session status = %q, want done", intlSession.Status)
+	}
+	if _, err := LoadAuthForStation(filepath.Join(filepath.Dir(store.Path), "codearts-intl", "codearts-u1.json"), intl); err != nil {
+		t.Fatalf("intl auth file missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(store.Path), "codearts", "codearts-u1.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("mainland auth file was written by the peer trial: %v", err)
+	}
+}
+
 func TestCodeArtsIntlOAuthBrowserCallbackViaMainlandPeer(t *testing.T) {
 	fake, server := newOAuthFake(t)
 

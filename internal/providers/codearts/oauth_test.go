@@ -2139,8 +2139,8 @@ func TestCodeArtsOAuthStateRandomHexPendingExchange(t *testing.T) {
 		older.CreatedAt = sessions.nowTime().Add(-2 * time.Second)
 		newer.CreatedAt = sessions.nowTime().Add(-time.Second)
 
-		if _, err := sessions.CallbackURL(store, "", callback("BAD-CODE")); err == nil {
-			t.Fatal("bad code with an unknown state was accepted")
+		if _, err := sessions.CallbackURL(store, "", callback("BAD-CODE")); !errors.Is(err, ErrOAuthTrial) {
+			t.Fatalf("bad code with an unknown state = %v, want ErrOAuthTrial", err)
 		}
 		if older.Status != "pending" || newer.Status != "pending" {
 			t.Fatalf("failed trials poisoned sessions: older=%q newer=%q", older.Status, newer.Status)

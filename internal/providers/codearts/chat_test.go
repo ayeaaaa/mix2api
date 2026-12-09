@@ -2743,6 +2743,35 @@ func TestCodeArts5xxPassthroughAndSingleRetry(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("three accounts still retry only once", func(t *testing.T) {
+		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			_, _ = io.WriteString(w, `{"error_msg":"Backend timeout"}`)
+		})
+		provider, accounts := newT5Provider(t, "u1", "u2", "u3")
+		_, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model":    "GLM-5.2",
+			"messages": t5Messages(t5UserMessage("hi")),
+		}, ""))
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusGatewayTimeout {
+			t.Fatalf("error = %v, want passthrough 504", err)
+		}
+		// The retry budget is global to the request: the three-account pool
+		// must not turn one 504 into three attempts.
+		if fake.callCount() != 2 {
+			t.Fatalf("calls = %d, want exactly 2 across three accounts", fake.callCount())
+		}
+		for uid, account := range accounts {
+			if account.State.CoolUntil != 0 || account.State.ErrCount != 0 {
+				t.Fatalf("%s was cooled/struck: %+v", uid, account.State)
+			}
+			if account.activeConcurrent != 0 {
+				t.Fatalf("%s slot leak: %d", uid, account.activeConcurrent)
+			}
+		}
+	})
 }
 
 // TestCodeArtsContext covers the context-window guard: shrink the output

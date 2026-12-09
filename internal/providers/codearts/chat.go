@@ -227,9 +227,9 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 		// to the request so a multi-account pool cannot turn one 504 into a
 		// full-pool rotation.
 		if apiErr.Kind == KindServer {
-			if egressBackoff && apiErr.Egress {
-				transport.NoteEgressTransient(account.ProxyURL())
-			}
+			// The egress transient was already recorded above for
+			// 502/503/504; recording it again here would advance the shared
+			// backoff twice for one failure. Keep only the last-error note.
 			if apiErr.Egress {
 				_ = p.pool.NoteEgress(account, attemptErr.Error())
 			}

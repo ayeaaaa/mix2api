@@ -70,6 +70,7 @@ var (
 	ErrOAuthCallbackURL = errors.New("codearts: invalid loopback OAuth callback URL")
 	ErrOAuthCode        = errors.New("codearts: authorization code is required")
 	ErrOAuthPKCE        = errors.New("codearts: PKCE verifier is required")
+	ErrOAuthTrial       = errors.New("codearts: OAuth code did not match any pending session")
 	ErrTokenRejected    = errors.New("codearts: token request rejected")
 	ErrTokenResponse    = errors.New("codearts: invalid token response")
 	ErrTokenTransport   = errors.New("codearts: token transport failed")
@@ -1304,7 +1305,11 @@ func (s *OAuthSessions) exchangeAnyPending(store *config.Store, storeKey, code s
 	if lastErr == nil {
 		return OAuthResult{}, ErrOAuthSession
 	}
-	return OAuthResult{}, redactOAuthError(lastErr, lastSecrets...)
+	// A distinct sentinel lets the shared browser callback fall through to the
+	// peer station when this station has pending sessions but the code belongs
+	// to the peer. The detail stays redacted and out of the wire envelope.
+	return OAuthResult{}, fmt.Errorf("%w: %s", ErrOAuthTrial,
+		redactOAuthError(lastErr, lastSecrets...).Error())
 }
 
 func (s *OAuthSessions) restorePendingSession(storeKey, sessionID string) {
