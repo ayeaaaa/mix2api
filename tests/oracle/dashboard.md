@@ -16,10 +16,10 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `125c6f414284e5955e18267f30c89006c82460600b6e300812048f603634d266` |
+| v2 SHA-256 | `97749437c4e1b5ea4f5718497191b7bd041d389a45b1adf872f980ad08f28d08` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,520,555 bytes |
-| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity controls, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
+| v2 size | 1,524,309 bytes |
+| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
 
@@ -28,9 +28,9 @@ asset.
 `tests/dashboard/contract_test.go`, and the JS harness input all re-check the
 served digest. The v1 hash is kept beside the v2 hash; the intentional
 deltas from v1.6.5 are the top-bar total-quota columns, Raccoon
-daily-activity controls, Doubao Work provider controls, panel branding
-controls, the CodeArts international panel, and the notification center
-settings section.
+daily-activity controls plus media/paste-import settings, Doubao Work provider
+controls, panel branding controls, the CodeArts international panel, and the
+notification center settings section.
 
 ## Static contract
 
@@ -122,7 +122,7 @@ DASHBOARD_HTML=$PWD/internal/web/dashboard.html node tests/dashboard/node/run.js
 ## Gate E checklist
 
 - [x] Dashboard SHA-256 matches the documented v2 digest
-      (`70efcf8f...`); the v2 asset adds the top-bar total-quota columns,
+      (`97749437...`); the v2 asset adds the top-bar total-quota columns,
       daily-activity and branding controls, the CodeArts international
       panel, and the notification center settings section. HTML is embedded,
       not generated.

@@ -2599,6 +2599,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '小浣熊连接正常（': 'Raccoon connection OK (',
     '小浣熊连接失败: ': 'Raccoon connection failed: ',
     '固定小浣熊出口': 'Raccoon exit only',
+    '启用小浣熊媒体能力': 'Enable Raccoon media',
+    '仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。': 'Allows Raccoon image generation only; the master media switch stays on the Media page.',
+    '粘贴 auth.json 导入账号': 'Import an account by pasting auth.json',
+    '导入小浣熊账号': 'Import Raccoon account',
+    '需要重新登录': 'Sign in again',
+    '会话已达 30 天上限，请重新导入 auth.json': 'Session reached its 30-day limit; re-import auth.json.',
     '导入 auth.json': 'Import auth.json',
     '浏览器授权': 'Browser authorization',
     '开始浏览器授权': 'Start browser authorization',
@@ -4595,7 +4601,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "阈值必须是数字": "閾值必須是數字",
     "请求数和窗口必须是整数": "請求數和視窗必須是整數",
     "去重时间必须是整数分钟": "去重時間必須是整數分鐘",
-    "端口必须是整数": "埠必須是整數"
+    "端口必须是整数": "埠必須是整數",
+    "启用小浣熊媒体能力": "啟用小浣熊媒體能力",
+    "仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。": "僅放行小浣熊的生圖能力；媒體路由總開關仍在「媒體」頁。",
+    "粘贴 auth.json 导入账号": "貼上 auth.json 匯入帳號",
+    "导入小浣熊账号": "匯入小浣熊帳號",
+    "需要重新登录": "需要重新登入",
+    "会话已达 30 天上限，请重新导入 auth.json": "會話已達 30 天上限，請重新匯入 auth.json"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -6762,6 +6774,7 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <select id="setMediaRealm" style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
             <option value="cn">国内版</option>
             <option value="intl">国际版</option>
+            <option value="raccoon">小浣熊</option>
           </select>
         </div>
         <div style="min-width:150px">
@@ -7420,6 +7433,10 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <input id="raccoonEnabled" type="checkbox" style="width:16px;height:16px">
           <span>启用小浣熊出口<br><span style="font-size:11px;color:var(--dim)">启用后网关页才会出现小浣熊卡片和「添加账号」入口</span></span>
         </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;min-height:40px">
+          <input id="raccoonMediaEnabled" type="checkbox" style="width:16px;height:16px">
+          <span>启用小浣熊媒体能力<br><span style="font-size:11px;color:var(--dim)">仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。</span></span>
+        </label>
         <div>
           <div style="font-size:12px;color:var(--dim);margin-bottom:4px">单账号并发</div>
           <input id="raccoonMaxConcurrent" type="number" min="1" max="10" value="1"
@@ -7441,6 +7458,16 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <button class="sec" onclick="testRaccoon(this)">测试连接</button>
         <button class="sec" onclick="openRaccoonAuth()">添加小浣熊账号</button>
         <span id="setRaccoonHint" style="font-size:12px;color:var(--dim)"></span>
+      </div>
+      <div style="margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:12px">
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px">粘贴 auth.json 导入账号</div>
+        <div style="font-size:12px;color:var(--dim);margin-bottom:8px">粘贴桌面客户端 auth.json 的完整 JSON，或 auth 响应里的 {"data": {...}}。</div>
+        <textarea id="raccoonSettingsAuthInput" rows="3" placeholder="粘贴 auth.json 原文（JSON）"
+                  style="width:100%;box-sizing:border-box;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:12px/1.5 var(--mono,monospace);resize:vertical"></textarea>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+          <button class="sec" onclick="importRaccoonSettingsAuth(this)">导入小浣熊账号</button>
+          <span id="raccoonSettingsAuthStatus" style="font-size:12px;color:var(--dim)"></span>
+        </div>
       </div>
     </section>
 
@@ -10778,7 +10805,13 @@ function renderRaccoonAccounts(r){
       ? '<div style="font-size:11px;color:var(--dim)">' + escapeHtml(a.note) + '</div>'
       : '';
     let status = '<span class="badge ok mini">正常</span>';
-    if(a.disabled) status = '<span class="badge bad mini">已停用</span>';
+    if(a.needs_relogin || a.session_capped){
+      status = '<span class="badge bad mini">需要重新登录</span>';
+      if(a.session_capped){
+        status += '<div style="font-size:11px;color:var(--bad)">会话已达 30 天上限，请重新导入 auth.json</div>';
+      }
+    }
+    else if(a.disabled) status = '<span class="badge bad mini">已停用</span>';
     else if(a.cooling) status = '<span class="badge warn mini">冷却中</span>';
     const token = escapeHtml((a.token_remaining || "—") + (a.expires_at ? " · " + a.expires_at : ""));
     const conc = (a.active_concurrent != null ? a.active_concurrent : 0)
@@ -11363,6 +11396,13 @@ function setRaccoonOauthStatus(msg, ok){
   el.style.color = (ok === true) ? "var(--accent2)" : (ok === false ? "var(--bad)" : "var(--dim)");
 }
 
+function setRaccoonSettingsAuthStatus(msg, ok){
+  const el = document.getElementById("raccoonSettingsAuthStatus");
+  if(!el) return;
+  el.textContent = msg || "";
+  el.style.color = (ok === true) ? "var(--accent2)" : (ok === false ? "var(--bad)" : "var(--dim)");
+}
+
 function stopRaccoonOauthPolling(){
   if(RACCOON_OAUTH_TIMER){ clearInterval(RACCOON_OAUTH_TIMER); RACCOON_OAUTH_TIMER = null; }
 }
@@ -11566,18 +11606,17 @@ function parseRaccoonAuthText(text){
   return {auth: auth};
 }
 
-async function importRaccoonAuth(btn){
-  const input = document.getElementById("raccoonAuthInput");
-  const parsed = parseRaccoonAuthText(input ? input.value : "");
+async function importRaccoonAuthText(raw, btn, setStatus, closeAfter){
+  const parsed = parseRaccoonAuthText(raw);
   if(parsed.error){
-    setRaccoonOauthStatus(parsed.error, false);
+    setStatus(parsed.error, false);
     toast(parsed.error, "bad");
-    return;
+    return false;
   }
   if(btn) btn.disabled = true;
   try{
     const r = await postJSON("/raccoon/accounts/import", {auth: parsed.auth});
-    setRaccoonOauthStatus("✓ " + (r.message || "账号已导入"), true);
+    setStatus("✓ " + (r.message || "账号已导入"), true);
     toast("小浣熊账号已导入", "ok");
     await Promise.all([
       loadRaccoonOverview(true).catch(function(){}),
@@ -11592,13 +11631,27 @@ async function importRaccoonAuth(btn){
        && window.VIEW_REALM !== "raccoon"){
       await switchViewRealm("raccoon").catch(function(){});
     }
-    closeRaccoonAuth();
+    if(closeAfter) closeRaccoonAuth();
+    return true;
   }catch(e){
-    setRaccoonOauthStatus("导入失败: " + e.message, false);
+    setStatus("导入失败: " + e.message, false);
     toast("导入失败: " + e.message, "bad");
+    return false;
   }finally{
     if(btn) btn.disabled = false;
   }
+}
+
+async function importRaccoonAuth(btn){
+  const input = document.getElementById("raccoonAuthInput");
+  await importRaccoonAuthText(input ? input.value : "", btn, setRaccoonOauthStatus, true);
+}
+
+async function importRaccoonSettingsAuth(btn){
+  const input = document.getElementById("raccoonSettingsAuthInput");
+  const imported = await importRaccoonAuthText(
+    input ? input.value : "", btn, setRaccoonSettingsAuthStatus, false);
+  if(imported && input) input.value = "";
 }
 
 let CODEARTS_OAUTH_SESSION = "";
@@ -12031,6 +12084,8 @@ function renderRaccoonSettings(cfg){
   setProviderScheduleCard("scheduleCardRaccoon", cfg.enabled === true);
   const enabledInput = document.getElementById("raccoonEnabled");
   if(enabledInput) enabledInput.checked = enabled;
+  const mediaInput = document.getElementById("raccoonMediaEnabled");
+  if(mediaInput) mediaInput.checked = cfg.media_enabled === true;
   const dailyActive = document.getElementById("raccoonDailyActive");
   if(dailyActive) dailyActive.checked = cfg.daily_active === true;
   const dailyActiveTime = document.getElementById("raccoonDailyActiveTime");
@@ -12057,6 +12112,7 @@ async function saveRaccoonSettings(btn){
   const val = id => { const el = document.getElementById(id); return el ? el.value : ""; };
   const payload = {
     enabled: !!(document.getElementById("raccoonEnabled") || {}).checked,
+    media_enabled: !!(document.getElementById("raccoonMediaEnabled") || {}).checked,
     daily_active: !!(document.getElementById("raccoonDailyActive") || {}).checked,
     daily_active_time: String(val("raccoonDailyActiveTime") || "").trim(),
     timeout_seconds: parseFloat(val("raccoonTimeout")) || 60,
