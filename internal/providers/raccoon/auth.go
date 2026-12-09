@@ -37,6 +37,15 @@ type Auth struct {
 	ProxySlot     string `json:"proxySlot,omitempty"`
 	UpdatedAt     int64  `json:"updated_at,omitempty"`
 
+	// SessionCapped marks the upstream 30-day IAM session ceiling. A capped
+	// account is terminal until a healthy credential is imported again.
+	SessionCapped bool `json:"session_capped,omitempty"`
+	// Trusted-device metadata is additive v1 state persisted in auth.json.
+	DeviceBound     string `json:"device_bound,omitempty"`
+	ClientDeviceID  string `json:"client_device_id,omitempty"`
+	DeviceBoundAt   string `json:"device_bound_at,omitempty"`
+	DeviceCheckedAt string `json:"device_checked_at,omitempty"`
+
 	// extraFields keeps unknown JSON fields byte-for-byte so a load/save cycle
 	// cannot drop future v1 settings. Empty known extras are also kept here so
 	// their presence survives a round trip.
@@ -98,6 +107,24 @@ func (a Auth) MarshalJSON() ([]byte, error) {
 			return nil, err
 		}
 	}
+	if a.SessionCapped {
+		if err := put("session_capped", true); err != nil {
+			return nil, err
+		}
+	}
+	for key, value := range map[string]string{
+		"device_bound":      a.DeviceBound,
+		"client_device_id":  a.ClientDeviceID,
+		"device_bound_at":   a.DeviceBoundAt,
+		"device_checked_at": a.DeviceCheckedAt,
+	} {
+		if value == "" {
+			continue
+		}
+		if err := put(key, value); err != nil {
+			return nil, err
+		}
+	}
 
 	for key, raw := range a.extraFields {
 		if _, present := fields[key]; present {
@@ -155,18 +182,40 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 			next.UpdatedAt = value
 		}
 	}
+	if raw, ok := fields["session_capped"]; ok {
+		if err := json.Unmarshal(raw, &next.SessionCapped); err != nil {
+			next.addExtra("session_capped", raw)
+		}
+	}
+	for key, destination := range map[string]*string{
+		"device_bound":      &next.DeviceBound,
+		"client_device_id":  &next.ClientDeviceID,
+		"device_bound_at":   &next.DeviceBoundAt,
+		"device_checked_at": &next.DeviceCheckedAt,
+	} {
+		if raw, ok := fields[key]; ok {
+			if err := json.Unmarshal(raw, destination); err != nil || *destination == "" {
+				next.addExtra(key, raw)
+			}
+		}
+	}
 
 	known := map[string]bool{
-		"uid":             true,
-		"access_token":    true,
-		"refresh_token":   true,
-		"office_identity": true,
-		"office_org_name": true,
-		"expires_at":      true,
-		"token_type":      true,
-		"office_org_role": true,
-		"proxySlot":       true,
-		"updated_at":      true,
+		"uid":               true,
+		"access_token":      true,
+		"refresh_token":     true,
+		"office_identity":   true,
+		"office_org_name":   true,
+		"expires_at":        true,
+		"token_type":        true,
+		"office_org_role":   true,
+		"proxySlot":         true,
+		"updated_at":        true,
+		"session_capped":    true,
+		"device_bound":      true,
+		"client_device_id":  true,
+		"device_bound_at":   true,
+		"device_checked_at": true,
 	}
 	for key, raw := range fields {
 		if !known[key] {
@@ -297,6 +346,35 @@ func cleanAuth(auth *Auth) {
 	auth.RefreshToken = cleanToken(auth.RefreshToken)
 	auth.OfficeIdentity = strings.TrimSpace(auth.OfficeIdentity)
 	auth.OfficeOrgName = strings.TrimSpace(auth.OfficeOrgName)
+	auth.DeviceBound = strings.TrimSpace(auth.DeviceBound)
+	auth.ClientDeviceID = strings.TrimSpace(auth.ClientDeviceID)
+	auth.DeviceBoundAt = strings.TrimSpace(auth.DeviceBoundAt)
+	auth.DeviceCheckedAt = strings.TrimSpace(auth.DeviceCheckedAt)
+	if !hasValidRefreshToken(auth.AccessToken, auth.RefreshToken) {
+		auth.RefreshToken = ""
+	}
+}
+
+// isIAMToken reports whether the JWT issuer is the Sensetime IAM service. IAM
+// tickets are short-lived and cannot be refreshed with a refresh_token.
+func isIAMToken(token string) bool {
+	claims := jwtClaims(token)
+	if claims == nil {
+		return false
+	}
+	issuer, _ := claims["iss"].(string)
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(issuer)), "/iam")
+}
+
+// hasValidRefreshToken rejects missing tokens, IAM tickets, and the dirty
+// v1 RT==AT shape that would otherwise rotate the access token into itself.
+func hasValidRefreshToken(access, refresh string) bool {
+	rt := cleanToken(refresh)
+	if rt == "" || isIAMToken(access) {
+		return false
+	}
+	at := cleanToken(access)
+	return at == "" || rt != at
 }
 
 func cleanToken(value string) string {

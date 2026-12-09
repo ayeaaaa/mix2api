@@ -17,6 +17,16 @@ import (
 // token expires within two minutes.
 const refreshWindow = 120 * time.Second
 
+// The upstream IAM session has a hard 30-day ceiling. A refresh that returns a
+// ticket shorter than sessionCapWindow means the ceiling was reached; only a
+// new healthy credential (longer than sessionCapRecover) clears the marker.
+const (
+	sessionCapWindow  = 300 * time.Second
+	sessionCapRecover = 600 * time.Second
+)
+
+const sessionCapMessage = "会话已达 30 天上限，需重新登录或同步官方客户端"
+
 // TokenManagerOptions configures a TokenManager. BaseURL overrides the Raccoon
 // API host for tests or private deployments; Timeout defaults to
 // DefaultHTTPTimeout; Now defaults to time.Now.
@@ -91,6 +101,9 @@ func NewTokenManager(client *transport.Client, opts TokenManagerOptions) *TokenM
 func (m *TokenManager) Ensure(ctx context.Context, a *Account) error {
 	if err := m.validateCall(ctx, a); err != nil {
 		return err
+	}
+	if a.sessionCapped() {
+		return sessionCapError()
 	}
 
 	now := m.now()
@@ -188,6 +201,9 @@ func (m *TokenManager) Generation(a *Account) uint64 {
 func (m *TokenManager) refresh(ctx context.Context, a *Account, expected *uint64) error {
 	if err := m.validateCall(ctx, a); err != nil {
 		return err
+	}
+	if a.sessionCapped() {
+		return sessionCapError()
 	}
 
 	for {
@@ -323,6 +339,10 @@ func waitRefresh(ctx context.Context, call *refreshCall) error {
 	}
 }
 
+func sessionCapError() error {
+	return &APIError{Kind: KindAuth, Message: sessionCapMessage}
+}
+
 func (m *TokenManager) performRefresh(
 	ctx context.Context,
 	a *Account,
@@ -367,13 +387,21 @@ func (m *TokenManager) performRefresh(
 		// invalidate the rotated credentials. Merge the latest binding so the
 		// new tokens and the new proxy slot both survive.
 		updated.ProxySlot = a.latestProxySlot()
+		updated.DeviceBound, updated.ClientDeviceID, updated.DeviceBoundAt, updated.DeviceCheckedAt = a.latestDeviceBinding()
 		if saveErr := SaveAuth(captured.Path, updated); saveErr != nil {
 			call.err = fmt.Errorf("raccoon: persist refreshed auth: %w", saveErr)
 			err = call.err
 		} else {
 			oldUID, newUID, stateChanged = a.publishRefreshedAuthLocked(updated)
 			a.authGeneration++
-			call.err = nil
+			if updated.SessionCapped {
+				// Persist the capped token first (so the panel can inspect the
+				// remaining time), then make the account terminal. Retrying
+				// refresh cannot extend an IAM session.
+				stateChanged = a.markAuthFailureLocked(sessionCapMessage) || stateChanged
+				err = sessionCapError()
+			}
+			call.err = err
 		}
 	} else {
 		// A manual disable is a panel decision. A failed refresh must not
@@ -480,8 +508,23 @@ func (m *TokenManager) requestRefresh(ctx context.Context, a *Account, oldAuth A
 		expiry = expiresAtFromAccessToken(newAccess)
 	}
 	updated.ExpiresAt = expiry
+	if !expiry.IsZero() {
+		remaining := expiry.Sub(m.now())
+		switch {
+		case remaining < sessionCapWindow:
+			updated.SessionCapped = true
+		case remaining > sessionCapRecover:
+			updated.SessionCapped = false
+		}
+	}
 
-	uid := UIDFromAccessToken(newAccess)
+	uid := strings.TrimSpace(responseString(data, "user_id"))
+	if uid == "" {
+		uid = strings.TrimSpace(responseString(data, "uid"))
+	}
+	if uid == "" {
+		uid = UIDFromAccessToken(newAccess)
+	}
 	if uid == "" {
 		uid = strings.TrimSpace(oldAuth.UID)
 	}

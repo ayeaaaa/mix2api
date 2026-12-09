@@ -1055,3 +1055,61 @@ func assertNoTokenValues(t *testing.T, text string, values ...string) {
 		}
 	}
 }
+
+// TestRaccoonAuthConcurrentRefreshSingleFlight verifies the hardening contract:
+// concurrent forced refreshes for one account share exactly one upstream call.
+func TestRaccoonAuthConcurrentRefreshSingleFlight(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	oldToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-flight", "exp": now.Add(30 * time.Second).Unix()})
+	newToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-flight", "exp": now.Add(time.Hour).Unix()})
+
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		time.Sleep(40 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"data":{"access_token":%q,"refresh_token":"rotated-secret","expires_at":%d}}`,
+			newToken, now.Add(time.Hour).Unix())
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "raccoon", "raccoon-pu-flight.json")
+	auth := Auth{
+		UID:          "pu-flight",
+		AccessToken:  oldToken,
+		RefreshToken: "refresh-secret",
+		ExpiresAt:    now.Add(30 * time.Second),
+	}
+	if err := SaveAuth(path, auth); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Auth: auth, Path: path}
+	manager := newTokenTestManager(t, server.URL, now)
+
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for index := 0; index < workers; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- manager.Refresh(context.Background(), account)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Refresh() error = %v", err)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("refresh upstream calls = %d, want 1", got)
+	}
+	if account.Auth.AccessToken != newToken {
+		t.Fatal("refresh did not publish the rotated token")
+	}
+}

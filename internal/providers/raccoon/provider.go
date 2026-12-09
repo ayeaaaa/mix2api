@@ -25,6 +25,13 @@ const (
 	// LoginPath redeems a browser authorization code for an account.
 	LoginPath = "/api/web/auth/v1/login_with_authorization_code"
 
+	// UserInfoPath resolves the authoritative account UID and trusted-device
+	// state. IAMConfirmPath is the one-time confirmation for a fresh IAM ticket,
+	// and DeviceBindPath binds this gateway as a trusted desktop device.
+	UserInfoPath   = "/api/web/auth/v1/user_info"
+	IAMConfirmPath = "/api/web/auth/v1/iam/confirm"
+	DeviceBindPath = "/api/web/auth/v1/devices_current_bind"
+
 	// OAuthTTLSeconds, OAUTHMaxSessions, state bytes, and session-id bytes
 	// match v1's loopback OAuth table.
 	OAuthTTLSeconds  = 300

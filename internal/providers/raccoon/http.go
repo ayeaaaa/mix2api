@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -65,6 +66,10 @@ type APIError struct {
 	Kind    ErrorKind
 	Status  int
 	Message string
+	// Code is the upstream business code when the response carried one (for
+	// example the trusted-device 100002 "already bound" signal). It is never a
+	// credential.
+	Code string
 
 	// Egress marks a failure charged to the proxy egress rather than the
 	// account: a transport error or a 502/503/504.
@@ -365,8 +370,45 @@ func newAPIError(status int, body []byte, redactValues ...string) *APIError {
 		Kind:    kind,
 		Status:  status,
 		Message: errorMessage(body, redactValues...),
+		Code:    errorCode(body),
 		Egress:  status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout,
 	}
+}
+
+// errorCode extracts a non-zero upstream business code for callers that need
+// to distinguish protocol states (for example 100002 already-bound). It never
+// returns message text, so it cannot leak a credential.
+func errorCode(body []byte) string {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return ""
+	}
+	if data, ok := payload["data"].(map[string]any); ok {
+		if code := errorCodeValue(data); code != "" {
+			return code
+		}
+	}
+	return errorCodeValue(payload)
+}
+
+func errorCodeValue(payload map[string]any) string {
+	for _, key := range []string{"code", "error_code"} {
+		raw, ok := payload[key]
+		if !ok || zeroErrorCode(raw) {
+			continue
+		}
+		switch value := raw.(type) {
+		case string:
+			return strings.TrimSpace(value)
+		case json.Number:
+			return value.String()
+		case float64:
+			return strconv.FormatFloat(value, 'f', -1, 64)
+		default:
+			return fmt.Sprint(value)
+		}
+	}
+	return ""
 }
 
 // errorMessage extracts the most useful upstream message and redacts it. It

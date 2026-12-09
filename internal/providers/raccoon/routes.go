@@ -3,6 +3,7 @@ package raccoon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -230,6 +231,35 @@ func payloadText(value any) string {
 	return strings.TrimSpace(pointsText(value))
 }
 
+// readImportValue accepts the paste import's JSON object or bare JSON string.
+// Other admin routes keep the stricter object-only reader.
+func readImportValue(w http.ResponseWriter, r *http.Request) (any, *adminError) {
+	if r == nil || r.Body == nil {
+		return map[string]any{}, nil
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdminBodyBytes))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		if errors.Is(err, io.EOF) {
+			return map[string]any{}, nil
+		}
+		return nil, badRequest("invalid JSON body")
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return nil, badRequest("invalid JSON body")
+	}
+	switch value.(type) {
+	case nil:
+		return map[string]any{}, nil
+	case map[string]any, string:
+		return value, nil
+	default:
+		return nil, badRequest("expected a JSON object")
+	}
+}
+
 func forceFromQuery(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -283,6 +313,7 @@ func (p *Provider) Routes() []providers.Route {
 		{Method: http.MethodPost, Path: "/raccoon/accounts/note", Auth: panel, Handler: p.handleAccountAction("note")},
 		{Method: http.MethodPost, Path: "/raccoon/accounts/tasks", Auth: panel, Handler: p.handleAccountAction("tasks")},
 		{Method: http.MethodPost, Path: "/raccoon/accounts/test", Auth: panel, Handler: p.handleAccountAction("test")},
+		{Method: http.MethodPost, Path: "/raccoon/accounts/bind-device", Auth: panel, Handler: p.handleBindDevice},
 		{Method: http.MethodPost, Path: "/raccoon/accounts/grant-desktop", Auth: panel, Handler: p.handleAccountAction("grant-desktop")},
 		{Method: http.MethodPost, Path: "/raccoon/accounts/grant-mobile", Auth: panel, Handler: p.handleAccountAction("grant-mobile")},
 		{Method: http.MethodPost, Path: "/raccoon/accounts/daily-active", Auth: panel, Handler: p.handleAccountAction("daily-active")},
@@ -324,32 +355,17 @@ func (p *Provider) handleAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Provider) handleImport(w http.ResponseWriter, r *http.Request) {
-	payload, failure := readAdminPayload(w, r)
+	value, failure := readImportValue(w, r)
 	if failure != nil {
 		writeAdminError(w, failure)
 		return
 	}
-	authPayload := payload
-	if nested, ok := payload["auth"].(map[string]any); ok {
-		authPayload = nested
-	}
-	auth, failure := authFromPayload(authPayload, p.nowTime())
+	result, failure := p.importCredentials(r.Context(), value)
 	if failure != nil {
 		writeAdminError(w, failure)
 		return
 	}
-	account, err := p.saveAndEnable(auth)
-	if err != nil {
-		writeAdminError(w, importAdminError(err))
-		return
-	}
-	view := account.View()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"uid":     view.UID,
-		"account": view,
-		"enabled": true,
-	})
+	writeJSON(w, http.StatusOK, result)
 }
 
 // saveAndEnable imports/replaces the account and enables the realm as one pool
@@ -500,6 +516,168 @@ func (p *Provider) handleAccountAction(action string) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
+}
+
+func (p *Provider) handleBindDevice(w http.ResponseWriter, r *http.Request) {
+	payload, failure := readAdminPayload(w, r)
+	if failure != nil {
+		writeAdminError(w, failure)
+		return
+	}
+	uid := payloadText(payload["uid"])
+	if uid == "" {
+		writeAdminError(w, badRequest("uid required"))
+		return
+	}
+	result, failure := p.bindDevice(r.Context(), uid)
+	if failure != nil {
+		writeAdminError(w, failure)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (p *Provider) bindDevice(ctx context.Context, uid string) (map[string]any, *adminError) {
+	account := p.pool.Get(uid)
+	if account == nil {
+		return nil, &adminError{
+			Status: http.StatusNotFound, Type: "invalid_request_error", Message: "account not found",
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if manager := p.pool.TokenManager(); manager != nil {
+		if err := manager.Ensure(ctx, account); err != nil {
+			failure := adminErrorFrom(err)
+			if IsAuthError(err) {
+				failure.Status = http.StatusUnauthorized
+			}
+			return nil, failure
+		}
+	}
+	boundID, err := p.bindTrustedDevice(ctx, account)
+	if err != nil {
+		failure := adminErrorFrom(err)
+		if IsAuthError(err) {
+			failure.Status = http.StatusUnauthorized
+		}
+		return nil, failure
+	}
+	view := account.View()
+	message := "可信设备绑定成功"
+	if boundID == "" {
+		message = "该会话已绑定可信设备"
+	}
+	return map[string]any{
+		"ok":           true,
+		"uid":          view.UID,
+		"device_id":    boundID,
+		"device_bound": "bound",
+		"message":      message,
+	}, nil
+}
+
+// bindTrustedDevice binds this gateway as a desktop device. Upstream 100002
+// means the session already owns a trusted device; that is success, not an
+// error, and is recorded locally so the panel stops prompting.
+func (p *Provider) bindTrustedDevice(ctx context.Context, account *Account) (string, error) {
+	if account == nil {
+		return "", ErrAccountNotFound
+	}
+	account.mu.Lock()
+	token := cleanToken(account.Auth.AccessToken)
+	uid := strings.TrimSpace(account.Auth.UID)
+	if uid == "" {
+		uid = strings.TrimSpace(account.State.UID)
+	}
+	deviceID := strings.TrimSpace(account.Auth.ClientDeviceID)
+	account.mu.Unlock()
+
+	if token == "" {
+		return "", &APIError{Kind: KindAuth, Message: "account has no access_token"}
+	}
+	if deviceID == "" {
+		deviceID = newClientDeviceID()
+	}
+	client := p.currentHTTPClient()
+	if client == nil {
+		return "", errors.New("raccoon: http client is not configured")
+	}
+
+	headers := http.Header{"Accept": {"application/json"}}
+	headers.Set("Content-Type", "application/json")
+	headers.Set("Authorization", "Bearer "+token)
+	headers.Set("x-client-name", "@raccoon/office-desktop")
+	headers.Set("x-client-channel", "official")
+	headers.Set("X-Client-Platform", "desktop-windows")
+	headers.Set("X-Client-Device-ID", deviceID)
+	headers.Set("X-Client-Version", "v1.1.0")
+
+	body, err := json.Marshal(map[string]any{
+		"client_device_id_source": "unknown",
+		"client_device_id":        deviceID,
+		"client_platform":         "desktop-windows",
+		"client_version":          "v1.1.0",
+		"device_name":             deviceNameForUID(uid),
+		"os":                      "windows",
+		"os_version":              "10.0.19045",
+		"application":             "desktop",
+		"push_permission":         "unknown",
+	})
+	if err != nil {
+		return "", errors.New("raccoon: cannot build device bind request")
+	}
+	payload, err := client.DoJSON(
+		ctx, http.MethodPost, DeviceBindPath, headers, body, account.ProxyURL(), token,
+	)
+	if err != nil {
+		if deviceAlreadyBound(err) {
+			_ = account.markDeviceBound(deviceID, formatWireTime(p.nowTime()))
+			return "", nil
+		}
+		return "", err
+	}
+	boundID := ""
+	if data, ok := payload["data"].(map[string]any); ok {
+		boundID = strings.TrimSpace(pointsText(data["device_id"]))
+	}
+	if boundID == "" {
+		boundID = strings.TrimSpace(pointsText(payload["device_id"]))
+	}
+	if err := account.markDeviceBound(deviceID, formatWireTime(p.nowTime())); err != nil {
+		return "", err
+	}
+	return boundID, nil
+}
+
+func deviceAlreadyBound(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil {
+		return false
+	}
+	if strings.TrimSpace(apiErr.Code) == "100002" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(apiErr.Message), "100002")
+}
+
+func newClientDeviceID() string {
+	raw, err := randomHex(16)
+	if err != nil || len(raw) < 32 {
+		return "desktop-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	return raw[0:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
+}
+
+func deviceNameForUID(uid string) string {
+	sum := sha256.Sum256([]byte("device-name|" + uid))
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789"
+	out := make([]byte, 7)
+	for index := range out {
+		out[index] = alphabet[int(sum[index])%len(alphabet)]
+	}
+	return "DESKTOP-" + string(out)
 }
 
 func (p *Provider) testAccount(ctx context.Context, uid string) (map[string]any, *adminError) {
