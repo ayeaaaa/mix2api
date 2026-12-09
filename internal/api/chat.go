@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -923,14 +924,32 @@ func writeSSEError(writer *sseWriter, err error) {
 	if message == "" {
 		message = "upstream stream error"
 	}
-	payload, encodeErr := marshalJSON(map[string]any{
-		"error": map[string]any{
-			"message": message,
-			"type":    "upstream_error",
-			"param":   nil,
-			"code":    "upstream_stream_error",
-		},
-	})
+	code := strings.TrimSpace(failure.Code)
+	errorType := "upstream_error"
+	if code != "" {
+		code = strings.TrimSpace(failure.Code)
+		if provided := strings.TrimSpace(failure.Type); provided != "" {
+			errorType = provided
+		}
+	} else {
+		code = "upstream_stream_error"
+	}
+	body := map[string]any{
+		"message": message,
+		"type":    errorType,
+		"param":   nil,
+		"code":    code,
+	}
+	var retry providers.RetryMetadata
+	if errors.As(err, &retry) {
+		if delay := retry.RetryDelay(); delay > 0 {
+			body["retry_after"] = int64(math.Ceil(delay.Seconds()))
+		}
+		if reset := retry.RetryReset(); !reset.IsZero() {
+			body["reset_at"] = reset.UTC().Format(time.RFC3339)
+		}
+	}
+	payload, encodeErr := marshalJSON(map[string]any{"error": body})
 	if encodeErr != nil {
 		payload = []byte(`{"error":{"message":"upstream stream error","type":"upstream_error","code":"upstream_stream_error"}}`)
 	}

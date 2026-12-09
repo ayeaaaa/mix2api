@@ -877,6 +877,16 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 	})
 }
 
+// softCooldown returns the effective bounded soft-failure window. A zero
+// operator setting means the failure is recorded without a cooldown.
+func (p *Pool) softCooldown() time.Duration {
+	cooldowns := p.cooldownConfig()
+	if cooldowns.soft <= 0 {
+		return 0
+	}
+	return time.Duration(cooldowns.soft * float64(time.Second))
+}
+
 // cooldownConfig snapshots the operator-configured cooldown parameters under
 // the pool lock. soft/err of 0 mean "record the failure, cool nothing".
 type cooldownParameters struct {

@@ -35,6 +35,9 @@ func TestCodeArtsStreamRejected(t *testing.T) {
 		if accounts["u1"].activeConcurrent != 0 {
 			t.Fatalf("slot leak after first-frame rejection: %d", accounts["u1"].activeConcurrent)
 		}
+		if accounts["u1"].State.CoolUntil != 0 {
+			t.Fatalf("first-frame rejection cooled the account: %v", accounts["u1"].State.CoolUntil)
+		}
 	})
 
 	t.Run("mid stream becomes retryable 429", func(t *testing.T) {
@@ -72,6 +75,12 @@ func TestCodeArtsStreamRejected(t *testing.T) {
 		}
 		if accounts["u1"].activeConcurrent != 0 {
 			t.Fatalf("slot leak after mid-stream rejection: %d", accounts["u1"].activeConcurrent)
+		}
+		if accounts["u1"].State.CoolUntil == 0 {
+			t.Fatal("mid-stream rejection did not record a soft cooldown")
+		}
+		if apiErr.RetryAfter <= 0 || apiErr.ResetAt.IsZero() {
+			t.Fatalf("mid-stream retry metadata = %v/%v", apiErr.RetryAfter, apiErr.ResetAt)
 		}
 		if _, err := stream.Next(); !errors.Is(err, io.EOF) {
 			t.Fatalf("Next after rejection = %v, want io.EOF", err)

@@ -229,6 +229,7 @@ func (s *CodeArtsStream) Next() ([]byte, error) {
 			continue
 		}
 		if embeddedErr := embeddedChatErrorInStream(data, s.currentAuth()); embeddedErr != nil {
+			s.recordInStreamRejection(embeddedErr)
 			_ = s.Close()
 			return nil, embeddedErr
 		}
@@ -521,6 +522,28 @@ func (s *CodeArtsStream) mapReadError(err error) error {
 
 // abort closes the transport without releasing the account slot. It is used
 // before a stream is returned; the caller still owns the slot.
+// recordInStreamRejection applies the bounded soft cooldown v1 requires when
+// the upstream accepts the request and then rejects it mid-stream. The account
+// is cooled, not disabled, and the error carries the same retry window for the
+// terminal SSE frame.
+func (s *CodeArtsStream) recordInStreamRejection(err error) {
+	if s == nil || s.pool == nil || s.account == nil {
+		return
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil || apiErr.Code != "UPSTREAM_STREAM_REJECTED" {
+		return
+	}
+	cooldown := s.pool.softCooldown()
+	if apiErr.RetryAfter <= 0 {
+		apiErr.RetryAfter = cooldown
+	}
+	if apiErr.ResetAt.IsZero() && cooldown > 0 {
+		apiErr.ResetAt = time.Now().Add(cooldown)
+	}
+	_ = s.pool.NoteError(s.account, apiErr.SafeMessage(), true, false)
+}
+
 func (s *CodeArtsStream) abort() {
 	if s == nil {
 		return
