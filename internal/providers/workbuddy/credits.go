@@ -1164,6 +1164,12 @@ func (p *Provider) creditHeaders(state creditAccountState) http.Header {
 	headers.Set("X-Requested-With", "XMLHttpRequest")
 	headers.Set("X-Client-Platform", "web")
 	headers.Set("User-Agent", "WorkBuddy/"+p.DesktopVersion())
+	if normalizeProduct(state.product) == productDesktop {
+		// The billing endpoint already pins X-Client-Platform=web; add the
+		// desktop capture's version/product pair without changing that value.
+		headers.Set("X-Client-Version", desktopVersionWithVersions(p.realm, p.Config().IdentityVersions))
+		headers.Set("X-Client-Product", desktopClientProduct(p.realm))
+	}
 	headers.Set("Origin", origin)
 	headers.Set("Referer", origin+"/")
 	headers.Set("Authorization", "Bearer "+state.token)

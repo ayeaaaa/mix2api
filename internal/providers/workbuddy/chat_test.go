@@ -237,6 +237,7 @@ func boolPointer(value bool) *bool { return &value }
 // ---------------------------------------------------------------------------
 
 func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "intl-1", realmIntl, map[string]any{
 		"product":  productDesktop,
@@ -273,7 +274,10 @@ func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
 	checks := map[string]string{
 		"Authorization":       "Bearer access-intl-1",
 		"X-Domain":            "www.workbuddy.ai",
-		"User-Agent":          "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0",
+		"User-Agent":          "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
+		"X-Client-Version":    "5.11.7",
+		"X-Client-Platform":   "linux",
+		"X-Client-Product":    "workbuddy-ai",
 		"Origin":              "https://www.workbuddy.ai",
 		"Referer":             "https://www.workbuddy.ai/",
 		"X-CodeBuddy-Request": "1",
@@ -329,7 +333,50 @@ func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
 	}
 }
 
+func TestChatClientHeadersStoredVersionOverride(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "intl-ovr", realmIntl, map[string]any{
+		"product": productDesktop,
+	})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"identity_versions": map[string]any{
+			"desktop_intl": "9.9.9",
+			"desktop_cli":  "3.0.0",
+		},
+	})
+	fake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	server := newChatTestServer(t, fake)
+	provider.chatBaseURL = server.URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+
+	calls := fake.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("chat calls = %d, want 1", len(calls))
+	}
+	headers := calls[0].Header
+	for name, want := range map[string]string{
+		"User-Agent":        "WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/3.0.0",
+		"X-Client-Version":  "9.9.9",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "workbuddy-ai",
+	} {
+		if got := headers.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestChatCNHeadersDeviceTokenAPIKeyAndEnterprise(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	dir := t.TempDir()
 	writePoolSettings(t, dir, map[string]any{
 		"upstream": map[string]any{"device_token": "cn-device-secret"},
@@ -387,6 +434,15 @@ func TestChatCNHeadersDeviceTokenAPIKeyAndEnterprise(t *testing.T) {
 	if got := headers.Get("Accept-Language"); got != "zh-CN" {
 		t.Fatalf("Accept-Language = %q", got)
 	}
+	for name, want := range map[string]string{
+		"X-Client-Version":  "5.8.3",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "WorkBuddy",
+	} {
+		if got := headers.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
 }
 
 func TestChatCLIGzipBodyDropsAndCacheRetention(t *testing.T) {
@@ -421,7 +477,7 @@ func TestChatCLIGzipBodyDropsAndCacheRetention(t *testing.T) {
 	if got := headers.Get("Content-Encoding"); got != "gzip" {
 		t.Fatalf("Content-Encoding = %q", got)
 	}
-	for _, forbidden := range []string{"Origin", "Referer", "X-CodeBuddy-Request", "Accept-Language", "X-Requested-With"} {
+	for _, forbidden := range []string{"Origin", "Referer", "X-CodeBuddy-Request", "Accept-Language", "X-Requested-With", "X-Client-Version", "X-Client-Platform", "X-Client-Product"} {
 		if got := headers.Get(forbidden); got != "" {
 			t.Fatalf("CLI request sent %s = %q", forbidden, got)
 		}

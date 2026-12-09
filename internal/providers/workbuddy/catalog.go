@@ -889,6 +889,7 @@ func (p *Provider) catalogDesktopFilePath() string {
 type catalogAccountSnapshot struct {
 	UID         string
 	AccessToken string
+	Product     string
 	APIKey      bool
 	ProxyURL    string
 	Account     *Account
@@ -918,6 +919,7 @@ func (p *Provider) representativeCatalogAccounts() []catalogAccountSnapshot {
 		snapshots = append(snapshots, catalogAccountSnapshot{
 			UID:         strings.TrimSpace(auth.UID),
 			AccessToken: strings.TrimSpace(auth.AccessToken),
+			Product:     normalizeProduct(auth.Product),
 			APIKey:      auth.APIKey || IsAPIKeyToken(auth.AccessToken),
 			ProxyURL:    strings.TrimSpace(auth.ProxyURL),
 			Account:     account,
@@ -984,6 +986,10 @@ func (p *Provider) catalogHeaders(account catalogAccountSnapshot, ua string) htt
 	headers.Set("Authorization", "Bearer "+account.AccessToken)
 	// v1 writes X-User-Id unconditionally, including an empty uid.
 	headers.Set("X-User-Id", account.UID)
+	if normalizeProduct(account.Product) == productDesktop {
+		versions := p.Config().IdentityVersions
+		mergeHeaders(headers, desktopClientHeadersWithVersions(p.realm, versions))
+	}
 	if account.APIKey {
 		// A static API key must send both auth headers. Authorization alone
 		// made the endpoint omit four models while still answering HTTP 200.

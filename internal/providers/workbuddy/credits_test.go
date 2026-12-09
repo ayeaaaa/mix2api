@@ -46,6 +46,8 @@ type creditsTestCall struct {
 	UserID         string
 	APIKey         string
 	ClientPlatform string
+	ClientVersion  string
+	ClientProduct  string
 	DeviceToken    string
 	MachineID      string
 	SessionID      string
@@ -68,6 +70,8 @@ func (s *creditsTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		UserID:         r.Header.Get("X-User-Id"),
 		APIKey:         r.Header.Get("X-API-Key"),
 		ClientPlatform: r.Header.Get("X-Client-Platform"),
+		ClientVersion:  r.Header.Get("X-Client-Version"),
+		ClientProduct:  r.Header.Get("X-Client-Product"),
 		DeviceToken:    r.Header.Get("X-Device-Token"),
 		MachineID:      r.Header.Get("X-Machine-ID"),
 		SessionID:      r.Header.Get("X-Session-ID"),
@@ -527,6 +531,9 @@ func TestCreditsCNRefreshPersistsTierAndUsage(t *testing.T) {
 		if call.UserID != "cn-a" || call.ClientPlatform != "web" {
 			t.Fatalf("billing headers = %+v", call)
 		}
+		if call.ClientVersion != "5.8.3" || call.ClientProduct != "WorkBuddy" {
+			t.Fatalf("CN X-Client headers = %q/%q", call.ClientVersion, call.ClientProduct)
+		}
 		if call.DeviceToken != "device-secret-value" {
 			t.Fatalf("X-Device-Token = %q", call.DeviceToken)
 		}
@@ -821,6 +828,11 @@ func TestCreditsEnterpriseAPIKeyAndIntlFixtures(t *testing.T) {
 		}
 		if calls[0].DeviceToken != "" {
 			t.Fatalf("intl request carried X-Device-Token: %q", calls[0].DeviceToken)
+		}
+		if calls[0].ClientVersion != "5.11.7" || calls[0].ClientProduct != "workbuddy-ai" ||
+			calls[0].ClientPlatform != "web" {
+			t.Fatalf("intl X-Client headers = %q/%q/%q",
+				calls[0].ClientVersion, calls[0].ClientProduct, calls[0].ClientPlatform)
 		}
 		if calls[0].MachineID != creditDerivedID("intl-a", "machine") ||
 			calls[0].SessionID != creditDerivedID("intl-a", "session") {

@@ -21,13 +21,14 @@ import (
 
 // Verified default versions. These are the values pinned by v1's captures and
 // unpacked official packages; panel overrides change only the emitted strings.
-// The CLI/SDK/Node trio follows the official CodeBuddy CLI 2.185.0 package
-// (openai 7.39.0, bundled Node v22.23.3); desktop and VSCode keep their
-// captured 5.9.4 / 4.12.39997873 values.
+// The desktop pair follows the 5.11.7 international capture (bundled CLI
+// 2.176.0); CN keeps its 5.8.3 app version. The CLI/SDK/Node trio follows the
+// official CodeBuddy CLI 2.185.0 package (openai 7.39.0, bundled Node
+// v22.23.3); VSCode keeps its captured 4.12.39997873 values.
 const (
-	defaultDesktopVersionIntl = "5.9.4"
+	defaultDesktopVersionIntl = "5.11.7"
 	defaultDesktopVersionCN   = "5.8.3"
-	defaultDesktopCLI         = "2.165.0"
+	defaultDesktopCLI         = "2.176.0"
 	defaultVSCodeProduct      = "4.12.39997873"
 	defaultVSCodeIDE          = "1.119.0"
 	defaultCLI                = "2.185.0"
@@ -354,6 +355,49 @@ func desktopUAWithVersions(realm string, versions Versions) string {
 	}
 	return fmt.Sprintf("WorkBuddy/%s %s/%s CLI/%s",
 		appVersion, product, appVersion, versions.DesktopCLI)
+}
+
+// desktopClientProduct is the X-Client-Product value for a desktop identity.
+// The CN and international desktop builds use different application names.
+func desktopClientProduct(realm string) string {
+	if realmOrDefault(realm) == realmCN {
+		return "WorkBuddy"
+	}
+	return "workbuddy-ai"
+}
+
+// desktopClientPlatform is the lowercase OS token the official desktop client
+// sends in X-Client-Platform. identityOS already normalizes the runtime and the
+// WB_IDENTITY_OS override; map its names to the client's wire vocabulary.
+func desktopClientPlatform() string {
+	name := strings.ToLower(strings.TrimSpace(identityOS()))
+	switch name {
+	case "macos", "darwin":
+		return "darwin"
+	case "windows", "win32":
+		return "windows"
+	case "":
+		return "linux"
+	default:
+		return name
+	}
+}
+
+// desktopClientHeadersWithVersions returns the X-Client-* trio shared by CN and
+// international desktop captures. Empty version overrides fall back to the
+// verified defaults.
+func desktopClientHeadersWithVersions(realm string, versions Versions) http.Header {
+	headers := http.Header{}
+	setHeaders(headers, map[string]string{
+		"X-Client-Version":  desktopVersionWithVersions(realm, versions),
+		"X-Client-Platform": desktopClientPlatform(),
+		"X-Client-Product":  desktopClientProduct(realm),
+	})
+	return headers
+}
+
+func desktopClientHeaders(realm string) http.Header {
+	return desktopClientHeadersWithVersions(realm, Versions{})
 }
 
 func vscodeIDEVersion() string {
@@ -761,6 +805,7 @@ func buildIdentityHeaders(options IdentityOptions) http.Header {
 			"X-Conversation-Message-ID": messageID,
 			"X-Request-ID":              messageID,
 		})
+		mergeHeaders(headers, desktopClientHeadersWithVersions(realm, versions))
 		if desktopChatCompatEnabled() {
 			mergeHeaders(headers, traceHeaders(true))
 			sdkHeaders := cliStainlessHeaders(versions)

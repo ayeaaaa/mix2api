@@ -480,6 +480,7 @@ func catalogEntryIDs(entries []catalogEntry) []string {
 // ---------------------------------------------------------------------------
 
 func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	provider, pool := providerWithAccount(t, realmIntl)
 	ids := []string{"deepseek-v4.1-flash", "hy3", "glm-5.3-flash", "grok-4.7", "kimi-k3"}
 	meta := map[string]map[string]any{
@@ -542,8 +543,17 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 	if got := header.Get("Referer"); got != "https://www.workbuddy.ai/" {
 		t.Fatalf("Referer = %q", got)
 	}
-	if got := header.Get("User-Agent"); !strings.Contains(got, "workbuddy-ai/5.9.4") {
+	if got := header.Get("User-Agent"); !strings.Contains(got, "workbuddy-ai/5.11.7") {
 		t.Fatalf("User-Agent = %q", got)
+	}
+	for name, want := range map[string]string{
+		"X-Client-Version":  "5.11.7",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "workbuddy-ai",
+	} {
+		if got := header.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
 	}
 	if got := header.Get("X-API-Key"); got != "" {
 		t.Fatalf("OAuth account must not send X-API-Key: %q", got)
@@ -665,6 +675,7 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 }
 
 func TestCatalogAPIKeyHeadersProxyAndCNOrigin(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	settings := map[string]any{
 		"proxy_slots": []any{
 			map[string]any{"id": "slot-1", "url": "http://127.0.0.1:18080", "enabled": true},
@@ -703,6 +714,15 @@ func TestCatalogAPIKeyHeadersProxyAndCNOrigin(t *testing.T) {
 	}
 	if got := call.Header.Get("User-Agent"); !strings.Contains(got, "WorkBuddy/5.8.3") {
 		t.Fatalf("CN User-Agent = %q", got)
+	}
+	for name, want := range map[string]string{
+		"X-Client-Version":  "5.8.3",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "WorkBuddy",
+	} {
+		if got := call.Header.Get(name); got != want {
+			t.Fatalf("CN %s = %q, want %q", name, got, want)
+		}
 	}
 	if call.ProxyURL != "http://127.0.0.1:18080" {
 		t.Fatalf("proxy = %q, want slot-1 URL", call.ProxyURL)
