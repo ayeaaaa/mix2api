@@ -23,6 +23,10 @@ const (
 	rollupMeta   = "rollup_meta"
 	rollupPosKey = "position"
 	rollupVerKey = "schema"
+	// rollupPriceKey records the pricing/estimate fingerprint the materialized
+	// cost_cny values were built with. A mismatch rebuilds the table so a
+	// CodeArts estimate toggle (or a price change) reprices historical rows.
+	rollupPriceKey = "pricing"
 )
 
 // Rollup is a persistent daily/account/model/key aggregate for analytics. It
@@ -126,6 +130,7 @@ func (r *Rollup) openLocked() (*sql.DB, error) {
 			return nil, schemaErr
 		}
 		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey)
+		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPriceKey)
 	}
 	if _, err := db.Exec(`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, rollupVerKey, fmt.Sprint(rollupSchema)); err != nil {
 		_ = db.Close()
@@ -188,8 +193,36 @@ func (r *Rollup) Analytics(ctx context.Context, service *Service, realm string, 
 	return all, offset, true
 }
 
+// ensurePricingLocked rebuilds the materialized table when the pricing inputs
+// or the CodeArts estimate switch changed. cost_cny is folded at scan time, so
+// a stale fingerprint would keep old prices (and old zero-cost CodeArts rows)
+// alive even though every JSON checkpoint was invalidated.
+func (r *Rollup) ensurePricingLocked(service *Service, db *sql.DB) bool {
+	current := service.pricingFingerprint()
+	var stored string
+	err := db.QueryRow(`SELECT value FROM `+rollupMeta+` WHERE key = ?`, rollupPriceKey).Scan(&stored)
+	if err == nil && stored == current {
+		return true
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if _, err := db.Exec(`DELETE FROM ` + rollupTable); err != nil {
+		return false
+	}
+	if _, err := db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey); err != nil {
+		return false
+	}
+	_, err = db.Exec(`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		rollupPriceKey, current)
+	return err == nil
+}
+
 // ensureLocked advances the table to the current log tail. The caller holds mu.
 func (r *Rollup) ensureLocked(ctx context.Context, service *Service, db *sql.DB) (int64, bool) {
+	if !r.ensurePricingLocked(service, db) {
+		return 0, false
+	}
 	logPath := service.Store.Paths.Log
 	offset := r.positionLocked(db, logPath)
 	info, err := os.Stat(logPath)

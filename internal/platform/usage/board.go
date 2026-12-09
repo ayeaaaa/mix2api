@@ -15,8 +15,9 @@ func (s *Service) Board(ctx context.Context, opts BoardOptions) (map[string]any,
 	}
 	window := ParseRange(opts.Range, opts.Since, opts.Until)
 	realm := boardRealm(opts.Realm)
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", realm,
-		boundKey(window.Since), boundKey(window.Until), CacheFingerprint(s.statsAliasesFingerprint()))
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s|%s", realm,
+		boundKey(window.Since), boundKey(window.Until),
+		CacheFingerprint(s.statsAliasesFingerprint()), CacheFingerprint(s.pricingFingerprint()))
 	if value, _, ok := s.resultGet("board", cacheKey); ok {
 		return value.(map[string]any), nil
 	}

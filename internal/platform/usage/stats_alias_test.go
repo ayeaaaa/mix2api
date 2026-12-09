@@ -133,10 +133,48 @@ func TestStatsAliasNormalizeEdges(t *testing.T) {
 	}
 }
 
-func TestStatsAliasChangeInvalidatesCachedAggregates(t *testing.T) {
+func TestStatsAliasByAccountModels(t *testing.T) {
+	now := float64(time.Now().Unix())
+	env := newTestEnv(t, []map[string]any{
+		row(now, "deepseek-v4.1-flash-1017", "codearts", "a", 10, 1, nil),
+		row(now, "deepseek-v4.1-flash", "cn", "a", 20, 2, nil),
+	})
 	t.Setenv("WB_USAGE_CACHE", "1")
+	table := map[string]string{}
+	service := env.service()
+	service.StatsModelAliasesFunc = func() map[string]string { return table }
+
+	payload, err := service.ByAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := payload["accounts"].([]map[string]any)[0]["models"].([][]any)
+	if len(models) != 2 {
+		t.Fatalf("raw by-account models = %+v", models)
+	}
+	entries := env.Cache.Entries("by_account")
+	if len(entries) == 0 || entries[0]["stats_fp"] == "" {
+		t.Fatalf("by-account checkpoint missing stats_fp: %#v", entries)
+	}
+
+	table["deepseek-v4.1-flash-1017"] = "deepseek-v4.1-flash"
+	payload, err = service.ByAccount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	models = payload["accounts"].([]map[string]any)[0]["models"].([][]any)
+	if len(models) != 1 || models[0][0] != "deepseek-v4.1-flash" || mustNumber(t, models[0][1]) != 2 {
+		t.Fatalf("aliased by-account models = %+v", models)
+	}
+}
+
+func TestStatsAliasChangeInvalidatesCachedAggregates(t *testing.T) {
 	now := float64(time.Now().Unix())
 	env := newTestEnv(t, aliasTestRows(now))
+	// newTestEnv disables the cache; re-enable it after the fixture so the
+	// persistent checkpoint/adoption path is exercised, not just the
+	// in-memory result-cache key.
+	t.Setenv("WB_USAGE_CACHE", "1")
 	table := map[string]string{}
 	service := env.service()
 	service.StatsModelAliasesFunc = func() map[string]string { return table }
@@ -147,6 +185,13 @@ func TestStatsAliasChangeInvalidatesCachedAggregates(t *testing.T) {
 	}
 	if requests := analyticsModelRequests(t, before); requests["deepseek-v4.1-flash-1017"] != 1 {
 		t.Fatalf("pre-alias analytics = %+v", requests)
+	}
+	entries := env.Cache.Entries("analytics")
+	if len(entries) == 0 {
+		t.Fatal("cache-enabled analytics did not write a checkpoint")
+	}
+	if entries[0]["stats_fp"] == "" {
+		t.Fatalf("checkpoint missing stats_fp: %#v", entries[0])
 	}
 
 	table["deepseek-v4.1-flash-1017"] = "deepseek-v4.1-flash"

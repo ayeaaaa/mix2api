@@ -307,8 +307,8 @@ func (s *Service) Analytics(ctx context.Context, opts AnalyticsOptions) (map[str
 	window := ParseRange(opts.Range, opts.Since, opts.Until)
 	realm := scopeRealm(opts.Realm)
 	aliases := s.statsAliasTable()
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until),
-		CacheFingerprint(statsAliasesFingerprint(aliases)))
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until),
+		CacheFingerprint(statsAliasesFingerprint(aliases)), CacheFingerprint(s.pricingFingerprint()))
 	if value, _, ok := s.resultGet("analytics", cacheKey); ok {
 		return value.(map[string]any), nil
 	}

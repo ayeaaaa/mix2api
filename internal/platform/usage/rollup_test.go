@@ -3,6 +3,8 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -105,5 +107,132 @@ func TestRollupAnalyticsScopedAndIncremental(t *testing.T) {
 	summary = mustMap(t, mustMap(t, payload["summary"])["window"])
 	if mustNumber(t, summary["requests"]) != 2 || mustNumber(t, summary["total_tokens"]) != 143 {
 		t.Fatalf("incremental rollup summary = %+v", summary)
+	}
+}
+
+func rollupModelRequests(t *testing.T, payload map[string]any) map[string]int64 {
+	t.Helper()
+	out := map[string]int64{}
+	for _, item := range payload["models"].([]map[string]any) {
+		out[item["model"].(string)] = item["all_time"].(AnalyticsStat).Requests
+	}
+	return out
+}
+
+func TestRollupAnalyticsAppliesStatsAliases(t *testing.T) {
+	now := time.Now()
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Unix()), "deepseek-v4.1-flash-1017", "codearts", "a", 100, 10, map[string]any{"key": "k1"}),
+		row(float64(now.Unix()), "deepseek-v4.1-flash", "cn", "b", 200, 20, map[string]any{"key": "k2"}),
+	})
+	env.Now = now
+	t.Setenv("WB_USAGE_CACHE", "0")
+
+	rollup := NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = rollup.Close() })
+	warm := env.service()
+	warm.Cache = nil
+	warm.Rollup = rollup
+	warm.StatsModelAliases = map[string]string{"deepseek-v4.1-flash-1017": "deepseek-v4.1-flash"}
+
+	payload, err := warm.Analytics(context.Background(), AnalyticsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := rollupModelRequests(t, payload)
+	if requests["deepseek-v4.1-flash"] != 2 {
+		t.Fatalf("rollup alias fold = %+v", requests)
+	}
+	if _, ok := requests["deepseek-v4.1-flash-1017"]; ok {
+		t.Fatalf("rollup returned the raw alias id: %+v", requests)
+	}
+}
+
+func writeEstimateSetting(t *testing.T, accounts string, enabled bool) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"codearts_pricing_estimate": enabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(accounts, "settings.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func analyticsAllTimeCost(t *testing.T, payload map[string]any) float64 {
+	t.Helper()
+	return mustNumber(t, mustMap(t, payload["all_time"])["cost_cny"])
+}
+
+func writeJSONLines(t *testing.T, path string, rows []map[string]any) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := json.NewEncoder(file)
+	for _, row := range rows {
+		if err := encoder.Encode(row); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRollupAnalyticsRepricesWhenEstimateToggles(t *testing.T) {
+	now := time.Now()
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Unix()), "deepseek-v4.1-flash-1017", "codearts", "a", 1000, 500, map[string]any{
+			"key": "k1", "cost_policy": "codearts:unpriced",
+		}),
+	})
+	env.Now = now
+	t.Setenv("WB_USAGE_CACHE", "0")
+	writeEstimateSetting(t, env.Accounts, false)
+	writeJSONLines(t, filepath.Join(env.Usage, "pricing-policies.jsonl"), []map[string]any{
+		{"id": "p-flash", "model": "deepseek-v4.1-flash", "currency": "USD",
+			"unit": 1_000_000, "usd_cny": 7, "first_seen": 1,
+			"flat": map[string]any{"input_cache_miss": 2, "output": 3}},
+	})
+	writeJSONLines(t, filepath.Join(env.Usage, "pricing-timeline.jsonl"), []map[string]any{
+		{"at": 1, "policies": map[string]string{"deepseek-v4.1-flash": "p-flash"}},
+	})
+
+	rollup := NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = rollup.Close() })
+	warm := env.service()
+	warm.Cache = nil
+	warm.Rollup = rollup
+
+	payload, err := warm.Analytics(context.Background(), AnalyticsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost := analyticsAllTimeCost(t, payload); cost != 0 {
+		t.Fatalf("estimate off rollup cost = %v", cost)
+	}
+
+	// Toggle on: the persistent table was materialized with cost 0 and must be
+	// rebuilt, not reused.
+	writeEstimateSetting(t, env.Accounts, true)
+	payload, err = warm.Analytics(context.Background(), AnalyticsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost := analyticsAllTimeCost(t, payload); cost <= 0 {
+		t.Fatalf("estimate on did not reprice rollup rows: %v", cost)
+	}
+
+	// Toggle back off: the estimated cost must disappear again.
+	writeEstimateSetting(t, env.Accounts, false)
+	payload, err = warm.Analytics(context.Background(), AnalyticsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost := analyticsAllTimeCost(t, payload); cost != 0 {
+		t.Fatalf("estimate off did not revert rollup rows: %v", cost)
 	}
 }
