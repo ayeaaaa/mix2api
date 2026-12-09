@@ -3,6 +3,26 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [Unreleased]
+
+### 中文
+
+#### 新增
+
+- 新增可选的 WorkBuddy 历史重复清洗（`history_repetition_scrub_enabled`，默认关闭）：转发上游前折叠 assistant 历史中的短句重复，保留首份，避免 DeepSeek V4.1 Flash 等模型的循环文本在历史中自我强化；不处理 user/tool 消息、代码块、JSON 和工具调用结构。设置页「历史重复清洗」可开关。
+
+### English
+
+#### Added
+
+- Optional WorkBuddy history repetition scrub
+  (`history_repetition_scrub_enabled`, off by default): before forwarding
+  upstream, collapse repeated short sentences in assistant history while
+  keeping the first copy, so loop text from models such as DeepSeek V4.1 Flash
+  cannot self-reinforce through history. User/tool messages, code blocks, JSON,
+  and tool-call structures are left untouched. Editable under Settings →
+  History repetition scrub.
+
 ## [2.12.1] - 2026-12-04
 
 ### 中文

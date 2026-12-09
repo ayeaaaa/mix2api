@@ -3042,6 +3042,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '启用 xhigh/ultra → max 推理档位归一化': 'Normalize xhigh/ultra to max reasoning effort',
     '保存 Claude 兼容': 'Save Claude compatibility',
     'Claude 兼容设置已保存': 'Claude compatibility settings saved',
+    '历史重复清洗': 'History repetition scrub',
+    '启用历史重复清洗': 'Enable history repetition scrub',
+    '保存历史重复清洗': 'Save history repetition scrub',
+    '历史重复清洗已启用': 'History repetition scrub enabled',
+    '历史重复清洗已关闭': 'History repetition scrub disabled',
+    '默认关闭。开启后转发上游前折叠 assistant 历史中的短句重复，避免循环文本自我强化；不处理 user/tool 消息、代码块和工具调用。': 'Off by default. When enabled, collapse repeated short sentences in assistant history before forwarding upstream so loop text cannot self-reinforce; user/tool messages, code blocks, and tool calls are left untouched.',
     '累计积分额度': 'Cumulative credit limit',
     '积分上限': 'Credit cap',
     '开启图片去水印（仅 PNG，本地裁底部纯白）': 'Enable image watermark strip (PNG only, crops bottom white margin locally)',
@@ -3846,6 +3852,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "启用 xhigh/ultra → max 推理档位归一化": "啟用 xhigh/ultra → max 推理檔位正規化",
     "保存 Claude 兼容": "儲存 Claude 相容設定",
     "Claude 兼容设置已保存": "Claude 相容設定已儲存",
+    "历史重复清洗": "歷史重複清洗",
+    "启用历史重复清洗": "啟用歷史重複清洗",
+    "保存历史重复清洗": "儲存歷史重複清洗",
+    "历史重复清洗已启用": "歷史重複清洗已啟用",
+    "历史重复清洗已关闭": "歷史重複清洗已關閉",
+    "默认关闭。开启后转发上游前折叠 assistant 历史中的短句重复，避免循环文本自我强化；不处理 user/tool 消息、代码块和工具调用。": "預設關閉。開啟後轉發上游前折疊 assistant 歷史中的短句重複，避免循環文字自我強化；不處理 user/tool 訊息、程式碼區塊和工具呼叫。",
     "累计积分额度": "累計積分額度",
     "积分上限": "積分上限",
     "开启图片去水印（仅 PNG，本地裁底部纯白）": "啟用圖片去浮水印（僅 PNG，本機裁底部純白）",
@@ -7822,6 +7834,23 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
           <button onclick="saveClaudeCompat(this)">保存 Claude 兼容</button>
           <span id="setClaudeCompatHint" style="font-size:12px;color:var(--dim)"></span>
+        </div>
+      </section>
+
+      <section data-cat="models">
+        <div style="margin-bottom:14px">
+          <h2 style="margin:0">历史重复清洗 <em id="setHistoryScrubState"></em></h2>
+          <div style="font-size:12px;color:var(--dim);margin-top:4px">
+            默认关闭。开启后转发上游前折叠 assistant 历史中的短句重复，避免循环文本自我强化；不处理 user/tool 消息、代码块和工具调用。
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+            <input id="setHistoryScrubEnabled" type="checkbox" style="width:16px;height:16px">
+            启用历史重复清洗
+          </label>
+          <button onclick="saveHistoryScrub(this)">保存历史重复清洗</button>
+          <span id="setHistoryScrubHint" style="font-size:12px;color:var(--dim)"></span>
         </div>
       </section>
 
@@ -18694,6 +18723,13 @@ async function loadSettings(showToast){
         claudeState.textContent = on ? '(已启用)' : '(未启用)';
         claudeState.style.color = on ? 'var(--accent2)' : 'var(--dim)';
       }
+      const historyScrub = document.getElementById('setHistoryScrubEnabled');
+      if(historyScrub) historyScrub.checked = data.history_repetition_scrub_enabled === true;
+      const historyScrubState = document.getElementById('setHistoryScrubState');
+      if(historyScrubState){
+        historyScrubState.textContent = data.history_repetition_scrub_enabled === true ? '(已启用)' : '(未启用)';
+        historyScrubState.style.color = data.history_repetition_scrub_enabled === true ? 'var(--accent2)' : 'var(--dim)';
+      }
       const ipBlacklist = document.getElementById('setIPBlacklist');
       if(ipBlacklist) ipBlacklist.value = (data.ip_blacklist || []).join('\n');
       const trustedProxies = document.getElementById('setTrustedProxies');
@@ -19688,6 +19724,26 @@ async function saveClaudeCompat(btn){
     if(r && r.warning) toast(r.warning, 'warn');
     else toast('Claude 兼容设置已保存', 'ok');
     loadSettings();
+  }catch(e){
+    toast('保存失败: ' + e.message, 'bad');
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function saveHistoryScrub(btn){
+  if(btn) btn.disabled = true;
+  try{
+    const data = await postJSON('/settings/save', {
+      history_repetition_scrub_enabled: !!(document.getElementById('setHistoryScrubEnabled') || {}).checked,
+    });
+    const enabled = data.history_repetition_scrub_enabled === true;
+    const state = document.getElementById('setHistoryScrubState');
+    if(state){
+      state.textContent = enabled ? '(已启用)' : '(未启用)';
+      state.style.color = enabled ? 'var(--accent2)' : 'var(--dim)';
+    }
+    toast(enabled ? '历史重复清洗已启用' : '历史重复清洗已关闭', 'ok');
   }catch(e){
     toast('保存失败: ' + e.message, 'bad');
   }finally{
