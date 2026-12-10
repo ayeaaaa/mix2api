@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,7 +48,7 @@ func TestRollupAnalyticsMatchesColdScan(t *testing.T) {
 	if err := json.Unmarshal(right, &rightValue); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(leftValue, rightValue) {
+	if !jsonEqualApprox(leftValue, rightValue) {
 		t.Fatalf("rollup payload differs from cold scan\ncold=%s\nwarm=%s", left, right)
 	}
 
@@ -66,7 +67,7 @@ func TestRollupAnalyticsMatchesColdScan(t *testing.T) {
 	if err := json.Unmarshal(againJSON, &againValue); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(rightValue, againValue) {
+	if !jsonEqualApprox(rightValue, againValue) {
 		t.Fatalf("second rollup read differs\nfirst=%s\nagain=%s", right, againJSON)
 	}
 }
@@ -234,5 +235,45 @@ func TestRollupAnalyticsRepricesWhenEstimateToggles(t *testing.T) {
 	}
 	if cost := analyticsAllTimeCost(t, payload); cost != 0 {
 		t.Fatalf("estimate off did not revert rollup rows: %v", cost)
+	}
+}
+
+// jsonEqualApprox compares decoded JSON values while allowing for the
+// non-associativity of float addition. Cold scans and rollups may sum the same
+// costs in different group orders, so exact float equality is not meaningful.
+func jsonEqualApprox(left, right any) bool {
+	switch l := left.(type) {
+	case map[string]any:
+		r, ok := right.(map[string]any)
+		if !ok || len(l) != len(r) {
+			return false
+		}
+		for key, value := range l {
+			other, ok := r[key]
+			if !ok || !jsonEqualApprox(value, other) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		r, ok := right.([]any)
+		if !ok || len(l) != len(r) {
+			return false
+		}
+		for i := range l {
+			if !jsonEqualApprox(l[i], r[i]) {
+				return false
+			}
+		}
+		return true
+	case float64:
+		r, ok := right.(float64)
+		if !ok {
+			return false
+		}
+		scale := math.Max(1, math.Max(math.Abs(l), math.Abs(r)))
+		return math.Abs(l-r) <= 1e-9*scale
+	default:
+		return reflect.DeepEqual(left, right)
 	}
 }
