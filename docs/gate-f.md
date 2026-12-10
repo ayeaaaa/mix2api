@@ -499,3 +499,18 @@ Windows SCM gate changed.
 | Security review | evidence | 2026-11-11 | PASS (no reachable vulns; 1 unreachable module finding) |
 | Release owner | ayeaaaa | 2026-11-11 | APPROVED final v2.0.0; accepts real Windows SCM gap |
 | Release owner | ayeaaaa | 2026-11-11 | APPROVED v2.0.2 patch (dashboard total quota + Raccoon daily activity) |
+
+**v2.14.0 addendum:** P4 upstream v2.5.0 parity adds Raccoon media/auth/protocol,
+agentic search, identity headers, MCP preflight, stats/pricing/usage filters,
+cross-exit fallback, image-format conversion, CodeArts guards, and catalog/
+settings hardening. All new capabilities are opt-in or default to existing
+behavior. `make check` and `make race` pass; the release workflow verify,
+container, and publish jobs pass. Local 58788 and US deployments are healthy on
+`v2.14.0` with 52/40 accounts and schedulers enabled; local real-account chat
+smoke passed. Raccoon media remains off, so real media smoke was not run; the
+official image has no ImageMagick/ffmpeg, so non-BMP format conversion fails
+closed with 415 unless the host installs a converter. Remote chat was not
+exercised because the active API key is panel-managed and masked. `58675` and
+`58678` remain stopped; DH remains unreachable. No Windows SCM gate change.
+Published as `v2.14.0` at `8a76cb2`; evidence:
+`docs/smoke/2026-12-10-release-2.14.0.md`.
