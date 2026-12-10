@@ -487,6 +487,17 @@ unless enabled. `make check` and `make race` pass. Published as `v2.13.0` at
 `96cb629`; evidence: `docs/smoke/2026-12-09-release-2.13.0.md`. No media or
 Windows SCM gate changed.
 
+**v2.14.0 addendum:** merges the upstream v2.5.0 P4 parity work: opt-in Raccoon
+media, Agentic Search, WorkBuddy identity/client headers, read-only MCP credit
+tools, stats aliases and pricing estimates, cross-exit fallback with model
+translation, image-format conversion, CodeArts 5xx/context/image guards, and a
+settings corruption guard. Raccoon media remains off by default;
+`web_search_backend=local`, `realm_fallback_chain` is empty, CodeArts estimates
+are off, and `stats_model_aliases` is empty. Image conversion is opt-in through
+`image_format_policy=auto`. `make check` and `make race` pass. Published as
+`v2.14.0` at `8a76cb2`; evidence:
+`docs/smoke/2026-12-10-release-2.14.0.md`. No Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |
