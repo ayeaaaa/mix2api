@@ -1270,7 +1270,8 @@ func TestMonitorAccountAbnormalIgnoresStaleErrorCount(t *testing.T) {
 		id: "codearts", realm: "codearts",
 		accounts: []providers.NotificationAccount{
 			{UID: "stale-count", Realm: "codearts", ConsecutiveErrors: 1},
-			{UID: "active-error", Realm: "codearts", ConsecutiveErrors: 1, LastError: "upstream 500"},
+			{UID: "single-transient", Realm: "codearts", ConsecutiveErrors: 1, LastError: "upstream network failed"},
+			{UID: "active-error", Realm: "codearts", ConsecutiveErrors: 2, LastError: "upstream 500"},
 		},
 	}
 	svc := NewService(Options{
@@ -1295,5 +1296,8 @@ func TestMonitorAccountAbnormalIgnoresStaleErrorCount(t *testing.T) {
 	}
 	if strings.Contains(abnormal.Body, "stale-count") {
 		t.Fatalf("cleared error count still alerted: %q", abnormal.Body)
+	}
+	if strings.Contains(abnormal.Body, "single-transient") {
+		t.Fatalf("single transient error still alerted: %q", abnormal.Body)
 	}
 }

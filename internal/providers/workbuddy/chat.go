@@ -1723,9 +1723,17 @@ func (p *Provider) normalizeChatBody(body map[string]any, model string) error {
 	if body == nil {
 		return newAPIError(KindInvalid, http.StatusBadRequest, "invalid chat body")
 	}
+	settings := p.settingsSnapshot()
+	if settingflags.DefaultFalse(settings, "history_repetition_scrub_enabled") {
+		if messages, ok := body["messages"].([]any); ok {
+			if scrubbed, changed := scrubRepeatedHistory(messages); changed {
+				body["messages"] = scrubbed
+			}
+		}
+	}
 	reasoning := p.reasoningMetaForModel(model)
-	if settingflags.DefaultTrue(p.settingsSnapshot(), "reasoning_effort_map") {
-		if settingflags.DefaultFalse(p.settingsSnapshot(), "effort_aliases_enabled") {
+	if settingflags.DefaultTrue(settings, "reasoning_effort_map") {
+		if settingflags.DefaultFalse(settings, "effort_aliases_enabled") {
 			mapChatEffortAliases(body, reasoning)
 		}
 		mapChatReasoningEffort(body, reasoning)

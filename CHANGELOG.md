@@ -3,6 +3,49 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.13.0] - 2026-12-09
+
+### 中文
+
+#### 新增
+
+- 新增可选的 WorkBuddy 历史重复清洗（`history_repetition_scrub_enabled`，默认关闭）：转发上游前折叠 assistant 历史中的短句重复，保留首份，避免 DeepSeek V4.1 Flash 等模型的循环文本在历史中自我强化；不处理 user/tool 消息、代码块、JSON 和工具调用结构。设置页「历史重复清洗」可开关。
+
+### English
+
+#### Added
+
+- Optional WorkBuddy history repetition scrub
+  (`history_repetition_scrub_enabled`, off by default): before forwarding
+  upstream, collapse repeated short sentences in assistant history while
+  keeping the first copy, so loop text from models such as DeepSeek V4.1 Flash
+  cannot self-reinforce through history. User/tool messages, code blocks, JSON,
+  and tool-call structures are left untouched. Editable under Settings →
+  History repetition scrub.
+
+## [2.12.1] - 2026-12-04
+
+### 中文
+
+#### 修复
+
+- 账号异常通知不再把单次瞬时错误当成“连续错误”：只有冷却中，或连续错误达到 2 次且仍有 `lastError` 时才发送 `account_abnormal`。避免空闲账号一次网络抖动后，每 30 分钟重复通知。
+- 账号运行时 `lastError` 增加 10 分钟自动过期：超过失败窗口且未冷却/未停用/未认证失效的瞬时错误会自动清空，不再必须等下一次成功请求或手动“测试”；冷却、自动停用、token 失效等真实状态仍保留。
+
+### English
+
+#### Fixed
+
+- Account-abnormal notifications no longer treat one transient failure as a
+  consecutive-error alert. `account_abnormal` now fires only while cooling or
+  after at least two consecutive errors with a current `lastError`, preventing
+  an idle account from repeating the alert every dedupe window after one
+  network blip.
+- Runtime `lastError` now expires after the 10-minute failure window for
+  accounts that are not cooling, disabled, or auth-terminal. A transient
+  network/5xx error no longer requires a later successful request or a manual
+  "test" click to clear; real cooling/disabled/token-expired states remain.
+
 ## [2.12.0] - 2026-12-01
 
 ### 中文

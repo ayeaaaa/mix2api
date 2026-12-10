@@ -471,6 +471,22 @@ the trusted proxy side, and restore validates settings and bounds decompression.
 evidence: `docs/smoke/2026-12-01-release-2.12.0.md`. Media additions are
 default-off; no Windows SCM gate changed.
 
+**v2.12.1 addendum:** account-abnormal notifications now require two
+consecutive errors (or an active cooldown), and transient runtime errors expire
+after the ten-minute failure window. Terminal token failures remain visible
+even for API-key credentials because `tokenExpired` is excluded from the
+transient cleanup. `make check` and `make race` pass. Published as `v2.12.1` at
+`5a3b8f6`; evidence: `docs/smoke/2026-12-04-release-2.12.1.md`. No media or
+Windows SCM gate changed.
+
+**v2.13.0 addendum:** adds an opt-in WorkBuddy history repetition scrub. When
+enabled, repeated short sentences in assistant history are collapsed before
+forwarding upstream, while user/tool messages, code blocks, JSON, and tool-call
+structures are preserved. The setting defaults off and does not change behavior
+unless enabled. `make check` and `make race` pass. Published as `v2.13.0` at
+`96cb629`; evidence: `docs/smoke/2026-12-09-release-2.13.0.md`. No media or
+Windows SCM gate changed.
+
 ## Required signoff
 
 | Role | Name | Date | Result |

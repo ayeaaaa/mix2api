@@ -24,6 +24,7 @@ type State struct {
 	Reason           string                     `json:"reason"`
 	ErrCount         int                        `json:"err_count"`
 	LastError        string                     `json:"last_error"`
+	LastErrorAt      time.Time                  `json:"last_error_at"`
 	CoolUntil        time.Time                  `json:"cool_until"`
 	LastUsed         time.Time                  `json:"last_used"`
 	Note             string                     `json:"note"`
