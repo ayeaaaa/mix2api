@@ -13,6 +13,7 @@ import (
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
+	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
 const (
@@ -55,6 +56,10 @@ type Provider struct {
 	// intl→cn fallback. SetPeer wires it from app composition (Task 11).
 	peer *Provider
 
+	// raccoonFallback is the opt-in cross-provider target for a chain entry
+	// named "raccoon". It is wired by app composition and nil by default.
+	raccoonFallback providers.Provider
+
 	// admission is the process-wide chat limiter shared by the intl/cn
 	// instances when app composition calls SetAdmission. Nil falls back to a
 	// provider-local limiter for isolated tests/embedders. Guarded by mu.
@@ -65,6 +70,12 @@ type Provider struct {
 	// transport respectively.
 	chatBaseURL string
 	chatDoer    ContextHTTPDoer
+	// searchBaseURL is a same-package test seam for the agentic search
+	// endpoint. Its zero value uses the account domain or product endpoint.
+	searchBaseURL string
+	// searchDoer is a same-package test seam for the agentic search request.
+	// Its zero value uses the provider transport.
+	searchDoer ContextHTTPDoer
 
 	// transport is the shared core HTTP client wired in by the auth/chat
 	// slices. New creates it but performs no network I/O.
@@ -115,10 +126,11 @@ type Provider struct {
 	// behind an upstream request. catalogStateMu guards both catalogState and
 	// liveModelIDs, the raw model-id set from the last successful remote
 	// fetch used by the auto intl model alias. catalogDoer, catalogBaseURL,
-	// catalogDesktopPath, catalogNow, catalogTimeout, and catalogCooldown are
-	// same-package test seams; their zero values use the provider transport,
-	// the realm desktop endpoint, the desktop cache path, time.Now, 10s, and
-	// the v1 30s manual-refresh cooldown respectively.
+	// catalogDesktopPath, catalogArchivePath, catalogNow, catalogTimeout, and
+	// catalogCooldown are same-package test seams; their zero values use the
+	// provider transport, the realm desktop endpoint, the desktop cache path,
+	// the accounts-dir catalog archive, time.Now, 10s, and the v1 30s
+	// manual-refresh cooldown respectively.
 	catalogMu          sync.Mutex
 	catalogStateMu     sync.RWMutex
 	catalogState       catalogSnapshot
@@ -127,6 +139,7 @@ type Provider struct {
 	catalogDoer        ContextHTTPDoer
 	catalogBaseURL     string
 	catalogDesktopPath func(realm string) string
+	catalogArchivePath func(realm string) string
 	catalogNow         func() time.Time
 	catalogTimeout     time.Duration
 	catalogCooldown    time.Duration

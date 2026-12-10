@@ -43,6 +43,11 @@ const (
 
 	// KindUpstream is any other upstream failure.
 	KindUpstream
+
+	// KindServer is an upstream HTTP 5xx. Unlike KindUpstream, the upstream
+	// status is passed through to the client instead of being flattened to
+	// 502, and OpenChat retries it exactly once without cooling the account.
+	KindServer
 )
 
 // APIError is a classified CodeArts failure. Message is already redacted and
@@ -53,6 +58,10 @@ type APIError struct {
 	Message    string
 	RetryAfter time.Duration
 	ResetAt    time.Time
+
+	// Code optionally replaces the numeric HTTP status in the wire envelope
+	// (for example UPSTREAM_STREAM_REJECTED).
+	Code string
 
 	// Egress marks a failure charged to the proxy egress rather than the
 	// account: a transport error from the shared HTTP client or a 502/503/504.
@@ -93,6 +102,13 @@ func (e *APIError) HTTPStatus() int {
 		return http.StatusTooManyRequests
 	case KindRealmDisabled:
 		return http.StatusServiceUnavailable
+	case KindServer:
+		// Pass a real upstream 5xx through unchanged; a malformed status still
+		// falls back to the generic gateway status.
+		if e.Status >= 500 && e.Status <= 599 {
+			return e.Status
+		}
+		return http.StatusBadGateway
 	default:
 		return http.StatusBadGateway
 	}
@@ -106,9 +122,20 @@ func (e *APIError) ErrorType() string {
 	switch e.Kind {
 	case KindRateLimited, KindConcurrency:
 		return "rate_limit_error"
+	case KindServer:
+		return "server_error"
 	default:
 		return "invalid_request_error"
 	}
+}
+
+// ErrorCode implements providers.ErrorCoder. An empty value keeps the
+// envelope's numeric `error.code` shape.
+func (e *APIError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
 }
 
 // SafeMessage returns the redacted client-facing message without the internal

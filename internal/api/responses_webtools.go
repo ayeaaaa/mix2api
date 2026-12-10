@@ -29,6 +29,7 @@ func (s *Server) runResponsesWebRounds(
 	if !wants.Search && !wants.Fetch {
 		return nil, translated.Meta, nil
 	}
+	ctx = webtools.WithSearchScope(ctx, provider.Realm(), chatRequest.AllowedAccounts)
 	if tools, ok := translated.Chat["tools"].([]map[string]any); ok {
 		translated.Chat["tools"] = webtools.InstallToolDefs(tools, wants)
 	} else if tools, ok := translated.Chat["tools"].([]any); ok {

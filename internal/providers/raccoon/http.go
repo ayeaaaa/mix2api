@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,10 @@ const (
 	// maxHTTPBodyBytes bounds response bodies so a broken upstream cannot
 	// grow memory without limit.
 	maxHTTPBodyBytes = 256 * 1024
+
+	// maxMediaHTTPBodyBytes bounds image responses, which may carry a
+	// multi-megabyte base64 payload. It still caps a broken upstream.
+	maxMediaHTTPBodyBytes = 32 << 20
 
 	// maxErrorMessageBytes caps upstream-derived reasons, matching v1.
 	maxErrorMessageBytes = 500
@@ -61,6 +66,10 @@ type APIError struct {
 	Kind    ErrorKind
 	Status  int
 	Message string
+	// Code is the upstream business code when the response carried one (for
+	// example the trusted-device 100002 "already bound" signal). It is never a
+	// credential.
+	Code string
 
 	// Egress marks a failure charged to the proxy egress rather than the
 	// account: a transport error or a 502/503/504.
@@ -227,6 +236,37 @@ func (c *HTTPClient) DoJSON(
 	proxyURL string,
 	redactValues ...string,
 ) (map[string]any, error) {
+	return c.doJSON(ctx, method, path, headers, body, proxyURL, c.timeout, maxHTTPBodyBytes, redactValues...)
+}
+
+// DoMediaJSON is DoJSON for image responses. It uses a longer timeout and a
+// larger body cap because generated images are returned as base64 or long
+// signed URLs. Error classification and redaction stay identical.
+func (c *HTTPClient) DoMediaJSON(
+	ctx context.Context,
+	method, path string,
+	headers http.Header,
+	body []byte,
+	proxyURL string,
+	timeout time.Duration,
+	redactValues ...string,
+) (map[string]any, error) {
+	if timeout <= 0 {
+		timeout = c.timeout
+	}
+	return c.doJSON(ctx, method, path, headers, body, proxyURL, timeout, maxMediaHTTPBodyBytes, redactValues...)
+}
+
+func (c *HTTPClient) doJSON(
+	ctx context.Context,
+	method, path string,
+	headers http.Header,
+	body []byte,
+	proxyURL string,
+	timeout time.Duration,
+	maxBytes int64,
+	redactValues ...string,
+) (map[string]any, error) {
 	if c == nil {
 		return nil, errors.New("raccoon: http client is nil")
 	}
@@ -236,11 +276,14 @@ func (c *HTTPClient) DoJSON(
 	if c.client == nil {
 		return nil, errors.New("raccoon: http transport is nil")
 	}
+	if maxBytes <= 0 {
+		maxBytes = maxHTTPBodyBytes
+	}
 
 	requestCtx := ctx
-	if c.timeout > 0 {
+	if timeout > 0 {
 		var cancel context.CancelFunc
-		requestCtx, cancel = context.WithTimeout(ctx, c.timeout)
+		requestCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 
@@ -273,7 +316,7 @@ func (c *HTTPClient) DoJSON(
 	}
 	defer response.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxHTTPBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes))
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr == context.Canceled {
 			return nil, ctxErr
@@ -327,8 +370,45 @@ func newAPIError(status int, body []byte, redactValues ...string) *APIError {
 		Kind:    kind,
 		Status:  status,
 		Message: errorMessage(body, redactValues...),
+		Code:    errorCode(body),
 		Egress:  status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout,
 	}
+}
+
+// errorCode extracts a non-zero upstream business code for callers that need
+// to distinguish protocol states (for example 100002 already-bound). It never
+// returns message text, so it cannot leak a credential.
+func errorCode(body []byte) string {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
+		return ""
+	}
+	if data, ok := payload["data"].(map[string]any); ok {
+		if code := errorCodeValue(data); code != "" {
+			return code
+		}
+	}
+	return errorCodeValue(payload)
+}
+
+func errorCodeValue(payload map[string]any) string {
+	for _, key := range []string{"code", "error_code"} {
+		raw, ok := payload[key]
+		if !ok || zeroErrorCode(raw) {
+			continue
+		}
+		switch value := raw.(type) {
+		case string:
+			return strings.TrimSpace(value)
+		case json.Number:
+			return value.String()
+		case float64:
+			return strconv.FormatFloat(value, 'f', -1, 64)
+		default:
+			return fmt.Sprint(value)
+		}
+	}
+	return ""
 }
 
 // errorMessage extracts the most useful upstream message and redacts it. It

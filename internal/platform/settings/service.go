@@ -18,6 +18,8 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -52,6 +54,10 @@ var maxLogMaxBytes = func() int {
 }()
 
 var (
+	// limitKeys are the shared guard defaults. reserve_credits is only the
+	// global/realm default: individual WorkBuddy accounts may carry a
+	// per-account reserveCreditsOverride in their credential document, which
+	// the provider applies on top of these values.
 	limitKeys   = []string{"reserve_credits", "daily_token_limit", "daily_credit_limit", "model_daily_token_limit", "expiring_window_days", "expiring_share_cap"}
 	limitRealms = []string{"intl", "cn"}
 )
@@ -192,6 +198,9 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"pricing_refresh_minutes":          pricingRefreshMinutes(data),
 		"pricing_variant_inherit":          boolDefaultTrue(data["pricing_variant_inherit"]),
 		"pricing_enabled":                  boolDefaultTrue(data["pricing_enabled"]),
+		"codearts_pricing_estimate":        boolTrue(data["codearts_pricing_estimate"]),
+		"raccoon_pricing_estimate":         boolTrue(data["raccoon_pricing_estimate"]),
+		"stats_model_aliases":              statsModelAliasesView(data["stats_model_aliases"]),
 		"credits_refresh_hours":            creditsRefreshHours(data),
 		"section_max_height":               sectionMaxHeight(data),
 		"site_title":                       siteTitleValue(data["site_title"]),
@@ -199,7 +208,8 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"media":                            mediaView(data),
 		"media_limits":                     mediaLimits(),
 		"media_minimums":                   mediaMinimums(),
-		"media_realms":                     []string{"cn", "intl"},
+		"image_format_policy":              imageFormatPolicyView(data),
+		"media_realms":                     []string{"cn", "intl", media.MediaRealmRaccoon},
 		"media_identities":                 []string{"desktop", "cli"},
 		"log_db_enabled":                   boolTrue(data["log_db_enabled"]),
 		"log_db_max_rows":                  logMaxRows(data),
@@ -213,6 +223,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"usage":                            usageView(data),
 		"prompt":                           promptView(data),
 		"local_web_tools":                  boolTrue(data["local_web_tools"]),
+		"web_search_backend":               webSearchBackend(data),
 		"window_probe":                     boolDefaultTrue(data["window_probe"]),
 		"quota_scan_models":                stringSlice(data["quota_scan_models"]),
 		"quota_scan_interval_hours":        6,
@@ -238,6 +249,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"models_only_available":            boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":       boolTrue(data["free_model_credit_fallback"]),
 		"model_fallback":                   modelFallbackView(data),
+		"realm_fallback_chain":             realmFallbackChainView(data["realm_fallback_chain"]),
 		"claude_aliases_enabled":           boolTrue(data["claude_aliases_enabled"]),
 		"effort_aliases_enabled":           boolTrue(data["effort_aliases_enabled"]),
 		"mcp_enabled":                      boolTrue(data["mcp_enabled"]),
@@ -247,6 +259,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"accounts_dir":                     s.AccountsDir,
 		"usage_dir":                        s.UsageDir,
 		"settings_file":                    s.settingsFile(),
+		"settings_load_error":              s.settingsLoadError(),
 		"project":                          s.Project,
 		"version":                          s.Version,
 	}
@@ -257,10 +270,34 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 }
 
 func (s *Service) panelPasswordIsDefault() bool {
+	// A corrupt settings file must never make the panel look like a fresh
+	// install: that would advertise the bootstrap "admin" password while the
+	// real hash is still on disk. Fail closed until the file is repaired.
+	if s != nil && s.Store != nil && s.Store.LoadError() != nil {
+		return false
+	}
 	if s != nil && s.PanelPasswordIsDefault != nil {
 		return s.PanelPasswordIsDefault()
 	}
 	return true
+}
+
+// settingsLoadError returns the v1 settings_load_error() payload, or nil when
+// the file is absent or valid. The panel uses it to explain why writes are
+// refused instead of silently replacing the broken document.
+func (s *Service) settingsLoadError() any {
+	if s == nil || s.Store == nil {
+		return nil
+	}
+	loadErr := s.Store.LoadError()
+	if loadErr == nil {
+		return nil
+	}
+	return map[string]any{
+		"path":   loadErr.Path,
+		"error":  loadErr.Message,
+		"backup": loadErr.Backup,
+	}
 }
 
 // UILanguage returns the instance default panel language. It is the language
@@ -508,9 +545,30 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		platformPatch["model_fallback"] = value
 		reply["model_fallback"] = value
 	}
+	if raw, present := patch["realm_fallback_chain"]; present {
+		value, err := validateRealmFallbackChain(raw)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch["realm_fallback_chain"] = value
+		reply["realm_fallback_chain"] = value
+	}
+	if raw, present := patch["stats_model_aliases"]; present {
+		var value map[string]string
+		switch typed := raw.(type) {
+		case map[string]any:
+			value = usage.NormalizeStatsModelAliasesAny(typed)
+		case map[string]string:
+			value = usage.NormalizeStatsModelAliases(typed)
+		default:
+			return nil, errors.New("stats_model_aliases must be an object")
+		}
+		platformPatch["stats_model_aliases"] = value
+		reply["stats_model_aliases"] = value
+	}
 
 	boolFields := []string{
-		"pricing_enabled", "pricing_variant_inherit", "update_check_enabled",
+		"pricing_enabled", "pricing_variant_inherit", "codearts_pricing_estimate", "raccoon_pricing_estimate", "update_check_enabled",
 		"local_web_tools", "window_probe", "remaining_priority_enabled",
 		"egress_backoff_enabled", "enable_anthropic_messages", "filter_models_by_key",
 		"reasoning_effort_map", "models_only_available", "free_model_credit_fallback",
@@ -529,6 +587,18 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch[key] = value
 		reply[key] = value
+	}
+	if raw, present := patch["web_search_backend"]; present {
+		value, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("web_search_backend must be local or agentic")
+		}
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value != "local" && value != "agentic" {
+			return nil, errors.New("web_search_backend must be local or agentic")
+		}
+		platformPatch["web_search_backend"] = value
+		reply["web_search_backend"] = value
 	}
 	if raw, present := patch["pricing_refresh_minutes"]; present {
 		minutes, err := nonNegativeFloat(raw, false, "pricing_refresh_minutes")
@@ -670,6 +740,18 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		platformPatch["update_check_proxy_slot"] = value
 		reply["update_check_proxy_slot"] = value
 	}
+	if raw, present := patch["image_format_policy"]; present {
+		text, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("image_format_policy must be a string")
+		}
+		text = strings.ToLower(strings.TrimSpace(text))
+		if !media.ValidImageFormatPolicy(text) {
+			return nil, errors.New("image_format_policy must be one of off, png, jpeg, auto")
+		}
+		platformPatch["image_format_policy"] = text
+		reply["image_format_policy"] = text
+	}
 	for _, group := range []struct {
 		key      string
 		validate func(map[string]any) (map[string]any, error)
@@ -725,19 +807,28 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 
 	if len(platformPatch) > 0 {
 		var err error
-		if _, touched := platformPatch["affinity_model_pool_sizes"]; touched {
+		_, affinityTouched := platformPatch["affinity_model_pool_sizes"]
+		_, aliasesTouched := platformPatch["stats_model_aliases"]
+		if affinityTouched || aliasesTouched {
 			_, err = s.Store.Update(func(current map[string]any) error {
 				merged := mergeMaps(current, platformPatch)
-				active := map[string]any{}
-				for key, size := range providers.LoadAffinityOptions(merged).ModelPoolSizes {
-					if size > 0 {
-						active[key] = size
+				if affinityTouched {
+					active := map[string]any{}
+					for key, size := range providers.LoadAffinityOptions(merged).ModelPoolSizes {
+						if size > 0 {
+							active[key] = size
+						}
 					}
+					if len(active) > 256 {
+						return errors.New("affinity_model_pool_sizes supports at most 256 active entries")
+					}
+					merged["affinity_model_pool_sizes"] = active
 				}
-				if len(active) > 256 {
-					return errors.New("affinity_model_pool_sizes supports at most 256 active entries")
+				if aliasesTouched {
+					// The alias table is replaced as a whole: a deep merge
+					// would keep removed aliases alive forever.
+					merged["stats_model_aliases"] = platformPatch["stats_model_aliases"]
 				}
-				merged["affinity_model_pool_sizes"] = active
 				for key, value := range merged {
 					current[key] = value
 				}
@@ -1337,6 +1428,15 @@ func accountMaxConcurrent(data map[string]any) int {
 	return defaultAccountMaxConcurrent
 }
 
+func webSearchBackend(data map[string]any) string {
+	if value, ok := data["web_search_backend"].(string); ok {
+		if strings.EqualFold(strings.TrimSpace(value), "agentic") {
+			return "agentic"
+		}
+	}
+	return "local"
+}
+
 func uiLanguage(data map[string]any) string {
 	value, _ := data["ui_language"].(string)
 	switch value {
@@ -1435,6 +1535,10 @@ func clearableCap(value any, name string) (any, error) {
 		number = limit
 	}
 	return number, nil
+}
+
+func statsModelAliasesView(value any) map[string]string {
+	return usage.NormalizeStatsModelAliasesAny(value)
 }
 
 func usageView(data map[string]any) map[string]any {
@@ -1554,6 +1658,11 @@ func validatePrompt(patch map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+func imageFormatPolicyView(data map[string]any) string {
+	value, _ := data["image_format_policy"].(string)
+	return media.NormalizeImageFormatPolicy(value)
+}
+
 func mediaView(data map[string]any) map[string]any {
 	defaults := map[string]any{
 		"enabled": false, "realm": "cn", "identity": "desktop",
@@ -1581,7 +1690,7 @@ func mediaView(data map[string]any) map[string]any {
 			}
 		case "realm":
 			text, _ := value.(string)
-			if text == "cn" || text == "intl" {
+			if media.ValidRealm(text) {
 				out[key] = text
 			} else {
 				out[key] = def
@@ -1617,8 +1726,8 @@ func validateMedia(patch map[string]any) (map[string]any, error) {
 			out[key] = boolean
 		case "realm":
 			text, _ := value.(string)
-			if text != "cn" && text != "intl" {
-				return nil, errors.New("realm must be one of cn, intl")
+			if !media.ValidRealm(text) {
+				return nil, errors.New("realm must be one of cn, intl, raccoon")
 			}
 			out[key] = text
 		case "identity":
@@ -1760,7 +1869,56 @@ func siteIconValue(value any) string {
 const (
 	modelFallbackMaxChains     = 100
 	modelFallbackMaxChainItems = 8
+	realmFallbackChainMaxItems = 8
 )
+
+// realmFallbackChainView exposes the ordered WorkBuddy exit chain with invalid
+// names and duplicates removed. The provider-owned view overrides this base
+// value when the WorkBuddy contributor is mounted.
+func realmFallbackChainView(raw any) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, item := range stringSlice(raw) {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if (item != "intl" && item != "cn" && item != "raccoon") || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+// validateRealmFallbackChain validates the ordered exit list and keeps the
+// first occurrence of each exit. An empty list clears the chain (off).
+func validateRealmFallbackChain(raw any) ([]string, error) {
+	switch raw.(type) {
+	case []any, []string, string:
+	default:
+		return nil, errors.New("realm_fallback_chain must be a list of exits")
+	}
+	values := stringSlice(raw)
+	if len(values) > realmFallbackChainMaxItems {
+		return nil, fmt.Errorf("realm_fallback_chain cannot exceed %d exits", realmFallbackChainMaxItems)
+	}
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, item := range values {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item == "" {
+			continue
+		}
+		if item != "intl" && item != "cn" && item != "raccoon" {
+			return nil, fmt.Errorf("realm_fallback_chain contains an invalid exit: %s", item)
+		}
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out, nil
+}
 
 // modelFallbackView exposes the 6004 model fallback settings with defaults.
 func modelFallbackView(data map[string]any) map[string]any {

@@ -210,6 +210,11 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 	webTools := webtools.New()
 	webTools.Logger = opts.Logger
 	webTools.Enabled = func() bool { return settingsBool(setup.Store, "local_web_tools", false) }
+	webTools.Backend = func() string {
+		return settingsString(setup.Store, "web_search_backend", "local")
+	}
+	webTools.Agentic = webtools.NewAgenticProvider(providerList)
+	webTools.Agentic.Logger = opts.Logger
 
 	probeProviders := allProbeProviders(providerList)
 	probesService := probes.NewService(probes.Service{
@@ -248,6 +253,13 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 	usageService.AccountsFunc, usageService.CurrentAccountFunc = usageAccountInventory(providerList)
 	usageService.DefaultRealm = realm.Active(context.Background())
 	usageService.DefaultRealmFunc = func() string { return realm.Active(context.Background()) }
+	usageService.StatsModelAliasesFunc = func() map[string]string {
+		data, err := setup.Store.Load()
+		if err != nil {
+			return nil
+		}
+		return usage.NormalizeStatsModelAliasesAny(data["stats_model_aliases"])
+	}
 	usageService.KeyName = func(id string) string {
 		entries, err := keyStore.List(false)
 		if err != nil {
@@ -596,6 +608,21 @@ func settingsBool(store *config.Store, key string, fallback bool) bool {
 		return fallback
 	}
 	return boolean
+}
+
+func settingsString(store *config.Store, key, fallback string) string {
+	if store == nil {
+		return fallback
+	}
+	data, err := store.Load()
+	if err != nil {
+		return fallback
+	}
+	value, ok := data[key].(string)
+	if !ok || strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(value)
 }
 
 func stringListSetting(store *config.Store, key string) []string {

@@ -741,6 +741,88 @@ func TestModelFallbackSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRealmFallbackChainSettingsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"cn", "CN", "intl", "cn"},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	chain, _ := reply["realm_fallback_chain"].([]string)
+	if got := strings.Join(chain, ","); got != "cn,intl" {
+		t.Fatalf("saved chain = %v, want [cn intl]", reply["realm_fallback_chain"])
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	viewChain, _ := view["realm_fallback_chain"].([]string)
+	if got := strings.Join(viewChain, ","); got != "cn,intl" {
+		t.Fatalf("view chain = %v, want [cn intl]", view["realm_fallback_chain"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"gateway"},
+	}); err == nil {
+		t.Fatal("invalid exit accepted")
+	}
+}
+
+func TestRealmFallbackChainAcceptsRaccoon(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	reply, err := service.Save(context.Background(), map[string]any{
+		"realm_fallback_chain": []any{"raccoon", "cn", "raccoon"},
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	chain, _ := reply["realm_fallback_chain"].([]string)
+	if got := strings.Join(chain, ","); got != "raccoon,cn" {
+		t.Fatalf("saved chain = %v, want [raccoon cn]", reply["realm_fallback_chain"])
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	viewChain, _ := view["realm_fallback_chain"].([]string)
+	if got := strings.Join(viewChain, ","); got != "raccoon,cn" {
+		t.Fatalf("view chain = %v, want [raccoon cn]", view["realm_fallback_chain"])
+	}
+}
+
+func TestRaccoonPricingEstimateSettingsDefaultOff(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["raccoon_pricing_estimate"] != false {
+		t.Fatalf("default raccoon_pricing_estimate = %#v, want false", view["raccoon_pricing_estimate"])
+	}
+	reply, err := service.Save(context.Background(), map[string]any{
+		"raccoon_pricing_estimate": true,
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if reply["raccoon_pricing_estimate"] != true {
+		t.Fatalf("reply = %#v", reply["raccoon_pricing_estimate"])
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["raccoon_pricing_estimate"] != true {
+		t.Fatalf("stored = %#v", view["raccoon_pricing_estimate"])
+	}
+}
+
 func TestIPGuardSettingsValidation(t *testing.T) {
 	dir := t.TempDir()
 	store := config.New(filepath.Join(dir, "settings.json"))
@@ -789,5 +871,168 @@ func TestClaudeCompatibilitySettings(t *testing.T) {
 	if view["claude_aliases_enabled"] != true || view["effort_aliases_enabled"] != true ||
 		view["mcp_enabled"] != true || view["history_repetition_scrub_enabled"] != true {
 		t.Fatalf("view flags = %#v", view)
+	}
+}
+
+func TestWebSearchBackend(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["web_search_backend"] != "local" {
+		t.Fatalf("default backend = %#v", view["web_search_backend"])
+	}
+
+	reply, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": "agentic",
+	})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if reply["web_search_backend"] != "agentic" {
+		t.Fatalf("reply backend = %#v", reply["web_search_backend"])
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	if view["web_search_backend"] != "agentic" {
+		t.Fatalf("stored backend = %#v", view["web_search_backend"])
+	}
+
+	if _, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": "bogus",
+	}); err == nil {
+		t.Fatal("invalid backend accepted")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{
+		"web_search_backend": 1,
+	}); err == nil {
+		t.Fatal("non-string backend accepted")
+	}
+}
+
+func TestSettingsReserveCreditsKeepsZeroAndPositive(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	if _, err := service.Save(context.Background(), map[string]any{
+		"limits": map[string]any{"reserve_credits": map[string]any{
+			"global": 0, "intl": 12, "cn": 0,
+		}},
+	}); err != nil {
+		t.Fatalf("Save reserve limits: %v", err)
+	}
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	entry := view["limits"].(map[string]any)["reserve_credits"].(map[string]any)
+	if entry["global"] != 0 || entry["intl"] != 12 || entry["cn"] != 0 {
+		t.Fatalf("reserve limits = %#v", entry)
+	}
+	if view["reserve_credits"] != 0 {
+		t.Fatalf("flat reserve = %#v", view["reserve_credits"])
+	}
+
+	// A positive global value is accepted and a realm override of 0 stays 0.
+	if _, err := service.Save(context.Background(), map[string]any{
+		"limits": map[string]any{"reserve_credits": map[string]any{
+			"global": 25, "cn": 0,
+		}},
+	}); err != nil {
+		t.Fatalf("Save positive reserve: %v", err)
+	}
+	view, _ = service.View(context.Background())
+	entry = view["limits"].(map[string]any)["reserve_credits"].(map[string]any)
+	if entry["global"] != 25 || entry["intl"] != 12 || entry["cn"] != 0 {
+		t.Fatalf("updated reserve limits = %#v", entry)
+	}
+}
+
+func TestImageFormatPolicyViewAndSave(t *testing.T) {
+	dir := t.TempDir()
+	store := config.New(filepath.Join(dir, "settings.json"))
+	service := New(Service{Store: store, AccountsDir: dir})
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view["image_format_policy"] != "auto" {
+		t.Fatalf("default image_format_policy = %#v", view["image_format_policy"])
+	}
+	view, err = service.Save(context.Background(), map[string]any{"image_format_policy": "jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view["image_format_policy"] != "jpeg" {
+		t.Fatalf("saved image_format_policy = %#v", view["image_format_policy"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"image_format_policy": "bogus"}); err == nil {
+		t.Fatal("bogus image_format_policy accepted")
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"image_format_policy": 1}); err == nil {
+		t.Fatal("non-string image_format_policy accepted")
+	}
+}
+
+// TestSettingsCorruptViewExposesLoadErrorAndRejectsSave pins the panel-visible
+// contract: a truncated settings.json yields a settings_load_error block, is
+// never reported as the default password, and refuses every write until it is
+// repaired.
+func TestSettingsCorruptViewExposesLoadErrorAndRejectsSave(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	broken := []byte(`{"panel_password_hash":"abc","broken":`)
+	if err := os.WriteFile(path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := config.New(path)
+	service := New(Service{
+		Store:                  store,
+		PanelPasswordIsDefault: func() bool { return true },
+		AccountsDir:            dir,
+		UsageDir:               filepath.Join(dir, "usage"),
+	})
+
+	view, err := service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View() error = %v, want a renderable corrupt state", err)
+	}
+	loadError, ok := view["settings_load_error"].(map[string]any)
+	if !ok || loadError["path"] != path || textValue(loadError["error"]) == "" || textValue(loadError["backup"]) == "" {
+		t.Fatalf("settings_load_error = %#v", view["settings_load_error"])
+	}
+	if view["panel_password_is_default"] != false {
+		t.Fatalf("corrupt settings reported the default password: %#v", view["panel_password_is_default"])
+	}
+
+	if _, err := service.Save(context.Background(), map[string]any{"site_title": "should-not-write"}); err == nil {
+		t.Fatal("Save() over corrupt settings succeeded, want refusal")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(after), `"broken":`) {
+		t.Fatalf("corrupt settings bytes were replaced: %q", after)
+	}
+
+	if err := os.WriteFile(path, []byte(`{"site_title":"repaired"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	view, err = service.View(context.Background())
+	if err != nil {
+		t.Fatalf("View() after repair: %v", err)
+	}
+	if view["settings_load_error"] != nil {
+		t.Fatalf("settings_load_error after repair = %#v, want nil", view["settings_load_error"])
+	}
+	if _, err := service.Save(context.Background(), map[string]any{"site_title": "after-repair"}); err != nil {
+		t.Fatalf("Save() after repair: %v", err)
 	}
 }

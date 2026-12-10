@@ -120,6 +120,31 @@ func (p *Provider) Peer() *Provider {
 	return p.peer
 }
 
+// SetRaccoonFallback wires the opt-in Raccoon provider for a chain entry named
+// "raccoon". A nil provider disconnects it; the chain stays off by default.
+func (p *Provider) SetRaccoonFallback(target providers.Provider) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.raccoonFallback = target
+	p.mu.Unlock()
+}
+
+func (p *Provider) raccoonFallbackTarget() providers.ExitFallbackProvider {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	target := p.raccoonFallback
+	p.mu.RUnlock()
+	if target == nil {
+		return nil
+	}
+	hook, _ := target.(providers.ExitFallbackProvider)
+	return hook
+}
+
 // OpenChat starts one WorkBuddy chat completion. The upstream is always asked
 // for SSE; non-streaming clients are aggregated by the generic API.
 func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (providers.ChatStream, error) {
@@ -159,8 +184,8 @@ func (p *Provider) openChatAdmitted(
 	admission.SetLimit(cfg.MaxConcurrent)
 	if err := admission.Acquire(ctx); err != nil {
 		if errors.Is(err, ErrAdmissionBusy) {
-			return nil, newAPIError(KindUnavailable, http.StatusServiceUnavailable,
-				fmt.Sprintf("gateway is at its concurrent chat limit (%d in flight); retry shortly", admission.Limit()))
+			return nil, poolBusyError(fmt.Sprintf(
+				"gateway is at its concurrent chat limit (%d in flight); retry shortly", admission.Limit()))
 		}
 		return nil, err
 	}
@@ -324,8 +349,13 @@ func (p *Provider) openChatDepth(
 				}
 				continue
 			}
-			if wait, reason := pool.AdmissionWait(model, nil); wait > 0 {
-				rateErr := rateAdmissionError(reason, wait)
+			if wait, reason, poolBusy := pool.AdmissionWait(model, nil); wait > 0 {
+				var rateErr *APIError
+				if poolBusy {
+					rateErr = poolBusyError(reason)
+				} else {
+					rateErr = rateAdmissionError(reason, wait)
+				}
 				lastErr = rateErr
 				bestRate = shorterRateError(bestRate, rateErr)
 			}
@@ -475,21 +505,42 @@ func (p *Provider) openChatDepth(
 			}
 		}
 	}
-	if allowFallback && p.shouldRealmFallback(req, model, primaryErr, cfg) {
-		peer := p.Peer()
-		peerCfg := peer.refreshChatConfig()
-		if !peerCfg.Enabled {
-			return nil, primaryErr
+	if allowFallback {
+		targets := p.exitFallbackTargets(req, model, primaryErr, cfg)
+		var fallbackErr error
+		for _, target := range targets {
+			next := providers.WithModel(originalRequest, target.model)
+			var stream providers.ChatStream
+			var err error
+			if target.external != nil {
+				stream, err = target.external.OpenChat(ctx, next)
+			} else {
+				stream, err = target.provider.openChat(ctx, next, target.config, false)
+			}
+			if err == nil {
+				return stream, nil
+			}
+			fallbackErr = err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 		}
-		return peer.openChat(ctx, originalRequest, peerCfg, false)
+		if fallbackErr != nil {
+			return nil, fallbackErr
+		}
 	}
 	return nil, primaryErr
 }
 
 func (p *Provider) finalChatError(lastErr error, bestRate *APIError, model string, pool *Pool) error {
 	if pool != nil {
-		if wait, reason := pool.AdmissionWait(model, nil); wait > 0 {
-			admission := rateAdmissionError(reason, wait)
+		if wait, reason, poolBusy := pool.AdmissionWait(model, nil); wait > 0 {
+			var admission *APIError
+			if poolBusy {
+				admission = poolBusyError(reason)
+			} else {
+				admission = rateAdmissionError(reason, wait)
+			}
 			if bestRate == nil || admission.RetryAfter < bestRate.RetryAfter {
 				return admission
 			}
@@ -530,6 +581,24 @@ func rateAdmissionError(reason string, wait time.Duration) *APIError {
 		Kind:       KindRateLimited,
 		Status:     http.StatusTooManyRequests,
 		Message:    reason,
+		RetryAfter: wait,
+		ResetAt:    time.Now().Add(wait),
+	}
+}
+
+// poolBusyError is v1's full-pool concurrency answer: 429, string code
+// pool_busy, and a fixed 5-second retry. It is not a 503 because waiting or
+// retrying genuinely helps; the pool itself is healthy.
+func poolBusyError(reason string) *APIError {
+	if strings.TrimSpace(reason) == "" {
+		reason = "every usable WorkBuddy account is already serving its concurrency cap"
+	}
+	wait := 5 * time.Second
+	return &APIError{
+		Kind:       KindRateLimited,
+		Status:     http.StatusTooManyRequests,
+		Message:    reason,
+		Code:       "pool_busy",
 		RetryAfter: wait,
 		ResetAt:    time.Now().Add(wait),
 	}

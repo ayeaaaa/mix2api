@@ -7,14 +7,14 @@ import (
 
 func TestSanitizeBillingHeaderLine(t *testing.T) {
 	full := "x-anthropic-billing-header: cc_version=2.1.37; cc_entrypoint=cli; cch=abc;\nYou are helpful."
-	out := sanitizeText(full, true, true)
+	out := sanitizeText(full, true, true, true)
 	if strings.Contains(strings.ToLower(out), "x-anthropic-billing") || strings.Contains(out, "cch=") {
 		t.Fatalf("billing header leaked: %q", out)
 	}
 	if out != "You are helpful." {
 		t.Fatalf("surrounding text = %q", out)
 	}
-	short := sanitizeText("x-anthropic-billing-hdr: cch=abc;\nKeep me.", true, true)
+	short := sanitizeText("x-anthropic-billing-hdr: cch=abc;\nKeep me.", true, true, true)
 	if strings.Contains(strings.ToLower(short), "x-anthropic-billing") || !strings.Contains(short, "Keep me.") {
 		t.Fatalf("short billing header = %q", short)
 	}
@@ -39,7 +39,7 @@ func TestSanitizeClientIdentityStrings(t *testing.T) {
 		"You are a coding agent running in the Codex CLI.",
 		"You are an AI agent powered by DeepSeek Harness.",
 	} {
-		if out := sanitizeText(input, true, true); !strings.Contains(out, "You are a helpful AI assistant.") {
+		if out := sanitizeText(input, true, true, true); !strings.Contains(out, "You are a helpful AI assistant.") {
 			t.Fatalf("identity %q -> %q", input, out)
 		}
 	}
@@ -53,18 +53,18 @@ func TestSanitizeClientIdentityStrings(t *testing.T) {
 
 func TestSanitizeDSHAndChannelPhrases(t *testing.T) {
 	gui := "You are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names."
-	if out := sanitizeText(gui, true, true); !strings.Contains(out, "whose URL is named in the runtime context") ||
+	if out := sanitizeText(gui, true, true, true); !strings.Contains(out, "whose URL is named in the runtime context") ||
 		strings.Contains(out, "DeepSeek Harness") {
 		t.Fatalf("GUI rewrite = %q", out)
 	}
 	fileRef := "Tokens prefixed with @ are paths the user explicitly referenced."
-	if out := sanitizeText(fileRef, true, true); !strings.Contains(out, "paths that the user") {
+	if out := sanitizeText(fileRef, true, true, true); !strings.Contains(out, "paths that the user") {
 		t.Fatalf("file-ref rewrite = %q", out)
 	}
-	if out := sanitizeText("code 11128", false, true); out != "code 11128" {
+	if out := sanitizeText("code 11128", false, true, false); out != "code 11128" {
 		t.Fatalf("11128 body text was rewritten: %q", out)
 	}
-	if out := sanitizeText("Sisyphus-Junior - Focused executor from OhMyOpenCode", false, true); out != "Sisyphus-Junior - Focused executor" {
+	if out := sanitizeText("Sisyphus-Junior - Focused executor from OhMyOpenCode", false, true, false); out != "Sisyphus-Junior - Focused executor" {
 		t.Fatalf("OMO rewrite = %q", out)
 	}
 }
@@ -96,8 +96,47 @@ func TestSanitizeToolsAndBillingScope(t *testing.T) {
 	if desc != "You are a helpful AI assistant." {
 		t.Fatalf("tool description = %q", desc)
 	}
-	if out := sanitizeText("mention x-anthropic-billing-header here", false, true); strings.Contains(out, "x-anthropic-billing-header") {
+	if out := sanitizeText("mention x-anthropic-billing-header here", false, true, false); strings.Contains(out, "x-anthropic-billing-header") {
 		t.Fatalf("bare billing key = %q", out)
+	}
+}
+
+func TestBrandScope(t *testing.T) {
+	const brand = "DeepSeek Harness"
+	messages := sanitizeChatMessages([]any{
+		map[string]any{"role": "system", "content": "Read the DeepSeek Harness documentation."},
+		map[string]any{"role": "developer", "content": "Read the DeepSeek Harness documentation."},
+		map[string]any{"role": "assistant", "content": "Read the DeepSeek Harness documentation."},
+		map[string]any{"role": "user", "content": "Read the DeepSeek Harness documentation."},
+	})
+	if len(messages) != 4 {
+		t.Fatalf("messages = %d, want 4", len(messages))
+	}
+	for i, role := range []string{"system", "developer"} {
+		got := creditText(messages[i].(map[string]any)["content"])
+		if strings.Contains(got, brand) {
+			t.Fatalf("%s brand was not reduced: %q", role, got)
+		}
+		if !strings.Contains(got, "DeepSeek") {
+			t.Fatalf("%s brand reduction lost the word: %q", role, got)
+		}
+	}
+	for i, role := range []string{"assistant", "user"} {
+		got := creditText(messages[i+2].(map[string]any)["content"])
+		if got != "Read the DeepSeek Harness documentation." {
+			t.Fatalf("%s content was rewritten: %q", role, got)
+		}
+	}
+	tools := sanitizeTools([]any{map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        "docs",
+			"description": "Read the DeepSeek Harness documentation.",
+		},
+	}})
+	desc := tools.([]any)[0].(map[string]any)["function"].(map[string]any)["description"]
+	if desc != "Read the DeepSeek Harness documentation." {
+		t.Fatalf("tool description brand was rewritten: %q", desc)
 	}
 }
 
@@ -134,14 +173,14 @@ func TestSanitizeToolArguments(t *testing.T) {
 func TestLooseBillingPrefixOptIn(t *testing.T) {
 	t.Setenv("WB_SANITIZE_LOOSE_BILLING", "0")
 	input := "cch=one; cch=two\nKeep me."
-	if got := sanitizeText(input, false, true); got != input {
+	if got := sanitizeText(input, false, true, false); got != input {
 		t.Fatalf("loose disabled changed text: %q", got)
 	}
 	t.Setenv("WB_SANITIZE_LOOSE_BILLING", "1")
-	if got := sanitizeText(input, false, true); got != "Keep me." {
+	if got := sanitizeText(input, false, true, false); got != "Keep me." {
 		t.Fatalf("loose enabled = %q, want Keep me.", got)
 	}
-	if got := sanitizeText("ordinary cch=one text", false, true); got != "ordinary cch=one text" {
+	if got := sanitizeText("ordinary cch=one text", false, true, false); got != "ordinary cch=one text" {
 		t.Fatalf("single token removed: %q", got)
 	}
 }

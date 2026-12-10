@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/backup"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/settings"
@@ -159,6 +160,14 @@ func (h *SettingsHandlers) handleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	reply, err := h.Service.Save(r.Context(), patch)
 	if err != nil {
+		var corrupt *config.CorruptError
+		if errors.As(err, &corrupt) {
+			// The settings file exists but cannot be parsed. Writing would
+			// destroy the operator's copy, so report the preserved backup and
+			// leave the bytes untouched.
+			writeV1Error(w, http.StatusInternalServerError, "server_error", corrupt.Error())
+			return
+		}
 		status := http.StatusBadRequest
 		if strings.HasPrefix(err.Error(), "settings: save") || strings.Contains(err.Error(), "settings: load") {
 			status = http.StatusInternalServerError

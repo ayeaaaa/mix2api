@@ -237,6 +237,7 @@ func boolPointer(value bool) *bool { return &value }
 // ---------------------------------------------------------------------------
 
 func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "intl-1", realmIntl, map[string]any{
 		"product":  productDesktop,
@@ -273,7 +274,10 @@ func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
 	checks := map[string]string{
 		"Authorization":       "Bearer access-intl-1",
 		"X-Domain":            "www.workbuddy.ai",
-		"User-Agent":          "WorkBuddy/5.9.4 workbuddy-ai/5.9.4 CLI/2.165.0",
+		"User-Agent":          "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
+		"X-Client-Version":    "5.11.7",
+		"X-Client-Platform":   "linux",
+		"X-Client-Product":    "workbuddy-ai",
 		"Origin":              "https://www.workbuddy.ai",
 		"Referer":             "https://www.workbuddy.ai/",
 		"X-CodeBuddy-Request": "1",
@@ -329,7 +333,50 @@ func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
 	}
 }
 
+func TestChatClientHeadersStoredVersionOverride(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "intl-ovr", realmIntl, map[string]any{
+		"product": productDesktop,
+	})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"identity_versions": map[string]any{
+			"desktop_intl": "9.9.9",
+			"desktop_cli":  "3.0.0",
+		},
+	})
+	fake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	server := newChatTestServer(t, fake)
+	provider.chatBaseURL = server.URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+
+	calls := fake.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("chat calls = %d, want 1", len(calls))
+	}
+	headers := calls[0].Header
+	for name, want := range map[string]string{
+		"User-Agent":        "WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/3.0.0",
+		"X-Client-Version":  "9.9.9",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "workbuddy-ai",
+	} {
+		if got := headers.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestChatCNHeadersDeviceTokenAPIKeyAndEnterprise(t *testing.T) {
+	t.Setenv("WB_IDENTITY_OS", "Linux")
 	dir := t.TempDir()
 	writePoolSettings(t, dir, map[string]any{
 		"upstream": map[string]any{"device_token": "cn-device-secret"},
@@ -387,6 +434,15 @@ func TestChatCNHeadersDeviceTokenAPIKeyAndEnterprise(t *testing.T) {
 	if got := headers.Get("Accept-Language"); got != "zh-CN" {
 		t.Fatalf("Accept-Language = %q", got)
 	}
+	for name, want := range map[string]string{
+		"X-Client-Version":  "5.8.3",
+		"X-Client-Platform": "linux",
+		"X-Client-Product":  "WorkBuddy",
+	} {
+		if got := headers.Get(name); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
+	}
 }
 
 func TestChatCLIGzipBodyDropsAndCacheRetention(t *testing.T) {
@@ -421,7 +477,7 @@ func TestChatCLIGzipBodyDropsAndCacheRetention(t *testing.T) {
 	if got := headers.Get("Content-Encoding"); got != "gzip" {
 		t.Fatalf("Content-Encoding = %q", got)
 	}
-	for _, forbidden := range []string{"Origin", "Referer", "X-CodeBuddy-Request", "Accept-Language", "X-Requested-With"} {
+	for _, forbidden := range []string{"Origin", "Referer", "X-CodeBuddy-Request", "Accept-Language", "X-Requested-With", "X-Client-Version", "X-Client-Platform", "X-Client-Product"} {
 		if got := headers.Get(forbidden); got != "" {
 			t.Fatalf("CLI request sent %s = %q", forbidden, got)
 		}
@@ -1202,8 +1258,11 @@ func TestChatGuardAndBusyAdmission429(t *testing.T) {
 		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
 			t.Fatalf("busy error = %v, want 429", err)
 		}
-		if apiErr.RetryAfter <= 0 || apiErr.RetryAfter > time.Minute {
-			t.Fatalf("busy RetryAfter = %v", apiErr.RetryAfter)
+		if apiErr.RetryAfter != 5*time.Second {
+			t.Fatalf("busy RetryAfter = %v, want 5s", apiErr.RetryAfter)
+		}
+		if apiErr.ErrorCode() != "pool_busy" {
+			t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
 		}
 		if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrency") {
 			t.Fatalf("busy message = %q", apiErr.SafeMessage())
@@ -1250,6 +1309,57 @@ func TestChatGuardAndBusyAdmission429(t *testing.T) {
 	})
 }
 
+func TestPoolBusyAdmission429(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "pool-busy", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"workbuddy": map[string]any{"intl": map[string]any{"max_concurrent": 1}},
+	})
+	fake := &chatTestFake{body: ssePayload(chatChunk("ok", "stop"), "[DONE]")}
+	server := newChatTestServer(t, fake)
+	provider.chatBaseURL = server.URL
+
+	admission := NewAdmissionWithWait(1, 20*time.Millisecond)
+	provider.SetAdmission(admission)
+	if err := admission.Acquire(context.Background()); err != nil {
+		t.Fatalf("manual admission acquire: %v", err)
+	}
+	defer admission.Release()
+
+	_, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err == nil {
+		t.Fatal("saturated admission unexpectedly succeeded")
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("busy error = %T %v", err, err)
+	}
+	if apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("busy status = %d, want 429", apiErr.HTTPStatus())
+	}
+	if apiErr.ErrorType() != "rate_limit_error" {
+		t.Fatalf("busy type = %q, want rate_limit_error", apiErr.ErrorType())
+	}
+	if apiErr.ErrorCode() != "pool_busy" {
+		t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
+	}
+	if apiErr.RetryAfter != 5*time.Second {
+		t.Fatalf("busy RetryAfter = %v, want 5s", apiErr.RetryAfter)
+	}
+	if apiErr.ResetAt.IsZero() || !apiErr.ResetAt.After(time.Now()) {
+		t.Fatalf("busy ResetAt = %v", apiErr.ResetAt)
+	}
+	if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrent") {
+		t.Fatalf("busy message = %q", apiErr.SafeMessage())
+	}
+	if calls := fake.snapshot(); len(calls) != 0 {
+		t.Fatalf("saturated admission made %d upstream calls", len(calls))
+	}
+}
+
 func TestChatMaxConcurrentAdmission(t *testing.T) {
 	dir := t.TempDir()
 	writeChatAccount(t, dir, "intl-admission", realmIntl, map[string]any{"product": productDesktop})
@@ -1276,8 +1386,11 @@ func TestChatMaxConcurrentAdmission(t *testing.T) {
 
 	_, err = provider.OpenChat(context.Background(), request)
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusServiceUnavailable {
-		t.Fatalf("second OpenChat err = %v, want 503 busy", err)
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("second OpenChat err = %v, want 429 busy", err)
+	}
+	if apiErr.ErrorCode() != "pool_busy" {
+		t.Fatalf("busy code = %q, want pool_busy", apiErr.ErrorCode())
 	}
 	if !strings.Contains(strings.ToLower(apiErr.SafeMessage()), "concurrent") {
 		t.Fatalf("busy message = %q", apiErr.SafeMessage())
@@ -1350,8 +1463,11 @@ func TestChatSharedAdmissionAcrossRealmsAndFallback(t *testing.T) {
 		}
 		_, err = cn.OpenChat(context.Background(), request)
 		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusServiceUnavailable {
-			t.Fatalf("cn OpenChat while intl holds the shared permit = %v, want 503 busy", err)
+		if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+			t.Fatalf("cn OpenChat while intl holds the shared permit = %v, want 429 busy", err)
+		}
+		if apiErr.ErrorCode() != "pool_busy" {
+			t.Fatalf("cn busy code = %q, want pool_busy", apiErr.ErrorCode())
 		}
 		if calls := cnFake.snapshot(); len(calls) != 0 {
 			t.Fatalf("saturated cn request reached upstream %d times", len(calls))

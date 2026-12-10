@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -46,6 +48,8 @@ type creditsTestCall struct {
 	UserID         string
 	APIKey         string
 	ClientPlatform string
+	ClientVersion  string
+	ClientProduct  string
 	DeviceToken    string
 	MachineID      string
 	SessionID      string
@@ -68,6 +72,8 @@ func (s *creditsTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		UserID:         r.Header.Get("X-User-Id"),
 		APIKey:         r.Header.Get("X-API-Key"),
 		ClientPlatform: r.Header.Get("X-Client-Platform"),
+		ClientVersion:  r.Header.Get("X-Client-Version"),
+		ClientProduct:  r.Header.Get("X-Client-Product"),
 		DeviceToken:    r.Header.Get("X-Device-Token"),
 		MachineID:      r.Header.Get("X-Machine-ID"),
 		SessionID:      r.Header.Get("X-Session-ID"),
@@ -527,6 +533,9 @@ func TestCreditsCNRefreshPersistsTierAndUsage(t *testing.T) {
 		if call.UserID != "cn-a" || call.ClientPlatform != "web" {
 			t.Fatalf("billing headers = %+v", call)
 		}
+		if call.ClientVersion != "5.8.3" || call.ClientProduct != "WorkBuddy" {
+			t.Fatalf("CN X-Client headers = %q/%q", call.ClientVersion, call.ClientProduct)
+		}
 		if call.DeviceToken != "device-secret-value" {
 			t.Fatalf("X-Device-Token = %q", call.DeviceToken)
 		}
@@ -821,6 +830,11 @@ func TestCreditsEnterpriseAPIKeyAndIntlFixtures(t *testing.T) {
 		}
 		if calls[0].DeviceToken != "" {
 			t.Fatalf("intl request carried X-Device-Token: %q", calls[0].DeviceToken)
+		}
+		if calls[0].ClientVersion != "5.11.7" || calls[0].ClientProduct != "workbuddy-ai" ||
+			calls[0].ClientPlatform != "web" {
+			t.Fatalf("intl X-Client headers = %q/%q/%q",
+				calls[0].ClientVersion, calls[0].ClientProduct, calls[0].ClientPlatform)
 		}
 		if calls[0].MachineID != creditDerivedID("intl-a", "machine") ||
 			calls[0].SessionID != creditDerivedID("intl-a", "session") {
@@ -2089,5 +2103,231 @@ func TestCreditsCNUsesOfficialSummaryTotalsWhenRowsExist(t *testing.T) {
 	}
 	if snapshot.UsedPercent != "20.0%" || snapshot.RemainPercent != "80.0%" {
 		t.Fatalf("summary percentages = %q/%q", snapshot.UsedPercent, snapshot.RemainPercent)
+	}
+}
+
+func TestReserveOverrideEffectiveValueAndFreeExemption(t *testing.T) {
+	dir := t.TempDir()
+	writePoolSettings(t, dir, map[string]any{
+		"limits": map[string]any{
+			"reserve_credits": map[string]any{"global": 20, "intl": 20, "cn": 10},
+		},
+	})
+	writePoolAccount(t, dir, "zero", realmIntl, map[string]any{
+		"credits":                map[string]any{"remain": 0, "size": 100},
+		"reserveCreditsOverride": 0,
+	})
+	writePoolAccount(t, dir, "inherit", realmIntl, map[string]any{
+		"credits": map[string]any{"remain": 15, "size": 100},
+	})
+	writePoolAccount(t, dir, "custom", realmCN, map[string]any{
+		"credits":                map[string]any{"remain": 25, "size": 100},
+		"reserveCreditsOverride": 30,
+	})
+
+	_, intlPool := newPoolProvider(t, realmIntl, dir)
+	intlPool.SetFreeModels([]string{"hy3"})
+	zero := intlPool.Get("zero")
+	inherit := intlPool.Get("inherit")
+	if zero == nil || inherit == nil {
+		t.Fatal("missing intl reserve-override accounts")
+	}
+	if zero.ReserveCredits != 0 {
+		t.Fatalf("zero override effective reserve = %d, want 0", zero.ReserveCredits)
+	}
+	if zero.ReserveBlocked("paid-model") {
+		t.Fatal("zero override blocked a paid model")
+	}
+	if inherit.ReserveCredits != 20 {
+		t.Fatalf("inherited effective reserve = %d, want 20", inherit.ReserveCredits)
+	}
+	if !inherit.ReserveBlocked("paid-model") {
+		t.Fatal("inherited reserve did not block a paid model")
+	}
+	if inherit.ReserveBlocked("hy3") {
+		t.Fatal("inherited reserve blocked a free model")
+	}
+
+	_, cnPool := newPoolProvider(t, realmCN, dir)
+	cnPool.SetFreeModels([]string{"hy4-preview-f"})
+	custom := cnPool.Get("custom")
+	if custom == nil {
+		t.Fatal("missing cn reserve-override account")
+	}
+	if custom.ReserveCredits != 30 {
+		t.Fatalf("positive override effective reserve = %d, want 30", custom.ReserveCredits)
+	}
+	if !custom.ReserveBlocked("paid-model") {
+		t.Fatal("positive override did not block a paid model")
+	}
+	if custom.ReserveBlocked("hy4-preview-f") {
+		t.Fatal("positive override blocked a free model")
+	}
+}
+
+func TestReserveOverridePersistenceReloadImport(t *testing.T) {
+	dir := t.TempDir()
+	zero := 0
+	saved, err := SaveAccount(dir, Auth{
+		UID:                    "save-zero",
+		AccessToken:            makeJWT(t, map[string]any{"sub": "save-zero", "exp": 4102444800}),
+		Realm:                  realmIntl,
+		ReserveCreditsOverride: &zero,
+	})
+	if err != nil {
+		t.Fatalf("SaveAccount zero: %v", err)
+	}
+	loaded, err := LoadAccount(saved.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount zero: %v", err)
+	}
+	if loaded.ReserveCreditsOverride == nil || *loaded.ReserveCreditsOverride != 0 {
+		t.Fatalf("reloaded zero override = %v", loaded.ReserveCreditsOverride)
+	}
+
+	positive := 18
+	saved, err = SaveAccount(dir, Auth{
+		UID:                    "save-positive",
+		AccessToken:            makeJWT(t, map[string]any{"sub": "save-positive", "exp": 4102444800}),
+		Realm:                  realmIntl,
+		ReserveCreditsOverride: &positive,
+	})
+	if err != nil {
+		t.Fatalf("SaveAccount positive: %v", err)
+	}
+	loaded, err = LoadAccount(saved.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount positive: %v", err)
+	}
+	if loaded.ReserveCreditsOverride == nil || *loaded.ReserveCreditsOverride != 18 {
+		t.Fatalf("reloaded positive override = %v", loaded.ReserveCreditsOverride)
+	}
+
+	importZeroToken := makeJWT(t, map[string]any{"sub": "import-zero", "exp": 4102444800})
+	importPositiveToken := makeJWT(t, map[string]any{"sub": "import-positive", "exp": 4102444800})
+	importEmptyToken := makeJWT(t, map[string]any{"sub": "import-empty", "exp": 4102444800})
+	document := []byte(`[
+		{"uid":"import-zero","accessToken":"` + importZeroToken + `","realm":"intl","reserveCreditsOverride":0},
+		{"uid":"import-positive","accessToken":"` + importPositiveToken + `","realm":"intl","reserveCreditsOverride":"18"},
+		{"uid":"import-empty","accessToken":"` + importEmptyToken + `","realm":"intl","reserveCreditsOverride":""}
+	]`)
+	result, err := ImportAccounts(dir, document, "", false)
+	if err != nil {
+		t.Fatalf("ImportAccounts: %v", err)
+	}
+	if len(result.Added) != 3 || len(result.Invalid) != 0 {
+		t.Fatalf("import result = %+v", result)
+	}
+	for uid, want := range map[string]*int{
+		"import-zero":     &zero,
+		"import-positive": &positive,
+		"import-empty":    nil,
+	} {
+		account, err := LoadAccount(filepath.Join(dir, uid+".json"))
+		if err != nil {
+			t.Fatalf("LoadAccount(%s): %v", uid, err)
+		}
+		if want == nil {
+			if account.ReserveCreditsOverride != nil {
+				t.Fatalf("%s override = %v, want nil", uid, *account.ReserveCreditsOverride)
+			}
+			continue
+		}
+		if account.ReserveCreditsOverride == nil || *account.ReserveCreditsOverride != *want {
+			t.Fatalf("%s override = %v, want %d", uid, account.ReserveCreditsOverride, *want)
+		}
+	}
+
+	// A duplicate login/import without the field keeps the existing override.
+	keepToken := makeJWT(t, map[string]any{"sub": "keep", "exp": 4102444800})
+	keep := 7
+	if _, err := SaveAccount(dir, Auth{
+		UID: "keep", AccessToken: keepToken, Realm: realmIntl,
+		ReserveCreditsOverride: &keep,
+	}); err != nil {
+		t.Fatalf("SaveAccount keep: %v", err)
+	}
+	keepDoc := []byte(`[{"uid":"keep","accessToken":"` + keepToken + `","realm":"intl"}]`)
+	if _, err := ImportAccounts(dir, keepDoc, "", true); err != nil {
+		t.Fatalf("ImportAccounts keep: %v", err)
+	}
+	account, err := LoadAccount(filepath.Join(dir, "keep.json"))
+	if err != nil {
+		t.Fatalf("LoadAccount keep: %v", err)
+	}
+	if account.ReserveCreditsOverride == nil || *account.ReserveCreditsOverride != 7 {
+		t.Fatalf("relogin dropped override = %v", account.ReserveCreditsOverride)
+	}
+	// An explicit 0 on overwrite replaces the inherited value.
+	zeroDoc := []byte(`[{"uid":"keep","accessToken":"` + keepToken + `","realm":"intl","reserveCreditsOverride":0}]`)
+	if _, err := ImportAccounts(dir, zeroDoc, "", true); err != nil {
+		t.Fatalf("ImportAccounts explicit zero: %v", err)
+	}
+	account, err = LoadAccount(filepath.Join(dir, "keep.json"))
+	if err != nil {
+		t.Fatalf("LoadAccount keep zero: %v", err)
+	}
+	if account.ReserveCreditsOverride == nil || *account.ReserveCreditsOverride != 0 {
+		t.Fatalf("explicit zero override = %v", account.ReserveCreditsOverride)
+	}
+}
+
+func TestReserveOverrideInvalidNegativeIsIgnored(t *testing.T) {
+	dir := t.TempDir()
+	negative := -3
+	saved, err := SaveAccount(dir, Auth{
+		UID:                    "negative",
+		AccessToken:            makeJWT(t, map[string]any{"sub": "negative", "exp": 4102444800}),
+		Realm:                  realmIntl,
+		ReserveCreditsOverride: &negative,
+	})
+	if err != nil {
+		t.Fatalf("SaveAccount negative: %v", err)
+	}
+	loaded, err := LoadAccount(saved.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount negative: %v", err)
+	}
+	if loaded.ReserveCreditsOverride != nil {
+		t.Fatalf("negative override survived = %d", *loaded.ReserveCreditsOverride)
+	}
+
+	raw := []byte(`{"uid":"raw-negative","accessToken":"` +
+		makeJWT(t, map[string]any{"sub": "raw-negative", "exp": 4102444800}) +
+		`","realm":"intl","reserveCreditsOverride":-3}`)
+	if err := os.WriteFile(filepath.Join(dir, "raw-negative.json"), raw, 0o600); err != nil {
+		t.Fatalf("write raw negative: %v", err)
+	}
+	loaded, err = LoadAccount(filepath.Join(dir, "raw-negative.json"))
+	if err != nil {
+		t.Fatalf("LoadAccount raw negative: %v", err)
+	}
+	if loaded.ReserveCreditsOverride != nil {
+		t.Fatalf("raw negative override survived = %d", *loaded.ReserveCreditsOverride)
+	}
+}
+
+func TestReserveOverrideAddExplicitValueWins(t *testing.T) {
+	_, pool, _ := newCreditsPool(t, realmIntl, map[string]map[string]any{"a": nil})
+	existing := 25
+	if err := pool.SetReserveCreditsOverride("a", &existing); err != nil {
+		t.Fatalf("SetReserveCreditsOverride: %v", err)
+	}
+	explicitZero := 0
+	account, err := pool.Add(Auth{
+		UID:                    "a",
+		AccessToken:            "access-a",
+		RefreshToken:           "refresh-a",
+		Realm:                  realmIntl,
+		ReserveCreditsOverride: &explicitZero,
+	})
+	if err != nil {
+		t.Fatalf("Add explicit override: %v", err)
+	}
+	if account.Auth.ReserveCreditsOverride == nil || *account.Auth.ReserveCreditsOverride != 0 {
+		t.Fatalf("explicit override lost = %v", account.Auth.ReserveCreditsOverride)
+	}
+	if account.ReserveCredits != 0 {
+		t.Fatalf("explicit override effective reserve = %d, want 0", account.ReserveCredits)
 	}
 }

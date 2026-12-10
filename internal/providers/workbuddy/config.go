@@ -69,11 +69,26 @@ type Config struct {
 	AccountMaxConcurrent int  `json:"account_max_concurrent"`
 	AutoSwitchProduct    bool `json:"auto_switch_product"`
 
+	// CatalogRemoteEnabled gates every automatic /v3/config fetch (request
+	// driven, startup/daily background). When false the provider replays the
+	// last archived successful response and keeps its live model IDs, so the
+	// intl free-model alias does not regress to the paid -sg build. Manual
+	// panel refresh is never gated.
+	CatalogRemoteEnabled bool `json:"catalog_remote_enabled"`
+
 	// RealmFallbackEnabled is v1's realm_fallback_enabled switch: an intl
 	// request that is rate-limited or has no usable intl account may be replayed
 	// on the cn exit. It is independent from AutoSwitchProduct, which changes a
 	// single account's wire identity, not which realm serves the request.
 	RealmFallbackEnabled bool `json:"realm_fallback_enabled"`
+
+	// RealmFallbackChain is the opt-in ordered exit list used after the primary
+	// exit fails. It is independent of RealmFallbackEnabled so deployments can
+	// keep the legacy intl→cn switch while adopting an explicit chain. Empty
+	// means off; invalid realms are dropped and duplicates keep their first
+	// position. The provider's own realm is kept in storage/view so the full
+	// chain round-trips; runtime target selection skips it.
+	RealmFallbackChain []string `json:"realm_fallback_chain"`
 
 	// Restricted403RotateMax mirrors v1's default 0: an account-level 403/11140
 	// parks the account and stops the request instead of rotating the same
@@ -114,7 +129,9 @@ func defaultConfig(realm string) Config {
 		MaxConcurrent:          defaultMaxConcurrent,
 		AccountMaxConcurrent:   defaultAccountMaxConcurrent,
 		AutoSwitchProduct:      false,
+		CatalogRemoteEnabled:   true,
 		RealmFallbackEnabled:   false,
+		RealmFallbackChain:     nil,
 		Restricted403RotateMax: 0,
 		AutoSwitchProducts:     append([]string(nil), defaultAutoSwitchProducts...),
 		IdentityVersions:       Versions{},
@@ -131,6 +148,17 @@ func normalizeRealm(realm string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// normalizeFallbackRealm accepts every exit a WorkBuddy realm may fall back
+// to. Raccoon is a cross-provider target, so it is not a WorkBuddy realm and
+// never goes through normalizeRealm.
+func normalizeFallbackRealm(realm string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(realm))
+	if normalized == "raccoon" {
+		return "raccoon", true
+	}
+	return normalizeRealm(normalized)
 }
 
 func realmOrDefault(realm string) string {
@@ -240,8 +268,12 @@ func rawRealmSettings(settings map[string]any, realm string) map[string]any {
 	inherit("auto_switch_product", value, exists)
 	value, exists = settings["auto_switch_products"]
 	inherit("auto_switch_products", value, exists)
+	value, exists = settings["catalog_remote_enabled"]
+	inherit("catalog_remote_enabled", value, exists)
 	value, exists = settings["realm_fallback_enabled"]
 	inherit("realm_fallback_enabled", value, exists)
+	value, exists = settings["realm_fallback_chain"]
+	inherit("realm_fallback_chain", value, exists)
 	value, exists = settings["restricted_403_rotate_max"]
 	inherit("restricted_403_rotate_max", value, exists)
 	value, exists = settings["identity_versions"]
@@ -285,17 +317,25 @@ func SaveConfig(store *config.Store, realm string, patch map[string]any) (Config
 		switch key {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "account_max_concurrent",
-			"auto_switch_product", "realm_fallback_enabled",
-			"restricted_403_rotate_max", "auto_switch_products",
+			"auto_switch_product", "catalog_remote_enabled", "realm_fallback_enabled",
+			"realm_fallback_chain", "restricted_403_rotate_max", "auto_switch_products",
 			"identity_versions", "private_data":
 			raw[key] = value
 		}
 	}
 	merged := normalizeConfig(raw, normalized)
 
-	if _, err := store.Merge(map[string]any{
+	stored := map[string]any{
 		"workbuddy": map[string]any{normalized: configValues(merged)},
-	}); err != nil {
+	}
+	if _, present := patch["realm_fallback_chain"]; present {
+		// The chain is a single global setting shared by both realm
+		// contributors. Keep the top-level key authoritative so the intl and
+		// cn SettingsView payloads cannot overwrite each other with a
+		// realm-filtered copy.
+		stored["realm_fallback_chain"] = append([]string(nil), merged.RealmFallbackChain...)
+	}
+	if _, err := store.Merge(stored); err != nil {
 		return Config{}, fmt.Errorf("workbuddy: save config: %w", err)
 	}
 	return LoadConfig(store, normalized), nil
@@ -311,7 +351,9 @@ func configValues(cfg Config) map[string]any {
 		"max_concurrent":            cfg.MaxConcurrent,
 		"account_max_concurrent":    cfg.AccountMaxConcurrent,
 		"auto_switch_product":       cfg.AutoSwitchProduct,
+		"catalog_remote_enabled":    cfg.CatalogRemoteEnabled,
 		"realm_fallback_enabled":    cfg.RealmFallbackEnabled,
+		"realm_fallback_chain":      append([]string(nil), cfg.RealmFallbackChain...),
 		"restricted_403_rotate_max": cfg.Restricted403RotateMax,
 		"auto_switch_products":      cfg.AutoSwitchProducts,
 		"identity_versions":         versionsValues(cfg.IdentityVersions),
@@ -341,7 +383,9 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 	)
 	cfg.AccountMaxConcurrent = accountMaxConcurrentValue(raw["account_max_concurrent"])
 	cfg.AutoSwitchProduct = isTrue(raw["auto_switch_product"])
+	cfg.CatalogRemoteEnabled = boolOrDefault(raw["catalog_remote_enabled"], true)
 	cfg.RealmFallbackEnabled = isTrue(raw["realm_fallback_enabled"])
+	cfg.RealmFallbackChain = realmFallbackChainValue(raw["realm_fallback_chain"])
 	cfg.Restricted403RotateMax = boundedInt(raw["restricted_403_rotate_max"], 0, 0, 100)
 	cfg.AutoSwitchProducts = autoSwitchProductsValue(raw["auto_switch_products"])
 	if value, exists := raw["identity_versions"]; exists {
@@ -415,6 +459,49 @@ func autoSwitchProductsValue(value any) []string {
 		for _, item := range defaultAutoSwitchProducts {
 			add(item)
 		}
+	}
+	return out
+}
+
+// realmFallbackChainValue normalizes an ordered exit list. The provider's own
+// realm is deliberately kept so the settings projection can round-trip a
+// reverse chain; runtime target selection skips it. Invalid names are ignored
+// and duplicates keep their first position. A string is accepted as a
+// comma/whitespace-separated list for hand-edited settings.
+func realmFallbackChainValue(value any) []string {
+	var values []any
+	switch typed := value.(type) {
+	case []any:
+		values = typed
+	case []string:
+		values = make([]any, 0, len(typed))
+		for _, item := range typed {
+			values = append(values, item)
+		}
+	case string:
+		fields := strings.FieldsFunc(typed, func(r rune) bool {
+			return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		})
+		values = make([]any, 0, len(fields))
+		for _, item := range fields {
+			values = append(values, item)
+		}
+	default:
+		return nil
+	}
+
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool)
+	for _, item := range values {
+		normalized, ok := normalizeFallbackRealm(stringValue(item))
+		if !ok || seen[normalized] {
+			continue
+		}
+		seen[normalized] = true
+		out = append(out, normalized)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

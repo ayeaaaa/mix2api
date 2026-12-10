@@ -1609,7 +1609,7 @@ func TestAdmissionWaitUsesSchedulingGuardHook(t *testing.T) {
 	writePoolAccount(t, dir, "guarded", realmIntl, nil)
 	_, pool := newPoolProvider(t, realmIntl, dir)
 	pool.SetGuardCheck(func(*Account, string) bool { return true })
-	wait, reason := pool.AdmissionWait("m", nil)
+	wait, reason, _ := pool.AdmissionWait("m", nil)
 	if wait <= 0 || reason == "" {
 		t.Fatalf("guard hook admission wait = %v/%q, want a wait", wait, reason)
 	}

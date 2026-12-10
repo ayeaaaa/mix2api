@@ -296,6 +296,9 @@ func (p *Pool) newAccount(auth Auth, maxConcurrent int) *Account {
 	if account.Weight < minWeight {
 		account.Weight = minWeight
 	}
+	if auth.ReserveCreditsOverride != nil {
+		account.ReserveCredits = *auth.ReserveCreditsOverride
+	}
 	// Seed the runtime restriction from the persisted window at load time so a
 	// restarted provider does not hot-probe a still-restricted account.
 	seedRuntimeRestrictionLocked(account)
@@ -1270,6 +1273,7 @@ func cloneAuth(auth Auth) Auth {
 	if auth.DisabledModels != nil {
 		copied.DisabledModels = append([]string(nil), auth.DisabledModels...)
 	}
+	copied.ReserveCreditsOverride = cloneIntPointer(auth.ReserveCreditsOverride)
 	return copied
 }
 
@@ -1610,14 +1614,41 @@ func (p *Pool) NoteSuccess(a *Account, model ...string) error {
 	return err
 }
 
+// NoteSearchSuccess clears account-level error/cooldown state after a
+// successful agentic search. Unlike NoteSuccess it never clears per-model
+// quota windows: a search does not exercise any chat model, so wiping those
+// windows would make chat retry an exhausted model.
+func (p *Pool) NoteSearchSuccess(a *Account) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("workbuddy: pool is nil")
+	}
+	a.mu.Lock()
+	a.State.ErrCount = 0
+	a.State.LastError = ""
+	a.State.CoolUntil = time.Time{}
+	a.tokenExpired = false
+	if !a.State.ManualDisabled && !taskBanned(a.Auth) {
+		a.State.Disabled = false
+		a.State.DisabledBy = ""
+		a.State.Reason = ""
+	}
+	a.mu.Unlock()
+	return nil
+}
+
 // AdmissionWait explains why Pick found no candidate and, when the reason is a
 // temporary local admission limit, returns the shortest wait until one could
-// become usable. Guard-blocked and concurrency-busy pools are rate-limited
-// (429) in the chat layer, not reported as an unavailable pool (503). A pool
-// with genuinely disabled/cooling/expired accounts returns 0 and stays 503.
-func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Duration, string) {
+// become usable plus whether every usable account is merely concurrency-busy.
+// Guard-blocked and concurrency-busy pools are rate-limited (429) in the chat
+// layer, not reported as an unavailable pool (503); concurrency-busy also uses
+// v1's pool_busy code and 5-second retry. A pool with genuinely
+// disabled/cooling/expired accounts returns 0 and stays 503.
+func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Duration, string, bool) {
 	if p == nil {
-		return 0, ""
+		return 0, "", false
 	}
 	model = strings.TrimSpace(model)
 	lower := strings.ToLower(model)
@@ -1629,7 +1660,8 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 	usable := false
 	var best time.Duration
 	reason := ""
-	consider := func(wait time.Duration, why string) {
+	bestBusy := false
+	consider := func(wait time.Duration, why string, busy bool) {
 		if wait <= 0 || why == "" {
 			return
 		}
@@ -1639,6 +1671,7 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 		if best == 0 || wait < best {
 			best = wait
 			reason = why
+			bestBusy = busy
 		}
 	}
 
@@ -1685,11 +1718,11 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 		account.mu.RUnlock()
 
 		if modelWait > 0 {
-			consider(modelWait, "every usable WorkBuddy account is waiting for the upstream model window to reset")
+			consider(modelWait, "every usable WorkBuddy account is waiting for the upstream model window to reset", false)
 			continue
 		}
 		if busy {
-			consider(time.Second, "every usable WorkBuddy account is already serving its concurrency cap")
+			consider(5*time.Second, admissionBusyReason, true)
 			continue
 		}
 		if guard != nil && guard(account, model) {
@@ -1697,16 +1730,21 @@ func (p *Pool) AdmissionWait(model string, exclude map[string]bool) (time.Durati
 			if name == "" {
 				name = "custom"
 			}
-			consider(guardAdmissionWait(name, now, midnight), guardAdmissionReason(name))
+			consider(guardAdmissionWait(name, now, midnight), guardAdmissionReason(name), false)
 			continue
 		}
 		usable = true
 	}
 	if usable || candidates == 0 {
-		return 0, ""
+		return 0, "", false
 	}
-	return best, reason
+	return best, reason, bestBusy
 }
+
+// admissionBusyReason is the v1-facing explanation for a pool-wide
+// concurrency wait. Classification uses the explicit busy flag above, never
+// this string.
+const admissionBusyReason = "every usable WorkBuddy account is already serving its concurrency cap"
 
 func guardAdmissionWait(guard string, now, midnight time.Time) time.Duration {
 	switch guard {
@@ -2026,6 +2064,10 @@ func (p *Pool) Add(auth Auth) (*Account, error) {
 		// Resolve the slot before taking Account.mu: resolveProxySlot snapshots
 		// Pool.mu, and the documented lock order is Pool.mu before Account.mu.
 		runtimeProxy := p.resolveProxySlot(saved.ProxySlot, saved.Extra)
+		p.mu.RLock()
+		limitsApplied := p.limitsApplied
+		limitValues := p.limitValues
+		p.mu.RUnlock()
 		existing.mu.Lock()
 		if existing.removed {
 			existing.mu.Unlock()
@@ -2034,6 +2076,13 @@ func (p *Pool) Add(auth Auth) (*Account, error) {
 		existing.Auth = saved
 		existing.Auth.ProxyURL = runtimeProxy
 		existing.Path = saved.Path
+		if limitsApplied {
+			applyReserveCredits(existing, limitValues)
+		} else if saved.ReserveCreditsOverride != nil {
+			existing.ReserveCredits = *saved.ReserveCreditsOverride
+		} else {
+			existing.ReserveCredits = 0
+		}
 		existing.Credits = credits
 		existing.DisabledModels = disabledModelSet(saved.DisabledModels)
 		existing.Group = saved.Group
@@ -2100,6 +2149,9 @@ func preserveStableAuth(auth *Auth, old Auth) {
 	}
 	if auth.Weight <= minWeight && old.Weight > minWeight {
 		auth.Weight = old.Weight
+	}
+	if auth.ReserveCreditsOverride == nil {
+		auth.ReserveCreditsOverride = cloneIntPointer(old.ReserveCreditsOverride)
 	}
 	if len(auth.DisabledModels) == 0 && len(old.DisabledModels) > 0 {
 		auth.DisabledModels = append([]string(nil), old.DisabledModels...)

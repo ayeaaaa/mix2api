@@ -25,6 +25,13 @@ const (
 	// LoginPath redeems a browser authorization code for an account.
 	LoginPath = "/api/web/auth/v1/login_with_authorization_code"
 
+	// UserInfoPath resolves the authoritative account UID and trusted-device
+	// state. IAMConfirmPath is the one-time confirmation for a fresh IAM ticket,
+	// and DeviceBindPath binds this gateway as a trusted desktop device.
+	UserInfoPath   = "/api/web/auth/v1/user_info"
+	IAMConfirmPath = "/api/web/auth/v1/iam/confirm"
+	DeviceBindPath = "/api/web/auth/v1/devices_current_bind"
+
 	// OAuthTTLSeconds, OAUTHMaxSessions, state bytes, and session-id bytes
 	// match v1's loopback OAuth table.
 	OAuthTTLSeconds  = 300
@@ -101,6 +108,7 @@ type raccoonCatalogStatus struct {
 }
 
 var _ providers.Provider = (*Provider)(nil)
+var _ providers.MediaProvider = (*Provider)(nil)
 var _ providers.HTTPError = (*APIError)(nil)
 
 // New returns the production Raccoon provider. The accounts directory is the
@@ -358,6 +366,125 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 	}
 	_, _ = p.applySettings()
 	return p.pool.OpenChat(ctx, req)
+}
+
+// ResolveFallbackModel maps a model requested from another exit onto this
+// provider's catalogue without any network I/O. It is used only by an opt-in
+// cross-exit fallback chain; an unknown model never gets a guessed id.
+func (p *Provider) ResolveFallbackModel(model string) (string, bool) {
+	if p == nil || p.pool == nil {
+		return "", false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return "", false
+	}
+	models := p.pool.fallbackCatalogModels()
+	for _, item := range models {
+		id, _ := item["id"].(string)
+		if strings.EqualFold(strings.TrimSpace(id), model) {
+			return id, true
+		}
+	}
+	normalized := normalizeFallbackModelID(model)
+	if normalized == "" {
+		return "", false
+	}
+	for _, item := range models {
+		id, _ := item["id"].(string)
+		if normalizeFallbackModelID(id) == normalized {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// ReadyForModel reports whether at least one healthy account can serve model.
+func (p *Provider) ReadyForModel(model string) bool {
+	if p == nil || p.pool == nil {
+		return false
+	}
+	now := p.pool.timeNow()
+	for _, account := range p.pool.Accounts() {
+		if account == nil || !account.Ready(now, model) {
+			continue
+		}
+		account.mu.Lock()
+		models := cloneModels(account.Models)
+		account.mu.Unlock()
+		// An account whose catalog has not been fetched yet may still serve
+		// the model; once it has a catalog, the id must be present.
+		if len(models) == 0 || catalogHasModel(models, model) {
+			return true
+		}
+	}
+	return false
+}
+
+func catalogHasModel(models []providers.Model, model string) bool {
+	key := strings.ToLower(strings.TrimSpace(model))
+	for _, item := range models {
+		id, _ := item["id"].(string)
+		if strings.ToLower(strings.TrimSpace(id)) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) fallbackCatalogModels() []providers.Model {
+	if p == nil {
+		return nil
+	}
+	models := make([]providers.Model, 0)
+	seen := make(map[string]bool)
+	add := func(list []providers.Model) {
+		for _, item := range list {
+			id, _ := item["id"].(string)
+			key := strings.ToLower(strings.TrimSpace(id))
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			models = append(models, item)
+		}
+	}
+	for _, account := range p.Accounts() {
+		if account == nil {
+			continue
+		}
+		account.mu.Lock()
+		add(cloneModels(account.Models))
+		account.mu.Unlock()
+	}
+	p.catalogMu.Lock()
+	add(cloneModels(p.catalog.models))
+	p.catalogMu.Unlock()
+	add(seedCatalogModels())
+	return models
+}
+
+// normalizeFallbackModelID compares cross-provider ids that differ only in the
+// Raccoon `sn-` prefix, a batch suffix, or dot/dash separators.
+func normalizeFallbackModelID(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(model, "sn-") {
+		model = strings.TrimPrefix(model, "sn-")
+	}
+	for _, suffix := range []string{"-1017", "-9999"} {
+		if strings.HasSuffix(model, suffix) && len(model) > len(suffix) {
+			model = strings.TrimSuffix(model, suffix)
+			break
+		}
+	}
+	var builder strings.Builder
+	for _, char := range model {
+		if char == '.' || char == '-' || char == '_' || char == ' ' {
+			continue
+		}
+		builder.WriteRune(char)
+	}
+	return builder.String()
 }
 
 // Jobs contributes the opt-in daily-activity check-in job. The scheduler calls

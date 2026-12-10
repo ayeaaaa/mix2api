@@ -17,6 +17,7 @@ import (
 type apiFailure struct {
 	Status  int
 	Type    string
+	Code    string
 	Message string
 	Hint    string
 }
@@ -61,6 +62,10 @@ func providerFailure(err error) *apiFailure {
 		if errors.As(err, &hintErr) {
 			failure.Hint = strings.TrimSpace(hintErr.GatewayHint())
 		}
+		var codeErr providers.ErrorCoder
+		if errors.As(err, &codeErr) {
+			failure.Code = strings.TrimSpace(codeErr.ErrorCode())
+		}
 		return failure
 	}
 
@@ -72,18 +77,18 @@ func providerFailure(err error) *apiFailure {
 func writeFailure(w http.ResponseWriter, err error) {
 	var failure *apiFailure
 	if errors.As(err, &failure) && failure != nil {
-		writeV1ErrorWithHint(w, failure.Status, failure.Type, failure.Message, failure.Hint)
+		writeV1ErrorWithRetryHintCode(w, failure.Status, failure.Type, failure.Code, failure.Message, 0, time.Time{}, failure.Hint)
 		return
 	}
 	mapped := providerFailure(err)
 	if mapped.Status == http.StatusTooManyRequests {
 		var retry providers.RetryMetadata
 		if errors.As(err, &retry) {
-			writeV1ErrorWithRetryAndHint(w, mapped.Status, mapped.Type, mapped.Message, retry.RetryDelay(), retry.RetryReset(), mapped.Hint)
+			writeV1ErrorWithRetryHintCode(w, mapped.Status, mapped.Type, mapped.Code, mapped.Message, retry.RetryDelay(), retry.RetryReset(), mapped.Hint)
 			return
 		}
 	}
-	writeV1ErrorWithHint(w, mapped.Status, mapped.Type, mapped.Message, mapped.Hint)
+	writeV1ErrorWithRetryHintCode(w, mapped.Status, mapped.Type, mapped.Code, mapped.Message, 0, time.Time{}, mapped.Hint)
 }
 
 // writeV1Error is the single v1 error envelope writer used by the generic API
@@ -95,17 +100,17 @@ func writeV1Error(w http.ResponseWriter, status int, errType, message string) {
 // writeV1ErrorWithHint adds v1's optional gateway_hint beside the error. An
 // empty hint omits the key entirely; no hint is ever synthesized here.
 func writeV1ErrorWithHint(w http.ResponseWriter, status int, errType, message, hint string) {
-	writeV1ErrorWithRetryAndHint(w, status, errType, message, 0, time.Time{}, hint)
+	writeV1ErrorWithRetryHintCode(w, status, errType, "", message, 0, time.Time{}, hint)
 }
 
 // writeV1ErrorWithRetry writes the v1 envelope plus the rate-limit metadata v1
 // clients consume: Retry-After, absolute reset headers, and the same fields in
 // the JSON body.
 func writeV1ErrorWithRetry(w http.ResponseWriter, status int, errType, message string, wait time.Duration, reset time.Time) {
-	writeV1ErrorWithRetryAndHint(w, status, errType, message, wait, reset, "")
+	writeV1ErrorWithRetryHintCode(w, status, errType, "", message, wait, reset, "")
 }
 
-func writeV1ErrorWithRetryAndHint(w http.ResponseWriter, status int, errType, message string, wait time.Duration, reset time.Time, hint string) {
+func writeV1ErrorWithRetryHintCode(w http.ResponseWriter, status int, errType, code, message string, wait time.Duration, reset time.Time, hint string) {
 	if status < 400 || status > 599 {
 		status = http.StatusBadGateway
 	}
@@ -130,6 +135,9 @@ func writeV1ErrorWithRetryAndHint(w http.ResponseWriter, status int, errType, me
 		"message": message,
 		"type":    errType,
 		"code":    status,
+	}
+	if code = strings.TrimSpace(code); code != "" {
+		payload["code"] = code
 	}
 	if seconds > 0 {
 		payload["retry_after"] = seconds

@@ -2423,3 +2423,133 @@ func TestAccountSummariesExposeLivePool(t *testing.T) {
 		}
 	}
 }
+
+func TestReserveOverrideRouteSetValidationAndView(t *testing.T) {
+	f := newWBRoutesFixture(t)
+	account := wbRouteAddAccount(t, f.intl, "uid-reserve", realmIntl, nil)
+	f.intl.ApplyLimits(map[string]any{
+		"reserve_credits": map[string]any{"global": 20, "intl": 20, "cn": 20},
+	}, nil)
+	account.SetCredits(&CreditSnapshot{Remain: 10, Size: 100})
+
+	// nil (inherit) is the default: the global reserve applies.
+	rec := f.do(http.MethodGet, "/accounts", nil)
+	rows := wbRouteObjects(t, decodeWBRoutesJSON(t, rec)["accounts"])
+	if len(rows) != 1 {
+		t.Fatalf("accounts = %#v", rows)
+	}
+	if rows[0]["reserveCreditsOverride"] != nil {
+		t.Fatalf("default override = %#v, want nil", rows[0]["reserveCreditsOverride"])
+	}
+	if rows[0]["reserveCredits"].(json.Number).String() != "20" {
+		t.Fatalf("inherited reserve = %#v, want 20", rows[0]["reserveCredits"])
+	}
+
+	set := func(value any) *httptest.ResponseRecorder {
+		return f.do(http.MethodPost, "/accounts/set", map[string]any{
+			"uid": "uid-reserve", "reserveCreditsOverride": value,
+		})
+	}
+
+	rec = set(0)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set zero status=%d body=%s", rec.Code, rec.Body)
+	}
+	view := decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"].(json.Number).String() != "0" ||
+		view["reserveCredits"].(json.Number).String() != "0" || view["reserveBlocked"] != false {
+		t.Fatalf("zero override view = %#v", view)
+	}
+
+	rec = set("30")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set positive status=%d body=%s", rec.Code, rec.Body)
+	}
+	view = decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"].(json.Number).String() != "30" ||
+		view["reserveCredits"].(json.Number).String() != "30" || view["reserveBlocked"] != true {
+		t.Fatalf("positive override view = %#v", view)
+	}
+	reloaded, err := LoadAccount(account.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount: %v", err)
+	}
+	if reloaded.ReserveCreditsOverride == nil || *reloaded.ReserveCreditsOverride != 30 {
+		t.Fatalf("persisted override = %v", reloaded.ReserveCreditsOverride)
+	}
+
+	rec = set(nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set inherit status=%d body=%s", rec.Code, rec.Body)
+	}
+	view = decodeWBRoutesJSON(t, rec)["account"].(map[string]any)
+	if view["reserveCreditsOverride"] != nil || view["reserveCredits"].(json.Number).String() != "20" {
+		t.Fatalf("inherit view = %#v", view)
+	}
+
+	for _, bad := range []any{-1, true, "abc", 1.5} {
+		rec = set(bad)
+		if rec.Code != http.StatusBadRequest ||
+			!strings.Contains(rec.Body.String(), "reserveCreditsOverride") {
+			t.Fatalf("invalid override %#v status=%d body=%s", bad, rec.Code, rec.Body)
+		}
+	}
+
+	rec = f.do(http.MethodPost, "/accounts/set", map[string]any{"uid": "uid-reserve"})
+	if rec.Code != http.StatusBadRequest ||
+		!strings.Contains(rec.Body.String(), "reserveCreditsOverride") {
+		t.Fatalf("nothing-to-update status=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
+func TestReserveOverrideAddAPIKeyPreservesExisting(t *testing.T) {
+	f := newWBRoutesFixture(t)
+	f.cn.ApplyLimits(map[string]any{
+		"reserve_credits": map[string]any{"global": 20, "intl": 20, "cn": 20},
+	}, nil)
+	key := "ck_routeoverride.secret-value"
+	rec := f.do(http.MethodPost, "/accounts/add-api-key", map[string]any{
+		"key": key, "nickname": "Original Key",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("add-api-key status=%d body=%s", rec.Code, rec.Body)
+	}
+	uid := "apikey-routeoverride"
+	rec = f.do(http.MethodPost, "/accounts/set", map[string]any{
+		"uid": uid, "reserveCreditsOverride": 25,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set override status=%d body=%s", rec.Code, rec.Body)
+	}
+
+	// Re-adding the same static key replaces the account. The operator's
+	// override and the effective reserve must survive the replacement.
+	rec = f.do(http.MethodPost, "/accounts/add-api-key", map[string]any{
+		"key": key, "nickname": "Renamed Key",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-add-api-key status=%d body=%s", rec.Code, rec.Body)
+	}
+	body := decodeWBRoutesJSON(t, rec)
+	if body["updated"] != true {
+		t.Fatalf("re-add did not report updated: %#v", body)
+	}
+	view := body["account"].(map[string]any)
+	if view["reserveCreditsOverride"].(json.Number).String() != "25" {
+		t.Fatalf("override after re-add = %#v", view["reserveCreditsOverride"])
+	}
+	if view["reserveCredits"].(json.Number).String() != "25" || view["reserveBlocked"] != true {
+		t.Fatalf("effective reserve after re-add = %#v", view)
+	}
+	account := f.cn.Pool().Get(uid)
+	if account == nil {
+		t.Fatal("API key account missing after re-add")
+	}
+	reloaded, err := LoadAccount(account.Path)
+	if err != nil {
+		t.Fatalf("LoadAccount: %v", err)
+	}
+	if reloaded.ReserveCreditsOverride == nil || *reloaded.ReserveCreditsOverride != 25 {
+		t.Fatalf("persisted override after re-add = %v", reloaded.ReserveCreditsOverride)
+	}
+}

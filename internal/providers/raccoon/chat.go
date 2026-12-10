@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 	if err != nil {
 		return nil, err
 	}
+	title := chatTurnTitle(req.Raw)
 	if settingflags.DefaultTrue(settings, "reasoning_effort_map") {
 		applyReasoningEffortMap(body, model)
 	}
@@ -155,7 +157,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			continue
 		}
 
-		stream, attemptErr := p.openChatAccount(ctx, account, body, model, client, tokens, cfg)
+		stream, attemptErr := p.openChatAccount(ctx, account, body, model, title, client, tokens, cfg)
 		if attemptErr == nil {
 			if egressBackoff {
 				transport.NoteEgressSuccess(account.ProxyURL())
@@ -280,6 +282,7 @@ func (p *Pool) openChatAccount(
 	account *Account,
 	body map[string]json.RawMessage,
 	model string,
+	title string,
 	client *HTTPClient,
 	tokens *TokenManager,
 	cfg Config,
@@ -288,7 +291,8 @@ func (p *Pool) openChatAccount(
 		return nil, errors.New("raccoon: chat http client is not configured")
 	}
 	upstream := cloneRawBody(body)
-	if err := p.clampOutputTokens(account, model, upstream); err != nil {
+	p.applyProtocolTransforms(account, model, upstream, cfg)
+	if err := p.clampOutputTokens(account, model, upstream, int64(cfg.effectiveMinOutputTokens())); err != nil {
 		return nil, err
 	}
 	encoded, err := json.Marshal(upstream)
@@ -300,7 +304,20 @@ func (p *Pool) openChatAccount(
 		}
 	}
 
-	stream, attemptErr := p.runChatAccountAttempt(ctx, account, encoded, model, client, tokens, cfg)
+	stream, attemptErr := p.runChatAccountAttempt(ctx, account, encoded, model, title, client, tokens, cfg)
+	// v1 retries once when the upstream rejects an output-token value with a
+	// concrete max_tokens range. Clamp into that range and resend the same
+	// account once; a second rejection is terminal for this attempt.
+	if attemptErr != nil && !errors.Is(attemptErr, ErrCredentialsChanged) {
+		if lo, hi, ok := maxTokensRangeFromError(attemptErr); ok {
+			if clamped, changed := clampMaxTokensRange(upstream, lo, hi, int64(cfg.effectiveMinOutputTokens())); changed {
+				encoded, err = json.Marshal(clamped)
+				if err == nil {
+					stream, attemptErr = p.runChatAccountAttempt(ctx, account, encoded, model, title, client, tokens, cfg)
+				}
+			}
+		}
+	}
 	if errors.Is(attemptErr, ErrCredentialsChanged) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -308,7 +325,7 @@ func (p *Pool) openChatAccount(
 		// Retry once from the top so Ensure and the generation snapshot use the
 		// current credentials. This is the same acquired slot, never a second
 		// Acquire.
-		stream, attemptErr = p.runChatAccountAttempt(ctx, account, encoded, model, client, tokens, cfg)
+		stream, attemptErr = p.runChatAccountAttempt(ctx, account, encoded, model, title, client, tokens, cfg)
 	}
 	if errors.Is(attemptErr, ErrCredentialsChanged) {
 		// Do not expose a Task 9 internal credential race to the client. A
@@ -326,6 +343,7 @@ func (p *Pool) runChatAccountAttempt(
 	account *Account,
 	encoded []byte,
 	model string,
+	title string,
 	client *HTTPClient,
 	tokens *TokenManager,
 	cfg Config,
@@ -359,7 +377,7 @@ func (p *Pool) runChatAccountAttempt(
 		}
 
 		stream, sendErr := p.sendChatRequest(
-			ctx, account, client, chatHeaders(snapshot.Auth), encoded, model,
+			ctx, account, client, chatHeaders(snapshot.Auth, title), encoded, model,
 			authSecretValues(snapshot.Auth), cfg,
 		)
 		if sendErr != nil {
@@ -847,12 +865,193 @@ func cloneRawBody(body map[string]json.RawMessage) map[string]json.RawMessage {
 	return cloned
 }
 
+// chatTurnTitle extracts the desktop turn title from the client payload. It
+// travels as X-RACCOON-Title instead of the request body, matching v1.
+func chatTurnTitle(raw map[string]json.RawMessage) string {
+	value, ok := raw["title"]
+	if !ok {
+		return ""
+	}
+	var title string
+	if json.Unmarshal(value, &title) != nil {
+		return ""
+	}
+	return strings.TrimSpace(title)
+}
+
+// safeHeaderTitle makes a turn title safe for one HTTP header value. CR/LF are
+// flattened, and a non-ASCII title is percent-encoded as UTF-8 so a transport
+// that only accepts Latin-1 still carries the original text losslessly.
+func safeHeaderTitle(title string) string {
+	title = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(title))
+	if title == "" {
+		return ""
+	}
+	ascii := true
+	for _, r := range title {
+		if r < 0x20 || r == 0x7f || r > 0x7e {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return title
+	}
+	var builder strings.Builder
+	for index := 0; index < len(title); index++ {
+		char := title[index]
+		if char >= 'A' && char <= 'Z' || char >= 'a' && char <= 'z' ||
+			char >= '0' && char <= '9' || char == '-' || char == '.' ||
+			char == '_' || char == '~' {
+			builder.WriteByte(char)
+			continue
+		}
+		builder.WriteString(fmt.Sprintf("%%%02X", char))
+	}
+	return builder.String()
+}
+
+// applyProtocolTransforms applies v1's thinking-model wire rules. Temperature
+// is removed only for a reasoning model or a body that explicitly enables
+// thinking, so non-thinking requests keep their sampling settings.
+func (p *Pool) applyProtocolTransforms(
+	account *Account,
+	model string,
+	body map[string]json.RawMessage,
+	cfg Config,
+) {
+	if !cfg.effectiveStripTemperature() {
+		return
+	}
+	if p.thinkingModel(account, model, body) {
+		delete(body, "temperature")
+	}
+}
+
+func (p *Pool) thinkingModel(account *Account, model string, body map[string]json.RawMessage) bool {
+	if _, ok := body["thinking"]; ok {
+		return true
+	}
+	if raw, ok := body["enable_thinking"]; ok {
+		var enabled bool
+		if json.Unmarshal(raw, &enabled) == nil && enabled {
+			return true
+		}
+	}
+	return p.modelSupportsReasoning(account, model)
+}
+
+// modelSupportsReasoning mirrors modelOutputLimit's non-network lookup order:
+// the selected account's catalog, the shared last-good catalog, then the seed
+// table.
+func (p *Pool) modelSupportsReasoning(account *Account, model string) bool {
+	key := strings.ToLower(strings.TrimSpace(model))
+	if key == "" {
+		return false
+	}
+	if account != nil {
+		account.mu.Lock()
+		models := cloneModels(account.Models)
+		account.mu.Unlock()
+		if catalogReasoning(models, key) {
+			return true
+		}
+	}
+	p.catalogMu.Lock()
+	shared := cloneModels(p.catalog.models)
+	p.catalogMu.Unlock()
+	if catalogReasoning(shared, key) {
+		return true
+	}
+	if seed, ok := seedModelsByID[key]; ok {
+		return containsCatalogTag(seed.tags, "reasoning")
+	}
+	return false
+}
+
+func catalogReasoning(models []providers.Model, key string) bool {
+	for _, item := range models {
+		id, _ := item["id"].(string)
+		if strings.ToLower(strings.TrimSpace(id)) != key {
+			continue
+		}
+		if catalogBool(item["reasoning"]) {
+			return true
+		}
+		return containsCatalogTag(catalogTagList(item["tags"]), "reasoning")
+	}
+	return false
+}
+
+var maxTokensRangePattern = regexp.MustCompile(
+	`(?i)max_tokens[^\[\]]{0,40}\[\s*(\d+)\s*,\s*(\d+)\s*\]`,
+)
+
+// maxTokensRangeFromError extracts v1's concrete [lo, hi] max_tokens range
+// from a 400 rejection. Any other failure is not retried.
+func maxTokensRangeFromError(err error) (int64, int64, bool) {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr == nil || apiErr.Kind != KindBadRequest {
+		return 0, 0, false
+	}
+	match := maxTokensRangePattern.FindStringSubmatch(apiErr.Message)
+	if len(match) != 3 {
+		return 0, 0, false
+	}
+	low, lowErr := strconv.ParseInt(match[1], 10, 64)
+	high, highErr := strconv.ParseInt(match[2], 10, 64)
+	if lowErr != nil || highErr != nil || high <= 0 {
+		return 0, 0, false
+	}
+	return low, high, true
+}
+
+// clampMaxTokensRange clamps every output-token spelling into the upstream
+// range. The floor is capped by the upstream high bound so a small model
+// cannot be pushed above its accepted range.
+func clampMaxTokensRange(
+	body map[string]json.RawMessage,
+	low, high, floor int64,
+) (map[string]json.RawMessage, bool) {
+	out := cloneRawBody(body)
+	effectiveLow := low
+	if floor > effectiveLow {
+		effectiveLow = floor
+	}
+	if high > 0 && effectiveLow > high {
+		effectiveLow = high
+	}
+	changed := false
+	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
+		raw, ok := out[key]
+		if !ok {
+			continue
+		}
+		requested, present, err := decodeOutputTokens(raw)
+		if err != nil || !present {
+			continue
+		}
+		next := requested
+		if high > 0 && next > high {
+			next = high
+		} else if next < effectiveLow {
+			next = effectiveLow
+		}
+		if next != requested {
+			out[key] = json.RawMessage(strconv.FormatInt(next, 10))
+			changed = true
+		}
+	}
+	return out, changed
+}
+
 // clampOutputTokens validates and clamps both OpenAI output-token spellings.
 // A nil value is left untouched, matching v1's `body.get(key) is None`.
 func (p *Pool) clampOutputTokens(
 	account *Account,
 	model string,
 	body map[string]json.RawMessage,
+	floor int64,
 ) error {
 	limit := p.modelOutputLimit(account, model)
 	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
@@ -870,6 +1069,9 @@ func (p *Pool) clampOutputTokens(
 		}
 		if !present {
 			continue
+		}
+		if floor > 0 && requested < floor {
+			requested = floor
 		}
 		if limit > 0 && requested > limit {
 			requested = limit
@@ -990,7 +1192,7 @@ func catalogOutputLimit(models []providers.Model, key string) int64 {
 
 // chatHeaders mirrors v1's desktop-client SSE headers exactly. X-Org-Code is
 // only sent for a real organization identity.
-func chatHeaders(auth Auth) http.Header {
+func chatHeaders(auth Auth, title string) http.Header {
 	headers := make(http.Header)
 	headers.Set("Authorization", "Bearer "+cleanToken(auth.AccessToken))
 	headers.Set("Content-Type", "application/json")
@@ -999,6 +1201,9 @@ func chatHeaders(auth Auth) http.Header {
 	headers.Set("X-Client-Version", ClientVersion)
 	headers.Set("X-Raccoon-Language", ClientLanguage)
 	headers.Set("Cache-Control", "no-store")
+	if safe := safeHeaderTitle(title); safe != "" {
+		headers.Set("X-RACCOON-Title", safe)
+	}
 	identity := strings.TrimSpace(auth.OfficeIdentity)
 	if identity != "" &&
 		!strings.EqualFold(identity, "personal") &&

@@ -20,6 +20,10 @@ func TestConfigDefaults(t *testing.T) {
 		ModelsTTLSeconds:     600,
 		MaxConcurrent:        1,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 
 	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
@@ -47,6 +51,10 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		ModelsTTLSeconds:     60,
 		MaxConcurrent:        10,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -64,6 +72,10 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		ModelsTTLSeconds:     86400,
 		MaxConcurrent:        1,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -86,6 +98,10 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 		ModelsTTLSeconds:     600,
 		MaxConcurrent:        1,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -146,6 +162,10 @@ func TestConfigSaveClampsAndPreservesUnknownKeys(t *testing.T) {
 		ModelsTTLSeconds:     60,
 		MaxConcurrent:        10,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)
@@ -224,6 +244,10 @@ func TestConfigSaveInvalidValuesFallBackToDefaults(t *testing.T) {
 		ModelsTTLSeconds:     600,
 		MaxConcurrent:        1,
 		AutoClaimLogin:       false,
+		MinOutputTokens:      2048,
+		StripTemperature:     true,
+		minOutputSet:         true,
+		stripTemperatureSet:  true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)

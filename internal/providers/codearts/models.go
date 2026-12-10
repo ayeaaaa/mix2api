@@ -373,3 +373,278 @@ func codeartsCreditInfo(mid string, now time.Time) (string, string, string, stri
 	rate := codeartsCredits[key]
 	return rate, "", rate, rate
 }
+
+// Context/image budget constants from v2.4.5.
+const (
+	// contextPromptBytesPerToken is the measured text density for this
+	// deployment. The estimate only decides whether to shrink an output
+	// reservation, so it is deliberately slightly optimistic.
+	contextPromptBytesPerToken = 3.6
+
+	// contextMinOutputReserve is the smallest answer worth sending. Below it
+	// the request is refused with an actionable message instead of a truncated
+	// reply.
+	contextMinOutputReserve int64 = 1024
+
+	// maxRequestImageBytes is the measured encoded-image ceiling. The upstream
+	// accepts 9.03 MB and rejects 10.10 MB; 9.5 MiB is the tightest safe value.
+	maxRequestImageBytes int64 = 9961472
+)
+
+// contextWindowFallbacks covers CodeArts model ids the bundled tables do not
+// list. A freshly started gateway has an empty account catalogue and can
+// receive chat before the first discovery finishes, so the guard must not
+// silently do nothing during that window.
+var contextWindowFallbacks = map[string]int64{
+	"deepseek-v4.1-flash-1017": 1048576,
+}
+
+// chatContextLimit returns the model's prompt+completion window. Lookup order:
+// the account catalogue, exact-id fallbacks, then the bundled WorkBuddy tables
+// (also tried with a trailing -<digits> build suffix stripped). Zero means
+// unknown and callers must not guess.
+func chatContextLimit(account *Account, model string) int64 {
+	key := strings.ToLower(strings.TrimSpace(model))
+	if account != nil && key != "" {
+		account.mu.Lock()
+		models := cloneModels(account.Models)
+		account.mu.Unlock()
+		for _, item := range models {
+			id := strings.ToLower(strings.TrimSpace(modelText(item["id"])))
+			if id != key {
+				continue
+			}
+			for _, field := range []string{"context_window", "context_length", "max_input_tokens"} {
+				if value := modelInt(item[field]); value > 0 {
+					return value
+				}
+			}
+		}
+	}
+	candidates := []string{key}
+	if base := chatBaseModelID(key); base != "" && base != key {
+		candidates = append(candidates, base)
+	}
+	// Exact ids win over the base-name lookup: a dated build can have a
+	// different window from its base name.
+	for _, candidate := range candidates {
+		if value := contextWindowFallbacks[candidate]; value > 0 {
+			return value
+		}
+	}
+	for _, candidate := range candidates {
+		if limits, ok := workbuddyFallbackLimits[candidate]; ok && limits[0] > 0 {
+			return limits[0]
+		}
+	}
+	return 0
+}
+
+// chatBaseModelID strips a trailing -<at least 3 digits> build suffix.
+func chatBaseModelID(model string) string {
+	index := strings.LastIndex(model, "-")
+	if index < 0 || index == len(model)-1 {
+		return ""
+	}
+	suffix := model[index+1:]
+	if len(suffix) < 3 {
+		return ""
+	}
+	for _, r := range suffix {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	return model[:index]
+}
+
+// estimateChatPromptTokens roughly sizes the prompt so the output reservation
+// can be fitted. Image payloads are excluded from the text byte count and
+// charged a fixed per-image allowance instead; a naive bytes/token count would
+// over-estimate screenshots by two orders of magnitude.
+func estimateChatPromptTokens(body map[string]any) int64 {
+	textBytes, images := chatPromptTextBytes(body)
+	return int64(float64(textBytes)/contextPromptBytesPerToken) + images*1500
+}
+
+func chatPromptTextBytes(value any) (int64, int64) {
+	switch typed := value.(type) {
+	case string:
+		return int64(len(typed)), 0
+	case []any:
+		var text, images int64
+		for _, item := range typed {
+			itemText, itemImages := chatPromptTextBytes(item)
+			text += itemText
+			images += itemImages
+		}
+		return text, images
+	case []map[string]any:
+		var text, images int64
+		for _, item := range typed {
+			itemText, itemImages := chatPromptTextBytes(item)
+			text += itemText
+			images += itemImages
+		}
+		return text, images
+	case map[string]any:
+		if chatImagePart(typed) {
+			images := int64(1)
+			var text int64
+			for key, item := range typed {
+				if key == "image_url" || key == "url" || key == "source" || key == "data" {
+					continue
+				}
+				keyText, keyImages := chatPromptTextBytes(key)
+				itemText, itemImages := chatPromptTextBytes(item)
+				text += keyText + itemText
+				images += keyImages + itemImages
+			}
+			return text, images
+		}
+		var text, images int64
+		for _, item := range typed {
+			itemText, itemImages := chatPromptTextBytes(item)
+			text += itemText
+			images += itemImages
+		}
+		return text, images
+	case nil:
+		return 0, 0
+	default:
+		return int64(len(modelText(value))), 0
+	}
+}
+
+func chatImagePart(part map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(modelText(part["type"]))) {
+	case "image_url", "input_image", "image":
+		return true
+	}
+	_, hasImage := part["image_url"]
+	return hasImage
+}
+
+// fitChatContextWindow shrinks the output reservation when prompt + completion
+// exceeds the model window. An explicit client max_tokens is only ever shrunk.
+// When even the minimum reserve cannot fit, it returns an actionable 400.
+func fitChatContextWindow(account *Account, model string, body map[string]any) *APIError {
+	context := chatContextLimit(account, model)
+	if context <= 0 {
+		return nil
+	}
+
+	prompt := estimateChatPromptTokens(body)
+	key := ""
+	if value, ok := body["max_tokens"]; ok && value != nil {
+		key = "max_tokens"
+	} else if value, ok := body["max_completion_tokens"]; ok && value != nil {
+		key = "max_completion_tokens"
+	}
+	reserve := chatOutputTokenLimit(account, model)
+	if key != "" {
+		if explicit := modelInt(body[key]); explicit > 0 {
+			reserve = explicit
+		}
+	}
+	if reserve <= 0 {
+		return nil
+	}
+
+	available := context - prompt
+	if available >= reserve {
+		return nil
+	}
+	if available < contextMinOutputReserve {
+		return &APIError{
+			Kind:   KindBadRequest,
+			Status: http.StatusBadRequest,
+			Code:   "context_window_exceeded",
+			Message: fmt.Sprintf(
+				"对话上下文超出模型上限：估算 prompt 约 %d tokens，模型上下文窗口 %d tokens，放不下最小输出预留 %d tokens。请压缩对话历史后重试（客户端一般有 /compact 或新建会话）。",
+				prompt, context, contextMinOutputReserve),
+		}
+	}
+	if key == "" {
+		key = "max_tokens"
+	}
+	body[key] = available
+	return nil
+}
+
+// chatImagePayloadBytes sums the encoded base64 image payload across the
+// request body. Only image parts are charged; text is never included.
+func chatImagePayloadBytes(body map[string]any) int64 {
+	var total int64
+	var walk func(value any)
+	walk = func(value any) {
+		switch typed := value.(type) {
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case []map[string]any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			if chatImagePart(typed) {
+				total += chatImagePartPayloadBytes(typed)
+				return
+			}
+			for _, item := range typed {
+				walk(item)
+			}
+		}
+	}
+	walk(body)
+	return total
+}
+
+func chatImagePartPayloadBytes(part map[string]any) int64 {
+	raw := part["image_url"]
+	if raw == nil {
+		raw = part["url"]
+	}
+	if raw == nil {
+		raw = part["source"]
+	}
+	blob := ""
+	switch typed := raw.(type) {
+	case map[string]any:
+		blob = modelText(typed["url"])
+		if blob == "" {
+			blob = modelText(typed["data"])
+		}
+		if blob == "" {
+			if nested, ok := typed["source"].(map[string]any); ok {
+				blob = modelText(nested["data"])
+			}
+		}
+	case nil:
+	default:
+		blob = modelText(typed)
+	}
+	if blob == "" {
+		blob = modelText(part["data"])
+	}
+	return int64(len(blob))
+}
+
+// checkChatImageBudget refuses a request whose encoded images exceed the
+// upstream's tolerance. Without this the request spends 15-140 seconds
+// upstream and only then receives the opaque "request param is invalid" 400.
+func checkChatImageBudget(body map[string]any) *APIError {
+	total := chatImagePayloadBytes(body)
+	if total <= maxRequestImageBytes {
+		return nil
+	}
+	return &APIError{
+		Kind:   KindBadRequest,
+		Status: http.StatusBadRequest,
+		Code:   "image_payload_too_large",
+		Message: fmt.Sprintf(
+			"本次请求的图片总量 %.1f MB，超过本网关的限制 %.1f MB（上游约在 9.5~10 MB 之间开始拒绝）。请减少截图数量或先压缩图片再重试（例如先裁剪到需要的区域）。",
+			float64(total)/1048576.0, float64(maxRequestImageBytes)/1048576.0),
+	}
+}

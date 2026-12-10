@@ -81,6 +81,10 @@ type APIError struct {
 	// recovery clock. They are advisory and not part of providers.HTTPError.
 	RetryAfter time.Duration
 	ResetAt    time.Time
+
+	// Code overrides the numeric HTTP status in the v1 error envelope. It is
+	// used for the string code "pool_busy"; empty keeps the status.
+	Code string
 }
 
 func (e *APIError) Error() string {
@@ -187,6 +191,15 @@ func (e *APIError) RetryReset() time.Time {
 		return time.Time{}
 	}
 	return e.ResetAt
+}
+
+// ErrorCode exposes v1's optional string error code. Empty means the envelope
+// keeps the numeric HTTP status.
+func (e *APIError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return strings.TrimSpace(e.Code)
 }
 
 func newAPIError(kind ErrorKind, status int, message string) *APIError {

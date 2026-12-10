@@ -187,13 +187,13 @@ func bumpAnalyticsModels(target map[string]AnalyticsModel, model string, row Row
 
 // foldAnalyticsRow folds one row into the all-time or window half. The key
 // roster fields (realms/last_at) only move on the all-time fold.
-func (s *Service) foldAnalyticsRow(row Row, realm string, maps *analyticsMaps, window bool, cost float64) {
+func (s *Service) foldAnalyticsRow(row Row, realm string, maps *analyticsMaps, window bool, cost float64, aliases map[string]string) {
 	outcome := RowOutcome(row)
 	if outcome == "client_aborted" {
 		return
 	}
 	isErr := outcome != "completed"
-	model := rowModelKey(row)
+	model := canonicalModelWith(aliases, rowModelKey(row))
 	if model == "" {
 		model = "(unknown)"
 	}
@@ -306,12 +306,14 @@ func (s *Service) Analytics(ctx context.Context, opts AnalyticsOptions) (map[str
 	}
 	window := ParseRange(opts.Range, opts.Since, opts.Until)
 	realm := scopeRealm(opts.Realm)
-	cacheKey := fmt.Sprintf("%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until))
+	aliases := s.statsAliasTable()
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s|%s", realm, boundKey(window.Since), boundKey(window.Until),
+		CacheFingerprint(statsAliasesFingerprint(aliases)), CacheFingerprint(s.pricingFingerprint()))
 	if value, _, ok := s.resultGet("analytics", cacheKey); ok {
 		return value.(map[string]any), nil
 	}
 
-	allMaps, err := s.analyticsAllTime(ctx, realm)
+	allMaps, err := s.analyticsAllTime(ctx, realm, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +338,7 @@ func (s *Service) Analytics(ctx context.Context, opts AnalyticsOptions) (map[str
 			if cost.Known {
 				cny = cost.CNY
 			}
-			s.foldAnalyticsRow(row, realm, &winMaps, true, cny)
+			s.foldAnalyticsRow(row, realm, &winMaps, true, cny, aliases)
 			return nil
 		}); err != nil {
 			return nil, err
@@ -350,13 +352,13 @@ func (s *Service) Analytics(ctx context.Context, opts AnalyticsOptions) (map[str
 	return payload, nil
 }
 
-func (s *Service) analyticsAllTime(ctx context.Context, realm string) (analyticsMaps, error) {
-	if maps, ok := s.adoptAnalytics(ctx, realm); ok {
+func (s *Service) analyticsAllTime(ctx context.Context, realm string, aliases map[string]string) (analyticsMaps, error) {
+	if maps, ok := s.adoptAnalytics(ctx, realm, aliases); ok {
 		return maps, nil
 	}
 	if s.Rollup != nil {
-		if maps, offset, ok := s.Rollup.Analytics(ctx, s, realm); ok {
-			s.saveAnalytics(realm, maps, offset)
+		if maps, offset, ok := s.Rollup.Analytics(ctx, s, realm, aliases); ok {
+			s.saveAnalytics(realm, maps, offset, aliases)
 			return maps, nil
 		}
 	}
@@ -371,20 +373,20 @@ func (s *Service) analyticsAllTime(ctx context.Context, realm string) (analytics
 		if cost.Known {
 			cny = cost.CNY
 		}
-		s.foldAnalyticsRow(row, realm, &maps, false, cny)
+		s.foldAnalyticsRow(row, realm, &maps, false, cny, aliases)
 		if at, ok := RowAt(row); ok {
-			s.foldAnalyticsDay(&maps, at, realm, row, cny)
+			s.foldAnalyticsDay(&maps, at, realm, row, cny, aliases)
 		}
 		return nil
 	})
 	if err != nil {
 		return analyticsMaps{}, err
 	}
-	s.saveAnalytics(realm, maps, offset)
+	s.saveAnalytics(realm, maps, offset, aliases)
 	return maps, nil
 }
 
-func (s *Service) adoptAnalytics(ctx context.Context, realm string) (analyticsMaps, bool) {
+func (s *Service) adoptAnalytics(ctx context.Context, realm string, aliases map[string]string) (analyticsMaps, bool) {
 	if s.Cache == nil {
 		return analyticsMaps{}, false
 	}
@@ -397,6 +399,9 @@ func (s *Service) adoptAnalytics(ctx context.Context, realm string) (analyticsMa
 			continue
 		}
 		if !s.cacheFingerprintOK(entry) {
+			continue
+		}
+		if !s.cacheStatsFingerprintOK(entry) {
 			continue
 		}
 		offset, ok := ValidateCachePosition(entry, s.Store.Paths.Log)
@@ -473,9 +478,9 @@ func (s *Service) adoptAnalytics(ctx context.Context, realm string) (analyticsMa
 			if cost.Known {
 				cny = cost.CNY
 			}
-			s.foldAnalyticsRow(row, realm, &maps, false, cny)
+			s.foldAnalyticsRow(row, realm, &maps, false, cny, aliases)
 			if at, ok := RowAt(row); ok {
-				s.foldAnalyticsDay(&maps, at, realm, row, cny)
+				s.foldAnalyticsDay(&maps, at, realm, row, cny, aliases)
 			}
 			return nil
 		})
@@ -483,7 +488,7 @@ func (s *Service) adoptAnalytics(ctx context.Context, realm string) (analyticsMa
 			return analyticsMaps{}, false
 		}
 		if newOffset != offset || !v2 {
-			s.saveAnalytics(realm, maps, newOffset)
+			s.saveAnalytics(realm, maps, newOffset, aliases)
 		}
 		return maps, true
 	}
@@ -494,13 +499,13 @@ func analyticsDayKey(when time.Time) string {
 	return when.In(time.Local).Format("2006-01-02")
 }
 
-func (s *Service) foldAnalyticsDay(maps *analyticsMaps, at float64, realm string, row Row, cost float64) {
+func (s *Service) foldAnalyticsDay(maps *analyticsMaps, at float64, realm string, row Row, cost float64, aliases map[string]string) {
 	key := analyticsDayKey(time.Unix(int64(at), 0))
 	day, ok := maps.Days[key]
 	if !ok {
 		day = newAnalyticsMaps()
 	}
-	s.foldAnalyticsRow(row, realm, &day, true, cost)
+	s.foldAnalyticsRow(row, realm, &day, true, cost, aliases)
 	day.Days = nil
 	maps.Days[key] = day
 	if at > maps.MaxAt {
@@ -616,7 +621,7 @@ func mergeAnalyticsMaps(dst *analyticsMaps, src analyticsMaps) {
 	}
 }
 
-func (s *Service) saveAnalytics(realm string, maps analyticsMaps, offset int64) {
+func (s *Service) saveAnalytics(realm string, maps analyticsMaps, offset int64, aliases map[string]string) {
 	if s.Cache == nil || offset <= 0 {
 		return
 	}
@@ -628,6 +633,7 @@ func (s *Service) saveAnalytics(realm string, maps analyticsMaps, offset int64) 
 		"realm":      realm,
 		"pricing":    CacheFingerprint(s.pricingFingerprint()),
 		"realm_fp":   CacheFingerprint(s.realmFingerprint()),
+		"stats_fp":   CacheFingerprint(statsAliasesFingerprint(aliases)),
 		"data":       maps,
 		"days":       maps.Days,
 		"days_floor": maps.DaysFloor,

@@ -327,6 +327,68 @@ func wbAdminInt(value any) (int, bool) {
 	return 0, false
 }
 
+// wbAdminReserveOverride parses reserveCreditsOverride. nil and a blank string
+// mean "inherit"; 0 disables the reserve; a positive integer overrides it. A
+// bool, fractional number, non-numeric string, or negative value is rejected.
+// The returned message distinguishes a negative value from a bad type so the
+// panel error is actionable.
+func wbAdminReserveOverride(value any) (*int, string) {
+	const invalid = "reserveCreditsOverride must be a non-negative integer or null"
+	const negative = "reserveCreditsOverride must be >= 0"
+	switch typed := value.(type) {
+	case nil:
+		return nil, ""
+	case bool:
+		return nil, invalid
+	case int:
+		if typed < 0 {
+			return nil, negative
+		}
+		return &typed, ""
+	case json.Number:
+		if number, err := typed.Int64(); err == nil {
+			if number < 0 {
+				return nil, negative
+			}
+			converted := int(number)
+			return &converted, ""
+		}
+		if number, err := typed.Float64(); err == nil {
+			if number != float64(int64(number)) {
+				return nil, invalid
+			}
+			if number < 0 {
+				return nil, negative
+			}
+			converted := int(number)
+			return &converted, ""
+		}
+	case float64:
+		if typed != float64(int64(typed)) {
+			return nil, invalid
+		}
+		if typed < 0 {
+			return nil, negative
+		}
+		converted := int(typed)
+		return &converted, ""
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil, ""
+		}
+		number, err := strconv.Atoi(text)
+		if err != nil {
+			return nil, invalid
+		}
+		if number < 0 {
+			return nil, negative
+		}
+		return &number, ""
+	}
+	return nil, invalid
+}
+
 func wbAdminStringList(value any) ([]string, bool) {
 	switch typed := value.(type) {
 	case nil:
@@ -2368,6 +2430,18 @@ func (p *Provider) handleAccountPatch(w http.ResponseWriter, r *http.Request, pa
 		}
 		recognized = true
 	}
+	if raw, present := payload["reserveCreditsOverride"]; present {
+		override, message := wbAdminReserveOverride(raw)
+		if message != "" {
+			writeWBAdminError(w, wbBadRequest(message))
+			return
+		}
+		if err := provider.Pool().SetReserveCreditsOverride(uid, override); err != nil {
+			writeWBAdminError(w, wbAdminErrorFrom(err))
+			return
+		}
+		recognized = true
+	}
 	if raw, present := payload["note"]; present {
 		if err := provider.Pool().SetNote(uid, wbAdminText(raw)); err != nil {
 			writeWBAdminError(w, wbAdminErrorFrom(err))
@@ -2435,7 +2509,7 @@ func (p *Provider) handleAccountPatch(w http.ResponseWriter, r *http.Request, pa
 		recognized = true
 	}
 	if !recognized {
-		writeWBAdminError(w, wbBadRequest("nothing to update: pass 'enabled', 'tasksEnabled', 'weight', 'note', 'group', 'disabledModels', 'proxySlot' or 'proxy'"))
+		writeWBAdminError(w, wbBadRequest("nothing to update: pass 'enabled', 'tasksEnabled', 'weight', 'reserveCreditsOverride', 'note', 'group', 'disabledModels', 'proxySlot' or 'proxy'"))
 		return
 	}
 	provider.invalidateHealth()
@@ -3182,6 +3256,23 @@ func (p *Provider) handleRealm(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// realmFallbackChainSetting returns the single global chain shared by both
+// realm contributors. The stored top-level key is authoritative; when an older
+// install only has the nested per-realm value, intl supplies the fallback so cn
+// cannot overwrite it with a self-filtered copy.
+func (p *Provider) realmFallbackChainSetting(settings map[string]any) []string {
+	if raw, exists := settings["realm_fallback_chain"]; exists {
+		return realmFallbackChainValue(raw)
+	}
+	if intl := p.providerForRealm(realmIntl); intl != nil {
+		return append([]string(nil), intl.refreshSettings().RealmFallbackChain...)
+	}
+	if p != nil {
+		return append([]string(nil), p.refreshSettings().RealmFallbackChain...)
+	}
+	return nil
+}
+
 func (p *Provider) settingsView() map[string]any {
 	p.refreshSettings()
 	settings := map[string]any{}
@@ -3215,10 +3306,12 @@ func (p *Provider) settingsView() map[string]any {
 		"proxySlots":                     slots,
 		"auto_switch_product":            intlCfg.AutoSwitchProduct,
 		"auto_switch_products":           append([]string(nil), intlCfg.AutoSwitchProducts...),
+		"catalog_remote_enabled":         intlCfg.CatalogRemoteEnabled,
 		"identity_versions":              versions,
 		"identity":                       map[string]any{"private_data": intlCfg.PrivateData, "versions": versions},
 		"account_max_concurrent":         intlCfg.AccountMaxConcurrent,
 		"realm_fallback_enabled":         intlCfg.RealmFallbackEnabled,
+		"realm_fallback_chain":           p.realmFallbackChainSetting(settings),
 		"upstream": map[string]any{
 			"header_timeout_seconds": intlCfg.TimeoutSeconds,
 			"idle_timeout_seconds":   intlCfg.StreamTimeoutSeconds,
@@ -3321,7 +3414,8 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	globalPatch := map[string]any{}
 	for _, key := range []string{
 		"auto_switch_product", "auto_switch_products", "identity_versions",
-		"account_max_concurrent", "realm_fallback_enabled",
+		"account_max_concurrent", "catalog_remote_enabled", "realm_fallback_enabled",
+		"realm_fallback_chain",
 	} {
 		if value, present := payload[key]; present {
 			globalPatch[key] = value

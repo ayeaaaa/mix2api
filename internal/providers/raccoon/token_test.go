@@ -1055,3 +1055,163 @@ func assertNoTokenValues(t *testing.T, text string, values ...string) {
 		}
 	}
 }
+
+// TestRaccoonAuthConcurrentRefreshSingleFlight verifies the hardening contract:
+// concurrent forced refreshes for one account share exactly one upstream call.
+func TestRaccoonAuthConcurrentRefreshSingleFlight(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	oldToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-flight", "exp": now.Add(30 * time.Second).Unix()})
+	newToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-flight", "exp": now.Add(time.Hour).Unix()})
+
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		time.Sleep(40 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"data":{"access_token":%q,"refresh_token":"rotated-secret","expires_at":%d}}`,
+			newToken, now.Add(time.Hour).Unix())
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "raccoon", "raccoon-pu-flight.json")
+	auth := Auth{
+		UID:          "pu-flight",
+		AccessToken:  oldToken,
+		RefreshToken: "refresh-secret",
+		ExpiresAt:    now.Add(30 * time.Second),
+	}
+	if err := SaveAuth(path, auth); err != nil {
+		t.Fatal(err)
+	}
+	account := &Account{Auth: auth, Path: path}
+	manager := newTokenTestManager(t, server.URL, now)
+
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for index := 0; index < workers; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- manager.Refresh(context.Background(), account)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Refresh() error = %v", err)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("refresh upstream calls = %d, want 1", got)
+	}
+	if account.Auth.AccessToken != newToken {
+		t.Fatal("refresh did not publish the rotated token")
+	}
+}
+
+// TestRaccoonAuthRefreshUsesNumericUID proves that a numeric upstream
+// user_id/uid is used for the account identity instead of falling back to a
+// temporary IAM JWT subject.
+func TestRaccoonAuthRefreshUsesNumericUID(t *testing.T) {
+	for _, key := range []string{"user_id", "uid"} {
+		t.Run(key, func(t *testing.T) {
+			now := time.Unix(1800000000, 0).UTC()
+			oldToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-temp", "exp": now.Add(30 * time.Second).Unix()})
+			newToken := makeUnsignedJWT(t, map[string]any{"sub": "pu-temp", "exp": now.Add(time.Hour).Unix()})
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"data":{"access_token":%q,"refresh_token":"rotated-secret","%s":12345,"expires_at":%d}}`,
+					newToken, key, now.Add(time.Hour).Unix())
+			}))
+			defer server.Close()
+
+			path := filepath.Join(t.TempDir(), "raccoon", "raccoon-pu-temp.json")
+			auth := Auth{
+				UID:          "pu-temp",
+				AccessToken:  oldToken,
+				RefreshToken: "refresh-secret",
+				ExpiresAt:    now.Add(30 * time.Second),
+			}
+			if err := SaveAuth(path, auth); err != nil {
+				t.Fatal(err)
+			}
+			account := &Account{Auth: auth, Path: path}
+			manager := newTokenTestManager(t, server.URL, now)
+			if err := manager.Ensure(context.Background(), account); err != nil {
+				t.Fatalf("Ensure() error = %v", err)
+			}
+			if account.Auth.UID != "12345" {
+				t.Fatalf("refreshed UID = %q, want numeric 12345", account.Auth.UID)
+			}
+		})
+	}
+}
+
+// TestRaccoonAuthExistingAccountPreservesRefreshToken proves that loading and
+// saving an existing account does not apply the paste-only IAM/RT==AT cleanup,
+// and that such an account still refreshes with its stored refresh token.
+func TestRaccoonAuthExistingAccountPreservesRefreshToken(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	iamToken := makeUnsignedJWT(t, map[string]any{
+		"sub": "pu-legacy", "iss": "https://sso.sensetime.com/iam",
+		"exp": now.Add(time.Minute).Unix(),
+	})
+	rotated := makeUnsignedJWT(t, map[string]any{
+		"sub": "pu-legacy", "exp": now.Add(time.Hour).Unix(),
+	})
+
+	path := filepath.Join(t.TempDir(), "raccoon", "raccoon-pu-legacy.json")
+	stored := Auth{
+		UID:          "pu-legacy",
+		AccessToken:  iamToken,
+		RefreshToken: "legacy-refresh-token",
+		ExpiresAt:    now.Add(time.Minute),
+	}
+	if err := SaveAuth(path, stored); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadAuth(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.RefreshToken != "legacy-refresh-token" {
+		t.Fatalf("LoadAuth dropped the existing refresh token: %q", loaded.RefreshToken)
+	}
+	if err := SaveAuth(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadAuth(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.RefreshToken != "legacy-refresh-token" {
+		t.Fatalf("SaveAuth/LoadAuth dropped the existing refresh token: %q", reloaded.RefreshToken)
+	}
+
+	var refreshCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&refreshCalls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"data":{"access_token":%q,"refresh_token":"rotated-legacy","expires_at":%d}}`,
+			rotated, now.Add(time.Hour).Unix())
+	}))
+	defer server.Close()
+
+	account := &Account{Auth: reloaded, Path: path}
+	manager := newTokenTestManager(t, server.URL, now)
+	if err := manager.Ensure(context.Background(), account); err != nil {
+		t.Fatalf("Ensure() error = %v", err)
+	}
+	if got := atomic.LoadInt32(&refreshCalls); got != 1 {
+		t.Fatalf("refresh calls = %d, want 1", got)
+	}
+	if account.Auth.RefreshToken != "rotated-legacy" {
+		t.Fatalf("refresh did not rotate the legacy refresh token: %q", account.Auth.RefreshToken)
+	}
+}

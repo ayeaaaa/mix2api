@@ -298,7 +298,11 @@ func (n *streamNormalizer) absorb(frame []byte) [][]byte {
 			meaningful = true
 		}
 	}
-	if len(choices) == 0 && usageSeenHere {
+	// Drop only pure usage shells and frames that carry nothing beyond the
+	// chunk envelope. Metadata-only choice-less frames (for example Azure
+	// prompt_filter_results) and error-like frames without an "error" key must
+	// survive; an actual error frame must always reach the client.
+	if len(choices) == 0 && chunk["error"] == nil && (usageSeenHere || pureChoiceLessShell(chunk)) {
 		return prefixFrames
 	}
 	if len(choices) > 0 && !meaningful {
@@ -552,14 +556,31 @@ func (n *streamNormalizer) chunk(delta map[string]any, finish any) []byte {
 	return []byte("data: " + string(encoded) + "\n\n")
 }
 
+// pureChoiceLessShell reports whether a choice-less chunk carries nothing
+// beyond the standard envelope fields, so dropping it cannot lose metadata.
+func pureChoiceLessShell(chunk map[string]any) bool {
+	for key := range chunk {
+		switch key {
+		case "id", "object", "created", "model", "choices":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (n *streamNormalizer) usageFrame(usage map[string]any) []byte {
 	payload := map[string]any{
 		"id":      n.id,
 		"object":  "chat.completion.chunk",
 		"created": n.createdValue(),
 		"model":   n.model,
-		"choices": []any{},
-		"usage":   cloneUsage(usage),
+		"choices": []any{map[string]any{
+			"index":         0,
+			"delta":         map[string]any{},
+			"finish_reason": nil,
+		}},
+		"usage": cloneUsage(usage),
 	}
 	encoded, err := marshalJSON(payload)
 	if err != nil {

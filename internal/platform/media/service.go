@@ -230,7 +230,7 @@ func (s *Service) Config() Config {
 	}
 	cfg := s.ConfigFunc()
 	defaults := DefaultConfig()
-	if cfg.Realm != "cn" && cfg.Realm != "intl" {
+	if !ValidRealm(cfg.Realm) {
 		cfg.Realm = defaults.Realm
 	}
 	if cfg.Identity != "desktop" && cfg.Identity != "cli" {
@@ -244,6 +244,9 @@ func (s *Service) Config() Config {
 	}
 	if cfg.VideoConcurrency <= 0 {
 		cfg.VideoConcurrency = defaults.VideoConcurrency
+	}
+	if !ValidImageFormatPolicy(cfg.ImageFormatPolicy) {
+		cfg.ImageFormatPolicy = defaults.ImageFormatPolicy
 	}
 	return cfg
 }
@@ -307,8 +310,8 @@ func (s *Service) Models(ctx context.Context, realm, tag string) (map[string]any
 	if realm == "" {
 		realm = cfg.Realm
 	}
-	if realm != "cn" && realm != "intl" {
-		return nil, mediaError("invalid_request", "realm must be one of cn, intl")
+	if !ValidRealm(realm) {
+		return nil, mediaError("invalid_request", "realm must be one of cn, intl, raccoon")
 	}
 	models, err := s.catalogModels(ctx, realm)
 	if err != nil {
@@ -801,10 +804,6 @@ func (s *Service) SubmitVideo(ctx context.Context, request VideoRequest) (VideoS
 	if len(refImages) > 0 {
 		normalized := make([]string, 0, len(refImages))
 		for _, item := range refImages {
-			if isDataURL(item) {
-				normalized = append(normalized, item)
-				continue
-			}
 			resolved, resolveErr := s.resolveInputImage(ctx, item)
 			if resolveErr != nil {
 				return VideoSubmission{}, resolveErr
@@ -812,6 +811,13 @@ func (s *Service) SubmitVideo(ctx context.Context, request VideoRequest) (VideoS
 			normalized = append(normalized, resolved)
 		}
 		requestCopy["reference_images"] = normalized
+	}
+	if last := nonEmpty(payload["last_image"]); last != "" {
+		resolved, resolveErr := s.resolveInputImage(ctx, last)
+		if resolveErr != nil {
+			return VideoSubmission{}, resolveErr
+		}
+		requestCopy["last_image"] = resolved
 	}
 	params, err := ResolveVideoParams(requestCopy, generation)
 	if err != nil {
@@ -987,8 +993,21 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	if err != nil {
 		return "", fromProtocol(err)
 	}
+	policy := s.Config().ImageFormatPolicy
 	if kind == "data_url" {
-		return normalized, nil
+		if policy == ImageFormatPolicyOff {
+			// off means true passthrough: keep the caller's exact encoding.
+			return normalized, nil
+		}
+		data, mimeType, decodeErr := decodeImageDataURL(normalized)
+		if decodeErr != nil {
+			return "", fromProtocol(decodeErr)
+		}
+		out, outMIME, normalizeErr := NormalizeImageWithMIME(data, mimeType, policy)
+		if normalizeErr != nil {
+			return "", normalizeErr
+		}
+		return "data:" + outMIME + ";base64," + base64.StdEncoding.EncodeToString(out), nil
 	}
 	parsed, err := url.Parse(normalized)
 	if err != nil || parsed.Hostname() == "" {
@@ -1011,7 +1030,52 @@ func (s *Service) resolveInputImage(ctx context.Context, value string) (string, 
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = sniffImageMIME(data)
 	}
-	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	if policy == ImageFormatPolicyOff {
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	}
+	out, outMIME, normalizeErr := NormalizeImageWithMIME(data, mimeType, policy)
+	if normalizeErr != nil {
+		return "", normalizeErr
+	}
+	return "data:" + outMIME + ";base64," + base64.StdEncoding.EncodeToString(out), nil
+}
+
+// decodeImageDataURL decodes a data:image/...;base64 URL into bytes plus its
+// declared MIME type. It is the only place the service turns an inline input
+// into raw bytes before the format boundary. Clients legitimately send padded
+// standard, unpadded standard, padded URL-safe, and unpadded URL-safe base64;
+// all four must decode so the shared boundary does not regress older clients.
+func decodeImageDataURL(text string) ([]byte, string, error) {
+	match := dataURLPattern.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil {
+		return nil, "", invalidMedia("不是 data URL")
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(match[1]))
+	data, err := decodeBase64Bytes(strings.TrimSpace(match[2]))
+	if err != nil || len(data) == 0 {
+		return nil, "", invalidMedia("data URL 解不出内容")
+	}
+	return data, mimeType, nil
+}
+
+func decodeBase64Bytes(payload string) ([]byte, error) {
+	var lastErr error
+	for _, encoding := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		data, err := encoding.DecodeString(payload)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func (s *Service) assertPublicHost(host string) error {
@@ -1085,23 +1149,11 @@ func (s *Service) fetchImageBytes(ctx context.Context, target string) ([]byte, e
 func IsPublicIP(ip net.IP) bool { return netguard.IsPublicIP(ip) }
 
 func sniffImageMIME(data []byte) string {
-	if len(data) >= 4 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' {
-		return "image/png"
+	format := DetectImageFormat(data)
+	if format == "" {
+		return ""
 	}
-	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
-		return "image/jpeg"
-	}
-	if len(data) >= 4 && string(data[:4]) == "GIF8" {
-		return "image/gif"
-	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return "image/webp"
-	}
-	return "image/png"
-}
-
-func isDataURL(text string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "data:")
+	return ImageMIMEForFormat(format)
 }
 
 func number(value any) (float64, bool) {

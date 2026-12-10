@@ -1181,21 +1181,31 @@ func TestChatStreamNormalizationSingleIDAndTrailingUsage(t *testing.T) {
 		}
 		ids = append(ids, id)
 		choices, _ := payload["choices"].([]any)
-		if len(choices) > 0 {
-			if _, hasUsage := payload["usage"]; hasUsage {
-				t.Fatalf("choice-bearing frame kept usage: %s", data)
-			}
-			choice := choices[0].(map[string]any)
-			if reason, _ := choice["finish_reason"].(string); reason != "" {
-				finishSeen = true
-			}
-		} else if usage, ok := payload["usage"].(map[string]any); ok && usage["total_tokens"] != nil {
+		usage, hasUsage := payload["usage"].(map[string]any)
+		if hasUsage {
 			usageSeen = true
 			if usage["total_tokens"] != float64(13) {
 				t.Fatalf("trailing usage = %#v, want upstream 13", usage)
 			}
 			if !finishSeen {
 				t.Fatalf("usage frame appeared before synthesized finish: %s", rec.Body)
+			}
+			if len(choices) != 1 {
+				t.Fatalf("usage frame choices = %#v, want one empty-delta choice: %s", choices, data)
+			}
+			choice := choices[0].(map[string]any)
+			if delta, ok := choice["delta"].(map[string]any); !ok || len(delta) != 0 {
+				t.Fatalf("usage frame delta = %#v, want empty: %s", choice["delta"], data)
+			}
+			if finish, present := choice["finish_reason"]; !present || finish != nil {
+				t.Fatalf("usage frame finish_reason = %#v, want explicit null: %s", finish, data)
+			}
+			continue
+		}
+		if len(choices) > 0 {
+			choice := choices[0].(map[string]any)
+			if reason, _ := choice["finish_reason"].(string); reason != "" {
+				finishSeen = true
 			}
 		}
 	}

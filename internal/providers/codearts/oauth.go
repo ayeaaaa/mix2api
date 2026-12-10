@@ -45,6 +45,10 @@ const (
 	oauthMessageLimit       = 500
 	oauthTokenRejectBodyMax = 300
 	oauthIdentityTimeout    = 10 * time.Second
+
+	// oauthTrialMaxSessions bounds the random-state fallback: the newest
+	// pending sessions each try their own PKCE verifier, newest first.
+	oauthTrialMaxSessions = 4
 )
 
 // oauthIdentityHTTP is the direct identity-enrichment client. It deliberately
@@ -66,6 +70,7 @@ var (
 	ErrOAuthCallbackURL = errors.New("codearts: invalid loopback OAuth callback URL")
 	ErrOAuthCode        = errors.New("codearts: authorization code is required")
 	ErrOAuthPKCE        = errors.New("codearts: PKCE verifier is required")
+	ErrOAuthTrial       = errors.New("codearts: OAuth code did not match any pending session")
 	ErrTokenRejected    = errors.New("codearts: token request rejected")
 	ErrTokenResponse    = errors.New("codearts: invalid token response")
 	ErrTokenTransport   = errors.New("codearts: token transport failed")
@@ -868,6 +873,12 @@ func (s *OAuthSessions) Callback(store *config.Store, sessionID, code, state str
 		}
 		session = s.findByStateLocked(storeKey, state)
 		if session == nil {
+			if code != "" {
+				// Random 72-hex state: try each pending session's PKCE
+				// verifier instead of rejecting a real browser callback.
+				s.mu.Unlock()
+				return s.exchangeAnyPending(store, storeKey, code)
+			}
 			s.mu.Unlock()
 			return OAuthResult{}, ErrOAuthSession
 		}
@@ -1174,6 +1185,15 @@ func (s *OAuthSessions) CallbackURL(store *config.Store, sessionID, rawURL strin
 		}
 	}
 	if session == nil {
+		if values.Code != "" && (values.State != "" || values.TicketID != "" || values.Secret != "") {
+			// Huawei's current callback state is a random 72-hex value that
+			// matches no session. Let each pending session try the code with
+			// its own PKCE verifier and DPoP key; only the session that owns
+			// the code can redeem it. A callback with no identifier at all is
+			// still refused, matching the upstream GET handler.
+			s.mu.Unlock()
+			return s.exchangeAnyPending(store, storeKey, values.Code)
+		}
 		s.mu.Unlock()
 		return OAuthResult{}, ErrOAuthSession
 	}
@@ -1207,6 +1227,100 @@ func (s *OAuthSessions) CallbackURL(store *config.Store, sessionID, rawURL strin
 		}, nil
 	}
 	return OAuthResult{}, ErrOAuthCallback
+}
+
+// exchangeAnyPending is the random-state fallback: when a callback carries a
+// code but its state matches no session, each pending session redeems the code
+// with its own PKCE verifier and DPoP key, newest first. Identity is proven
+// cryptographically; a failed trial leaves every session pending.
+func (s *OAuthSessions) exchangeAnyPending(store *config.Store, storeKey, code string) (OAuthResult, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return OAuthResult{}, ErrOAuthCode
+	}
+
+	now := s.nowTime()
+	s.mu.Lock()
+	sessions := s.sessionsFor(storeKey)
+	s.gcLocked(sessions, now)
+	pending := make([]*oauthSession, 0, len(sessions))
+	for _, session := range sessions {
+		if session.Status == "pending" {
+			pending = append(pending, session)
+		}
+	}
+	s.mu.Unlock()
+	if len(pending) == 0 {
+		return OAuthResult{}, ErrOAuthSession
+	}
+	sort.SliceStable(pending, func(i, j int) bool {
+		return pending[i].CreatedAt.After(pending[j].CreatedAt)
+	})
+	if len(pending) > oauthTrialMaxSessions {
+		pending = pending[:oauthTrialMaxSessions]
+	}
+
+	var lastErr error
+	var lastSecrets []string
+	for _, candidate := range pending {
+		s.mu.Lock()
+		current := s.findLocked(storeKey, candidate.ID)
+		if current == nil || current.Status != "pending" {
+			s.mu.Unlock()
+			continue
+		}
+		current.Status = "exchanging"
+		current.Message = "正在兑换授权码…"
+		snapshot := *current
+		s.mu.Unlock()
+
+		token, err := ExchangeCodeForStation(s.Station(), code, snapshot.Verifier, snapshot.Port, snapshot.DPoPKey)
+		if err != nil {
+			lastErr = err
+			lastSecrets = []string{code, snapshot.Verifier, snapshot.Secret, snapshot.TicketID,
+				string(snapshot.DPoPKey), dpopPrivateScalar(snapshot.DPoPKey)}
+			s.restorePendingSession(storeKey, candidate.ID)
+			continue
+		}
+		auth, saveErr := s.saveOAuthAuth(store, &snapshot, token)
+		if saveErr != nil {
+			lastErr = saveErr
+			lastSecrets = []string{code, snapshot.Verifier, snapshot.Secret, snapshot.TicketID,
+				string(snapshot.DPoPKey), dpopPrivateScalar(snapshot.DPoPKey)}
+			s.restorePendingSession(storeKey, candidate.ID)
+			continue
+		}
+		account := s.completeSession(storeKey, candidate.ID, auth)
+		return OAuthResult{
+			OK:        true,
+			Status:    "done",
+			Message:   "登录成功：" + account.Nickname,
+			SessionID: candidate.ID,
+			AuthURL:   snapshot.AuthURL,
+			UID:       auth.UserID,
+			Nickname:  account.Nickname,
+			Auth:      &auth,
+		}, nil
+	}
+	if lastErr == nil {
+		return OAuthResult{}, ErrOAuthSession
+	}
+	// A distinct sentinel lets the shared browser callback fall through to the
+	// peer station when this station has pending sessions but the code belongs
+	// to the peer. The detail stays redacted and out of the wire envelope.
+	return OAuthResult{}, fmt.Errorf("%w: %s", ErrOAuthTrial,
+		redactOAuthError(lastErr, lastSecrets...).Error())
+}
+
+func (s *OAuthSessions) restorePendingSession(storeKey, sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.findLocked(storeKey, sessionID)
+	if current == nil || current.Status != "exchanging" {
+		return
+	}
+	current.Status = "pending"
+	current.Message = "等待浏览器完成授权…"
 }
 
 func effectivePort(target *url.URL) string {

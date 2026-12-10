@@ -27,6 +27,7 @@ func TestConfigDefaultsForRealms(t *testing.T) {
 				MaxConcurrent:        32,
 				AccountMaxConcurrent: 0,
 				AutoSwitchProduct:    false,
+				CatalogRemoteEnabled: true,
 				AutoSwitchProducts:   []string{"workbuddy", "vscode", "cli"},
 				IdentityVersions:     Versions{},
 				PrivateData:          "auto",
@@ -60,6 +61,7 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		MaxConcurrent:        1024,
 		AccountMaxConcurrent: 10,
 		AutoSwitchProduct:    true,
+		CatalogRemoteEnabled: true,
 		AutoSwitchProducts:   []string{"cli"},
 		IdentityVersions:     Versions{DesktopIntl: "9.9.9"},
 		PrivateData:          "false",
@@ -97,6 +99,7 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 		MaxConcurrent:        32,
 		AccountMaxConcurrent: 0,
 		AutoSwitchProduct:    false,
+		CatalogRemoteEnabled: true,
 		AutoSwitchProducts:   []string{"workbuddy", "vscode", "cli"},
 		IdentityVersions:     Versions{},
 		PrivateData:          "auto",
@@ -309,6 +312,7 @@ func TestConfigSavePreservesUnknownKeysAndOtherRealm(t *testing.T) {
 		MaxConcurrent:        1024,
 		AccountMaxConcurrent: 10,
 		AutoSwitchProduct:    true,
+		CatalogRemoteEnabled: true,
 		AutoSwitchProducts:   []string{"cli", "vscode"},
 		IdentityVersions:     Versions{DesktopIntl: "7.7.7"},
 		PrivateData:          "false",
@@ -575,5 +579,35 @@ func TestConfigCacheReloadsOnlyWhenSettingsFileChanges(t *testing.T) {
 	}
 	if got := loads.Load(); got != 2 {
 		t.Fatalf("post-reload requests parsed %d times, want 2", got)
+	}
+}
+
+func TestCatalogRemoteSettingDefaultsAndRoundTrips(t *testing.T) {
+	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
+	if got := LoadConfig(store, "intl"); !got.CatalogRemoteEnabled {
+		t.Fatalf("default catalog_remote_enabled = %v, want true", got.CatalogRemoteEnabled)
+	}
+	saved, err := SaveConfig(store, "intl", map[string]any{"catalog_remote_enabled": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.CatalogRemoteEnabled {
+		t.Fatal("SaveConfig did not persist catalog_remote_enabled=false")
+	}
+	if got := LoadConfig(store, "intl"); got.CatalogRemoteEnabled {
+		t.Fatal("LoadConfig lost catalog_remote_enabled=false")
+	}
+	if values := configValues(saved); values["catalog_remote_enabled"] != false {
+		t.Fatalf("configValues catalog_remote_enabled = %#v", values["catalog_remote_enabled"])
+	}
+
+	// The top-level form is a global fallback when the nested realm object
+	// does not define the key.
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"catalog_remote_enabled":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadConfig(config.New(path), "cn"); got.CatalogRemoteEnabled {
+		t.Fatal("top-level catalog_remote_enabled=false was ignored")
 	}
 }

@@ -169,7 +169,7 @@ func applyLimitsToAccount(account *Account, values, usage map[string]any, free m
 	}
 	account.mu.Lock()
 	realm := account.Auth.Realm
-	account.ReserveCredits = limitForRealm(values, "reserve_credits", realm)
+	applyReserveCredits(account, values)
 	account.DailyTokenLimit = limitForRealm(values, "daily_token_limit", realm)
 	account.DailyCreditLimit = limitForRealm(values, "daily_credit_limit", realm)
 	account.ModelDailyTokenLimit = limitForRealm(values, "model_daily_token_limit", realm)
@@ -195,6 +195,45 @@ func applyLimitsToAccount(account *Account, values, usage map[string]any, free m
 		account.ModelDailyTokens = modelTokens
 	}
 	account.mu.Unlock()
+}
+
+// applyReserveCredits resolves one account's effective low-credit reserve.
+// A per-account override always wins (including 0 = allow draining to zero);
+// otherwise the account inherits the global/realm setting. Callers hold
+// Account.mu.
+func applyReserveCredits(account *Account, values map[string]any) {
+	if account == nil {
+		return
+	}
+	if account.Auth.ReserveCreditsOverride != nil {
+		account.ReserveCredits = *account.Auth.ReserveCreditsOverride
+		return
+	}
+	account.ReserveCredits = limitForRealm(values, "reserve_credits", account.Auth.Realm)
+}
+
+// SetReserveCreditsOverride stores one account's reserve override and
+// immediately recomputes the effective guard. nil/empty restores inheritance.
+func (p *Pool) SetReserveCreditsOverride(uid string, override *int) error {
+	if p == nil {
+		return ErrAccountNotFound
+	}
+	p.mu.RLock()
+	applied := p.limitsApplied
+	values := p.limitValues
+	p.mu.RUnlock()
+	return p.mutateAccount(uid, func(account *Account) {
+		account.Auth.ReserveCreditsOverride = cloneIntPointer(override)
+		if applied {
+			applyReserveCredits(account, values)
+			return
+		}
+		if override != nil {
+			account.ReserveCredits = *override
+			return
+		}
+		account.ReserveCredits = 0
+	})
 }
 
 func usageNumber(container any, uid string) (float64, bool) {
@@ -1164,6 +1203,12 @@ func (p *Provider) creditHeaders(state creditAccountState) http.Header {
 	headers.Set("X-Requested-With", "XMLHttpRequest")
 	headers.Set("X-Client-Platform", "web")
 	headers.Set("User-Agent", "WorkBuddy/"+p.DesktopVersion())
+	if normalizeProduct(state.product) == productDesktop {
+		// The billing endpoint already pins X-Client-Platform=web; add the
+		// desktop capture's version/product pair without changing that value.
+		headers.Set("X-Client-Version", desktopVersionWithVersions(p.realm, p.Config().IdentityVersions))
+		headers.Set("X-Client-Product", desktopClientProduct(p.realm))
+	}
 	headers.Set("Origin", origin)
 	headers.Set("Referer", origin+"/")
 	headers.Set("Authorization", "Bearer "+state.token)

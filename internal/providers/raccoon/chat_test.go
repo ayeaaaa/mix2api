@@ -549,6 +549,7 @@ func TestChatForcesStreamAndAllowlist(t *testing.T) {
 	}}
 	payload := chatRaw(t, map[string]any{
 		"model":                 "  raccoon-090dd3  ",
+		"title":                 "测试标题",
 		"messages":              messages,
 		"tools":                 tools,
 		"tool_choice":           "auto",
@@ -606,7 +607,7 @@ func TestChatForcesStreamAndAllowlist(t *testing.T) {
 		t.Fatalf("tools were not forwarded: %#v", body["tools"])
 	}
 	for _, key := range []string{
-		"temperature", "top_p", "stop", "max_tokens", "max_completion_tokens",
+		"top_p", "stop", "max_tokens", "max_completion_tokens",
 		"presence_penalty", "frequency_penalty", "user", "seed",
 		"response_format", "reasoning_effort", "thinking", "enable_thinking",
 		"tool_choice", "parallel_tool_calls",
@@ -614,6 +615,12 @@ func TestChatForcesStreamAndAllowlist(t *testing.T) {
 		if _, ok := body[key]; !ok {
 			t.Fatalf("allowed field %q was dropped: %#v", key, body)
 		}
+	}
+	if _, ok := body["temperature"]; ok {
+		t.Fatalf("thinking model temperature reached upstream: %#v", body)
+	}
+	if _, ok := body["title"]; ok {
+		t.Fatalf("title reached upstream body: %#v", body)
 	}
 	for _, key := range []string{"api_key", "metadata", "stream_options", "functions", "n", "logit_bias"} {
 		if _, ok := body[key]; ok {
@@ -638,6 +645,9 @@ func TestChatForcesStreamAndAllowlist(t *testing.T) {
 	}
 	if header.Get("Accept") != "text/event-stream" || header.Get("Content-Type") != "application/json" {
 		t.Fatalf("chat headers = %v", header)
+	}
+	if got := header.Get("X-RACCOON-Title"); got != "%E6%B5%8B%E8%AF%95%E6%A0%87%E9%A2%98" {
+		t.Fatalf("X-RACCOON-Title = %q, want percent-encoded UTF-8 title", got)
 	}
 	if header.Get("X-Client-Platform") != ClientPlatform ||
 		header.Get("X-Client-Version") != ClientVersion ||
@@ -1910,8 +1920,8 @@ func TestChatClampsOutputTokens(t *testing.T) {
 		if bodies[0]["max_tokens"] != float64(4096) {
 			t.Fatalf("max_tokens = %#v, want 4096", bodies[0]["max_tokens"])
 		}
-		if bodies[0]["max_completion_tokens"] != float64(1) {
-			t.Fatalf("max_completion_tokens = %#v, want 1", bodies[0]["max_completion_tokens"])
+		if bodies[0]["max_completion_tokens"] != float64(2048) {
+			t.Fatalf("max_completion_tokens = %#v, want floor 2048", bodies[0]["max_completion_tokens"])
 		}
 	})
 
@@ -1998,6 +2008,127 @@ func TestChatClampsOutputTokens(t *testing.T) {
 				t.Fatalf("invalid max_tokens slot = %d, want 0", got)
 			}
 		})
+	}
+}
+
+func TestChatThinkingTemperatureAndMinOutput(t *testing.T) {
+	t.Run("thinking model strips temperature and floors output", func(t *testing.T) {
+		p, _ := newChatPool(t, Config{Enabled: true, MaxConcurrent: 1}, "u-thinking")
+		fake := &chatFake{}
+		server := httptest.NewServer(fake)
+		defer server.Close()
+		configureChatPool(t, p, server.URL)
+
+		stream, err := p.OpenChat(context.Background(), chatRequest(chatRaw(t, map[string]any{
+			"model":       "sn-kimi-k3",
+			"messages":    []map[string]any{{"role": "user", "content": "hi"}},
+			"temperature": 0.2,
+			"max_tokens":  500,
+		}), ""))
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		drainChat(t, stream)
+		_ = stream.Close()
+
+		_, _, bodies, _, _ := fake.snapshot()
+		if len(bodies) != 1 {
+			t.Fatalf("chat bodies = %d", len(bodies))
+		}
+		if _, ok := bodies[0]["temperature"]; ok {
+			t.Fatalf("thinking model kept temperature: %#v", bodies[0])
+		}
+		if bodies[0]["max_tokens"] != float64(2048) {
+			t.Fatalf("max_tokens = %#v, want floor 2048", bodies[0]["max_tokens"])
+		}
+	})
+
+	t.Run("non-thinking model keeps temperature", func(t *testing.T) {
+		p, _ := newChatPool(t, Config{Enabled: true, MaxConcurrent: 1}, "u-nonthinking")
+		fake := &chatFake{}
+		server := httptest.NewServer(fake)
+		defer server.Close()
+		configureChatPool(t, p, server.URL)
+
+		stream, err := p.OpenChat(context.Background(), chatRequest(chatRaw(t, map[string]any{
+			"model":       "sn-glm-5-3-flash",
+			"messages":    []map[string]any{{"role": "user", "content": "hi"}},
+			"temperature": 0.2,
+			"max_tokens":  500,
+		}), ""))
+		if err != nil {
+			t.Fatalf("OpenChat: %v", err)
+		}
+		drainChat(t, stream)
+		_ = stream.Close()
+
+		_, _, bodies, _, _ := fake.snapshot()
+		if len(bodies) != 1 {
+			t.Fatalf("chat bodies = %d", len(bodies))
+		}
+		if bodies[0]["temperature"] != float64(0.2) {
+			t.Fatalf("non-thinking temperature = %#v", bodies[0]["temperature"])
+		}
+		if bodies[0]["max_tokens"] != float64(2048) {
+			t.Fatalf("max_tokens = %#v, want floor 2048", bodies[0]["max_tokens"])
+		}
+	})
+}
+
+func TestChatRetriesOnceOnMaxTokensRange(t *testing.T) {
+	p, _ := newChatPool(t, Config{Enabled: true, MaxConcurrent: 1}, "u-range")
+	fake := &chatFake{
+		statuses:     []int{http.StatusBadRequest, http.StatusOK},
+		errorMessage: "The request param is invalid: max_tokens must be in range [1, 4096]",
+	}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	configureChatPool(t, p, server.URL)
+
+	stream, err := p.OpenChat(context.Background(), chatRequest(chatRaw(t, map[string]any{
+		"model":      "raccoon-090dd3",
+		"messages":   []map[string]any{{"role": "user", "content": "hi"}},
+		"max_tokens": 8192,
+	}), ""))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	drainChat(t, stream)
+	_ = stream.Close()
+
+	_, _, bodies, _, _ := fake.snapshot()
+	if len(bodies) != 2 {
+		t.Fatalf("chat bodies = %d, want initial + one clamped retry", len(bodies))
+	}
+	if bodies[0]["max_tokens"] != float64(8192) {
+		t.Fatalf("first max_tokens = %#v, want 8192", bodies[0]["max_tokens"])
+	}
+	if bodies[1]["max_tokens"] != float64(4096) {
+		t.Fatalf("retry max_tokens = %#v, want 4096", bodies[1]["max_tokens"])
+	}
+}
+
+func TestChatMaxTokensRangeRetryIsBounded(t *testing.T) {
+	p, _ := newChatPool(t, Config{Enabled: true, MaxConcurrent: 1}, "u-range-twice")
+	fake := &chatFake{
+		statuses:     []int{http.StatusBadRequest, http.StatusBadRequest},
+		errorMessage: "max_tokens must be in range [1, 4096]",
+	}
+	server := httptest.NewServer(fake)
+	defer server.Close()
+	configureChatPool(t, p, server.URL)
+
+	_, err := p.OpenChat(context.Background(), chatRequest(chatRaw(t, map[string]any{
+		"model":      "raccoon-090dd3",
+		"messages":   []map[string]any{{"role": "user", "content": "hi"}},
+		"max_tokens": 8192,
+	}), ""))
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Kind != KindBadRequest {
+		t.Fatalf("second range rejection = %v", err)
+	}
+	if _, _, bodies, _, _ := fake.snapshot(); len(bodies) != 2 {
+		t.Fatalf("chat bodies = %d, want exactly one retry", len(bodies))
 	}
 }
 

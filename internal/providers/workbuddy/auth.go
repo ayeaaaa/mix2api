@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,6 +104,11 @@ type Auth struct {
 	LastDailyChat      string `json:"lastDailyChat"`
 	LastActivityReport string `json:"lastActivityReport"`
 
+	// ReserveCreditsOverride is the per-account low-credit reserve. nil means
+	// inherit the global/realm setting, 0 disables the reserve, and a positive
+	// value overrides the setting for this account.
+	ReserveCreditsOverride *int `json:"reserveCreditsOverride"`
+
 	// Path is the loaded/written account file. It is never part of the JSON.
 	Path string `json:"-"`
 
@@ -158,6 +164,8 @@ var knownAuthJSONKeys = map[string]struct{}{
 	"lastError":          {},
 	"lastErrorDetail":    {},
 	"cooldownUntil":      {},
+
+	"reserveCreditsOverride": {},
 }
 
 var runtimeAuthJSONKeys = map[string]struct{}{
@@ -201,6 +209,7 @@ func (a Auth) MarshalJSON() ([]byte, error) {
 		{"enabled", a.Enabled},
 		{"tasksEnabled", a.TasksEnabled},
 		{"weight", a.Weight},
+		{"reserveCreditsOverride", a.ReserveCreditsOverride},
 		{"note", a.Note},
 		{"group", a.Group},
 		{"disabledModels", models},
@@ -308,6 +317,7 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 		LastDailyChat:      decodeAuthString(raw["lastDailyChat"]),
 		LastActivityReport: decodeAuthString(raw["lastActivityReport"]),
 	}
+	next.ReserveCreditsOverride = decodeReserveCreditsOverride(raw["reserveCreditsOverride"])
 	next.Enabled = true
 	if authJSONFieldPresent(raw, "enabled") {
 		next.Enabled = decodeAuthBool(raw["enabled"], true)
@@ -478,6 +488,70 @@ func clampAuthWeight(value int) int {
 		return 100
 	}
 	return value
+}
+
+// decodeReserveCreditsOverride reads the per-account reserve override from an
+// account document. Anything that is not a non-negative integer (including a
+// boolean, a fractional number, or a negative value) means "inherit" so a
+// corrupt field never parks an account.
+func decodeReserveCreditsOverride(raw json.RawMessage) *int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil
+	}
+	return normalizeReserveCreditsOverride(value)
+}
+
+// normalizeReserveCreditsOverride normalizes the JSON/import shapes accepted
+// for reserveCreditsOverride: null/empty = inherit, 0 = no reserve, and a
+// positive integer = custom reserve.
+func normalizeReserveCreditsOverride(value any) *int {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case bool:
+		return nil
+	case int:
+		return reserveCreditsOverrideInt(int64(typed))
+	case int64:
+		return reserveCreditsOverrideInt(typed)
+	case json.Number:
+		if number, err := typed.Int64(); err == nil {
+			return reserveCreditsOverrideInt(number)
+		}
+		if number, err := typed.Float64(); err == nil && number == math.Trunc(number) {
+			return reserveCreditsOverrideInt(int64(number))
+		}
+	case float64:
+		if typed == math.Trunc(typed) {
+			return reserveCreditsOverrideInt(int64(typed))
+		}
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil
+		}
+		number, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return nil
+		}
+		return reserveCreditsOverrideInt(number)
+	}
+	return nil
+}
+
+func reserveCreditsOverrideInt(value int64) *int {
+	if value < 0 || value > int64(^uint(0)>>1) {
+		return nil
+	}
+	converted := int(value)
+	return &converted
 }
 
 func decodeDisabledModels(raw json.RawMessage) []string {
@@ -789,6 +863,9 @@ func normalizeAuth(a Auth) (Auth, error) {
 		a.AddedAt = time.Now()
 	}
 	a.Weight = clampAuthWeight(a.Weight)
+	if a.ReserveCreditsOverride != nil && *a.ReserveCreditsOverride < 0 {
+		a.ReserveCreditsOverride = nil
+	}
 	a.Nickname = strings.TrimSpace(a.Nickname)
 	if strings.Contains(a.Nickname, "$wbEncrypted") {
 		a.Nickname = ""
@@ -1246,6 +1323,7 @@ var importKnownKeys = map[string]struct{}{
 	"added_at": {}, "source": {}, "apiKey": {}, "api_key": {},
 	"proxySlot": {}, "proxy_slot": {}, "proxy": {}, "enabled": {},
 	"tasksEnabled": {}, "tasks_enabled": {}, "weight": {}, "note": {},
+	"reserveCreditsOverride": {}, "reserve_credits_override": {},
 	"group": {}, "disabledModels": {}, "disabled_models": {}, "tier": {},
 	"lastCheckin": {}, "last_checkin": {}, "lastDailyChat": {},
 	"last_daily_chat": {}, "lastActivityReport": {},
@@ -1353,6 +1431,9 @@ func reapplyImportPresence(auth *Auth, explicit Auth, presence map[string]bool) 
 	}
 	if presence["disabledModels"] {
 		auth.DisabledModels = append([]string(nil), explicit.DisabledModels...)
+	}
+	if presence["reserveCreditsOverride"] {
+		auth.ReserveCreditsOverride = cloneIntPointer(explicit.ReserveCreditsOverride)
 	}
 }
 
@@ -1631,16 +1712,18 @@ func normalizeImportRow(row map[string]any, forcedRealm string) (Auth, map[strin
 	weightRaw, weightSet := pickImportValue(layers, "weight")
 	tasksRaw, tasksSet := pickImportValue(layers, "tasksEnabled", "tasks_enabled")
 	disabledRaw, disabledSet := pickImportValue(layers, "disabledModels", "disabled_models")
+	reserveRaw, reserveSet := pickImportValue(layers, "reserveCreditsOverride", "reserve_credits_override")
 	addedRaw, _ := pickImportValue(layers, "addedAt", "added_at")
 	expiresRaw, _ := pickImportValue(layers, "expiresAt", "expires_at")
 
 	presence := map[string]bool{
-		"proxySlot":      proxySet,
-		"group":          groupSet,
-		"note":           noteSet,
-		"weight":         weightSet,
-		"tasksEnabled":   tasksSet,
-		"disabledModels": disabledSet,
+		"proxySlot":              proxySet,
+		"group":                  groupSet,
+		"note":                   noteSet,
+		"weight":                 weightSet,
+		"tasksEnabled":           tasksSet,
+		"disabledModels":         disabledSet,
+		"reserveCreditsOverride": reserveSet,
 	}
 	expires := time.Time{}
 	if !apiKey {
@@ -1698,6 +1781,7 @@ func normalizeImportRow(row map[string]any, forcedRealm string) (Auth, map[strin
 		AddedAt:         added,
 		Extra:           importExtras(layers),
 	}
+	auth.ReserveCreditsOverride = normalizeReserveCreditsOverride(reserveRaw)
 	auth, err := normalizeAuth(auth)
 	if err != nil {
 		return Auth{}, nil, err

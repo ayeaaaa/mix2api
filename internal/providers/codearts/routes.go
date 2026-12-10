@@ -26,6 +26,7 @@ const (
 	oauthSessionMissingMessage  = "会话不存在或已过期，请重新发起授权"
 	oauthStateMessage           = "授权状态不匹配，请重新发起授权"
 	oauthReplayMessage          = "授权会话已失效，请重新发起授权"
+	oauthTrialFailedMessage     = "登录失败：授权码未匹配任何待处理会话，请重新发起授权"
 	oauthCallbackURLMessage     = "只接受华为返回的 127.0.0.1 OAuth 回调地址"
 	oauthCallbackMissingMessage = "回调地址缺少 code 或 secret"
 	oauthRedirectMessage        = "授权跳转地址不属于 CodeArts 门户"
@@ -99,6 +100,11 @@ func adminErrorFrom(err error) *adminError {
 		}
 	case errors.Is(err, ErrOAuthState):
 		return badAdminRequest(oauthStateMessage)
+	case errors.Is(err, ErrOAuthTrial):
+		return &adminError{
+			Status: http.StatusBadRequest, Type: "invalid_request_error",
+			Message: oauthTrialFailedMessage, cause: ErrOAuthTrial,
+		}
 	case errors.Is(err, ErrOAuthReplay):
 		return &adminError{
 			Status: http.StatusBadGateway, Type: "invalid_request_error",
@@ -880,11 +886,12 @@ func (p *Provider) oauthCallbackGETOnce(query url.Values) (int, string, bool) {
 	}).String()
 	result, failure := p.oauthCallback("", callbackURL, "", "")
 	if failure != nil {
-		// Only an exact no-matching-session result may fall through to the
-		// sibling station. State mismatch, replay, exchange failure, and every
-		// other error are terminal for this provider.
+		// A trial failure means no local pending session owned this code; the
+		// sibling station may. Exact no-session results and trial failures
+		// both fall through; state mismatch, replay, exchange failure, and
+		// every other error stay terminal for this provider.
 		return http.StatusBadRequest, callbackHTML(publicOAuthFailureMessage(failure)),
-			!errors.Is(failure, ErrOAuthSession)
+			!errors.Is(failure, ErrOAuthSession) && !errors.Is(failure, ErrOAuthTrial)
 	}
 	if result.Status == "continue" && result.NextURL != "" {
 		return http.StatusOK,

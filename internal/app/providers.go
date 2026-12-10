@@ -137,6 +137,10 @@ func Build(paths Paths) (*Setup, error) {
 	}
 	intlProvider.SetTwin(cnProvider)
 	cnProvider.SetTwin(intlProvider)
+	// The opt-in cross-exit chain may name "raccoon". The chain stays empty by
+	// default, so this wiring is inert until an operator configures it.
+	intlProvider.SetRaccoonFallback(raccoonProvider)
+	cnProvider.SetRaccoonFallback(raccoonProvider)
 
 	// v1 has one process-wide chat ceiling, not one per realm. Both instances
 	// share this limiter so intl, cn, and the opt-in fallback consume the same

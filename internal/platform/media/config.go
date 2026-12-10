@@ -24,6 +24,7 @@ type Config struct {
 	DailyCreditsPerKey int    `json:"daily_credits_per_key"`
 	VideoConcurrency   int    `json:"video_concurrency"`
 	StripWatermark     bool   `json:"strip_watermark_enabled"`
+	ImageFormatPolicy  string `json:"image_format_policy"`
 }
 
 // The v1 defaults and bounds are part of the wire contract; the panel shows
@@ -45,6 +46,22 @@ const (
 	MediaEnabledEnv          = "WB_MEDIA_ENABLED"
 )
 
+// MediaRealmRaccoon is the fourth media exit. The original two realms remain
+// the defaults; Raccoon media is opt-in through its own provider setting.
+const MediaRealmRaccoon = "raccoon"
+
+// ValidRealm reports whether a media realm can be selected. Keeping this in one
+// place prevents the settings loader, patch validator, and service from
+// disagreeing about which exits are addressable.
+func ValidRealm(realm string) bool {
+	switch realm {
+	case "cn", "intl", MediaRealmRaccoon:
+		return true
+	default:
+		return false
+	}
+}
+
 // DefaultConfig returns the exact v1 defaults.
 func DefaultConfig() Config {
 	return Config{
@@ -56,6 +73,7 @@ func DefaultConfig() Config {
 		DailyCreditsPerKey: 0,
 		VideoConcurrency:   DefaultVideoConcurrency,
 		StripWatermark:     false,
+		ImageFormatPolicy:  DefaultImageFormatPolicy,
 	}
 }
 
@@ -92,7 +110,7 @@ func ConfigFromSettings(data map[string]any, environ func(string) string) Config
 		if value, ok := stored["enabled"].(bool); ok {
 			cfg.Enabled = value
 		}
-		if value, ok := stored["realm"].(string); ok && (value == "cn" || value == "intl") {
+		if value, ok := stored["realm"].(string); ok && ValidRealm(value) {
 			cfg.Realm = value
 		}
 		if value, ok := stored["identity"].(string); ok && (value == "desktop" || value == "cli") {
@@ -115,6 +133,15 @@ func ConfigFromSettings(data map[string]any, environ func(string) string) Config
 			if ok && number >= Minimum(key) && number <= Limit(key) {
 				*target = number
 			}
+		}
+	}
+	// image_format_policy is a top-level setting in v1, but accept a media
+	// section copy so older hand-edited settings files keep working.
+	if value, ok := data["image_format_policy"].(string); ok && ValidImageFormatPolicy(value) {
+		cfg.ImageFormatPolicy = NormalizeImageFormatPolicy(value)
+	} else if stored != nil {
+		if value, ok := stored["image_format_policy"].(string); ok && ValidImageFormatPolicy(value) {
+			cfg.ImageFormatPolicy = NormalizeImageFormatPolicy(value)
 		}
 	}
 	if environ == nil {
@@ -160,8 +187,8 @@ func ValidatePatch(patch map[string]any) (map[string]any, error) {
 			out[key] = boolean
 		case "realm":
 			text, ok := value.(string)
-			if !ok || (text != "cn" && text != "intl") {
-				return nil, errors.New("realm must be one of cn, intl")
+			if !ok || !ValidRealm(text) {
+				return nil, errors.New("realm must be one of cn, intl, raccoon")
 			}
 			out[key] = text
 		case "identity":

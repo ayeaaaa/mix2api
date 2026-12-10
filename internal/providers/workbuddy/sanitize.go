@@ -61,7 +61,7 @@ func hasSanitizeFingerprint(text string, identity, billing bool) bool {
 	return sanitizeIdentity.MatchString(text)
 }
 
-func sanitizeText(text string, identity, billing bool) string {
+func sanitizeText(text string, identity, billing, brand bool) string {
 	if text == "" {
 		return text
 	}
@@ -81,6 +81,8 @@ func sanitizeText(text string, identity, billing bool) string {
 			!strings.Contains(strings.ToLower(text), "are paths that the user explicitly referenced") {
 			text = sanitizeDSHFileRef.ReplaceAllString(text, "${1}that ${2}")
 		}
+	}
+	if brand {
 		text = sanitizeBrand.ReplaceAllString(text, "DeepSeek")
 	}
 	text = strings.ReplaceAll(text, "Main branch (you will usually use this for PRs)",
@@ -105,10 +107,10 @@ func sanitizeText(text string, identity, billing bool) string {
 	return strings.TrimSpace(text)
 }
 
-func sanitizeContent(content any, identity, billing bool) any {
+func sanitizeContent(content any, identity, billing, brand bool) any {
 	switch typed := content.(type) {
 	case string:
-		return sanitizeText(typed, identity, billing)
+		return sanitizeText(typed, identity, billing, brand)
 	case []any:
 		out := make([]any, 0, len(typed))
 		for _, part := range typed {
@@ -120,7 +122,7 @@ func sanitizeContent(content any, identity, billing bool) any {
 			copied := cloneMap(item)
 			if creditText(copied["type"]) == "text" {
 				if text, ok := copied["text"].(string); ok {
-					copied["text"] = sanitizeText(text, identity, billing)
+					copied["text"] = sanitizeText(text, identity, billing, brand)
 					if billing && creditText(copied["text"]) == "" {
 						continue
 					}
@@ -150,7 +152,7 @@ func sanitizeTools(tools any) any {
 		if function, ok := copied["function"].(map[string]any); ok {
 			fnCopy := cloneMap(function)
 			if description, ok := fnCopy["description"].(string); ok {
-				fnCopy["description"] = sanitizeText(description, true, false)
+				fnCopy["description"] = sanitizeText(description, true, false, false)
 			}
 			copied["function"] = fnCopy
 		}
@@ -176,7 +178,7 @@ func sanitizeToolCalls(toolCalls any) any {
 			fnCopy := cloneMap(function)
 			switch args := fnCopy["arguments"].(type) {
 			case string:
-				fnCopy["arguments"] = sanitizeText(args, false, false)
+				fnCopy["arguments"] = sanitizeText(args, false, false, false)
 			case nil:
 				fnCopy["arguments"] = "{}"
 			default:
@@ -196,7 +198,8 @@ func sanitizeToolCalls(toolCalls any) any {
 
 // sanitizeChatMessages returns a sanitized copy of the message list. User and
 // tool content are preserved verbatim; system/developer/assistant content,
-// reasoning, and tool arguments are cleaned.
+// reasoning, and tool arguments are cleaned. Brand reduction is narrower still:
+// only system/developer text is rewritten.
 func sanitizeChatMessages(messages []any) []any {
 	out := make([]any, 0, len(messages))
 	for _, raw := range messages {
@@ -209,6 +212,7 @@ func sanitizeChatMessages(messages []any) []any {
 		role := creditText(copied["role"])
 		identity := role == "system" || role == "developer" || role == "assistant"
 		billing := role == "system" || role == "developer"
+		brand := role == "system" || role == "developer"
 		before := copied["content"]
 		hadText := false
 		switch typed := before.(type) {
@@ -224,7 +228,7 @@ func sanitizeChatMessages(messages []any) []any {
 			}
 		}
 		if content, exists := copied["content"]; exists {
-			copied["content"] = sanitizeContent(content, identity, billing)
+			copied["content"] = sanitizeContent(content, identity, billing, brand)
 		}
 		if billing && hadText {
 			empty := creditText(copied["content"]) == ""
@@ -236,10 +240,10 @@ func sanitizeChatMessages(messages []any) []any {
 			}
 		}
 		if reasoning, ok := copied["reasoning_content"].(string); ok {
-			copied["reasoning_content"] = sanitizeText(reasoning, false, false)
+			copied["reasoning_content"] = sanitizeText(reasoning, false, false, false)
 		}
 		if reasoning, ok := copied["reasoning"].(string); ok {
-			copied["reasoning"] = sanitizeText(reasoning, false, false)
+			copied["reasoning"] = sanitizeText(reasoning, false, false, false)
 		}
 		if toolCalls, exists := copied["tool_calls"]; exists {
 			copied["tool_calls"] = sanitizeToolCalls(toolCalls)

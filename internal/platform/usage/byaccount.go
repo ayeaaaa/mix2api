@@ -19,7 +19,7 @@ type ByAccountBucket struct {
 	Models           map[string]int64 `json:"models"`
 }
 
-func (s *Service) foldByAccount(buckets map[string]*ByAccountBucket, row Row) {
+func (s *Service) foldByAccount(buckets map[string]*ByAccountBucket, row Row, aliases map[string]string) {
 	if truthy(row["error"]) {
 		return
 	}
@@ -38,7 +38,7 @@ func (s *Service) foldByAccount(buckets map[string]*ByAccountBucket, row Row) {
 	bucket.ReasoningTokens += intNumber(row, "reasoning_tokens")
 	bucket.CachedTokens += intNumber(row, "cached_tokens")
 	bucket.TotalTokens += intNumber(row, "total_tokens")
-	model := rowString(row, "model")
+	model := canonicalModelWith(aliases, rowString(row, "model"))
 	if model == "" {
 		model = "?"
 	}
@@ -53,11 +53,12 @@ func (s *Service) ByAccount(ctx context.Context) (map[string]any, error) {
 	if s == nil || s.Store == nil {
 		return nil, fmt.Errorf("usage: nil service")
 	}
-	cacheKey := "all"
+	aliases := s.statsAliasTable()
+	cacheKey := "all|" + CacheFingerprint(statsAliasesFingerprint(aliases))
 	if value, _, ok := s.resultGet("by_account", cacheKey); ok {
 		return value.(map[string]any), nil
 	}
-	buckets, err := s.byAccountBuckets(ctx)
+	buckets, err := s.byAccountBuckets(ctx, aliases)
 	if err != nil {
 		return nil, err
 	}
@@ -86,27 +87,30 @@ func (s *Service) ByAccount(ctx context.Context) (map[string]any, error) {
 	return payload, nil
 }
 
-func (s *Service) byAccountBuckets(ctx context.Context) (map[string]*ByAccountBucket, error) {
-	if buckets, ok := s.adoptByAccount(ctx); ok {
+func (s *Service) byAccountBuckets(ctx context.Context, aliases map[string]string) (map[string]*ByAccountBucket, error) {
+	if buckets, ok := s.adoptByAccount(ctx, aliases); ok {
 		return buckets, nil
 	}
 	buckets := map[string]*ByAccountBucket{}
 	offset, err := s.scanAll(ctx, func(row Row) error {
-		s.foldByAccount(buckets, row)
+		s.foldByAccount(buckets, row, aliases)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	s.saveByAccount(buckets, offset)
+	s.saveByAccount(buckets, offset, aliases)
 	return buckets, nil
 }
 
-func (s *Service) adoptByAccount(ctx context.Context) (map[string]*ByAccountBucket, bool) {
+func (s *Service) adoptByAccount(ctx context.Context, aliases map[string]string) (map[string]*ByAccountBucket, bool) {
 	if s.Cache == nil {
 		return nil, false
 	}
 	for _, entry := range s.Cache.Entries("by_account") {
+		if !s.cacheStatsFingerprintOK(entry) {
+			continue
+		}
 		offset, ok := ValidateCachePosition(entry, s.Store.Paths.Log)
 		if !ok {
 			continue
@@ -135,19 +139,19 @@ func (s *Service) adoptByAccount(ctx context.Context) (map[string]*ByAccountBuck
 			}
 		}
 		newOffset, err := s.scan(ctx, s.Store.Paths.Log, offset, func(row Row) error {
-			s.foldByAccount(buckets, row)
+			s.foldByAccount(buckets, row, aliases)
 			return nil
 		})
 		if err != nil {
 			return nil, false
 		}
-		s.saveByAccount(buckets, newOffset)
+		s.saveByAccount(buckets, newOffset, aliases)
 		return buckets, true
 	}
 	return nil, false
 }
 
-func (s *Service) saveByAccount(buckets map[string]*ByAccountBucket, offset int64) {
+func (s *Service) saveByAccount(buckets map[string]*ByAccountBucket, offset int64, aliases map[string]string) {
 	if s.Cache == nil || offset <= 0 {
 		return
 	}
@@ -155,7 +159,10 @@ func (s *Service) saveByAccount(buckets map[string]*ByAccountBucket, offset int6
 	if !ok {
 		return
 	}
-	entry := map[string]any{"data": buckets}
+	entry := map[string]any{
+		"data":     buckets,
+		"stats_fp": CacheFingerprint(statsAliasesFingerprint(aliases)),
+	}
 	for key, value := range position {
 		entry[key] = value
 	}

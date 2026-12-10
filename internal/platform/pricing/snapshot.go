@@ -226,17 +226,21 @@ type Snapshot struct {
 	accountsDir string
 	usageDir    string
 
-	mu           sync.Mutex
-	enabled      *bool
-	enabledKey   string
-	markup       map[string]float64
-	markupKey    string
-	overrides    map[string]string
-	overridesKey string
-	policies     map[string]Policy
-	policiesKey  string
-	timeline     []TimelineRow
-	timelineKey  string
+	mu                 sync.Mutex
+	enabled            *bool
+	enabledKey         string
+	estimate           *bool
+	estimateKey        string
+	raccoonEstimate    *bool
+	raccoonEstimateKey string
+	markup             map[string]float64
+	markupKey          string
+	overrides          map[string]string
+	overridesKey       string
+	policies           map[string]Policy
+	policiesKey        string
+	timeline           []TimelineRow
+	timelineKey        string
 
 	liveMu   sync.RWMutex
 	live     map[string]OpenRouterPrice
@@ -416,6 +420,12 @@ func (s *Snapshot) Fingerprint() string {
 	} else {
 		builder.WriteString("off")
 	}
+	if s.CodeArtsEstimate() {
+		builder.WriteString("|codearts_estimate=1")
+	}
+	if s.RaccoonEstimate() {
+		builder.WriteString("|raccoon_estimate=1")
+	}
 	for _, path := range s.localFiles() {
 		builder.WriteByte('|')
 		builder.WriteString(fileKey(path))
@@ -474,6 +484,68 @@ func (s *Snapshot) Enabled() bool {
 	}
 	s.enabledKey = key
 	s.enabled = &value
+	return value
+}
+
+// CodeArtsEstimate reports whether CodeArts `codearts:unpriced` rows should be
+// priced against the same-name model's policy. Default false: the rows stay
+// unpriced exactly as before. The read is cached by settings.json's file key.
+func (s *Snapshot) CodeArtsEstimate() bool {
+	if s == nil {
+		return false
+	}
+	path := filepath.Join(s.accountsDir, "settings.json")
+	key := fileKey(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.estimateKey == key && s.estimate != nil {
+		return *s.estimate
+	}
+	value := false
+	if data, err := os.ReadFile(path); err == nil {
+		var settings map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		if err := decoder.Decode(&settings); err == nil {
+			if raw, ok := settings["codearts_pricing_estimate"]; ok {
+				flag, ok := raw.(bool)
+				value = ok && flag
+			}
+		}
+	}
+	s.estimateKey = key
+	s.estimate = &value
+	return value
+}
+
+// RaccoonEstimate reports whether `raccoon:unpriced` rows should be priced
+// against a same-name model policy. Default false, so existing rows stay
+// unpriced exactly as before. The read is cached by settings.json's file key.
+func (s *Snapshot) RaccoonEstimate() bool {
+	if s == nil {
+		return false
+	}
+	path := filepath.Join(s.accountsDir, "settings.json")
+	key := fileKey(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.raccoonEstimateKey == key && s.raccoonEstimate != nil {
+		return *s.raccoonEstimate
+	}
+	value := false
+	if data, err := os.ReadFile(path); err == nil {
+		var settings map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		if err := decoder.Decode(&settings); err == nil {
+			if raw, ok := settings["raccoon_pricing_estimate"]; ok {
+				flag, ok := raw.(bool)
+				value = ok && flag
+			}
+		}
+	}
+	s.raccoonEstimateKey = key
+	s.raccoonEstimate = &value
 	return value
 }
 
@@ -691,6 +763,16 @@ func (s *Snapshot) CostForRow(row map[string]any) Cost {
 	model := asString(row["model"])
 	pid := asString(row["cost_policy"])
 	if pid == "codearts:unpriced" || pid == "raccoon:unpriced" {
+		if pid == "codearts:unpriced" && s.CodeArtsEstimate() {
+			if cost, ok := s.codeartsEstimateCost(row, model); ok {
+				return cost
+			}
+		}
+		if pid == "raccoon:unpriced" && s.RaccoonEstimate() {
+			if cost, ok := s.raccoonEstimateCost(row, model); ok {
+				return cost
+			}
+		}
 		return Cost{Source: pid}
 	}
 	backfilled := false
@@ -735,6 +817,101 @@ func (s *Snapshot) CostForRow(row map[string]any) Cost {
 	cost.BandNote = BandNote(entry, band)
 	s.fillVia(&cost, entry, model)
 	return cost
+}
+
+// codeartsSnapshotSuffixes are the batch suffixes CodeArts puts on an
+// otherwise shared model id. Stripping is only used when the estimate switch
+// is on; the row and its log line keep the original id.
+var codeartsSnapshotSuffixes = []string{"-1017", "-9999"}
+
+func codeartsEstimateCandidates(name string) []string {
+	name = strings.TrimSpace(name)
+	candidates := make([]string, 0, 2)
+	if name == "" {
+		return candidates
+	}
+	candidates = append(candidates, name)
+	for _, suffix := range codeartsSnapshotSuffixes {
+		if strings.HasSuffix(name, suffix) && len(name) > len(suffix) {
+			base := strings.TrimSpace(strings.TrimSuffix(name, suffix))
+			if base != "" {
+				candidates = append(candidates, base)
+			}
+			break
+		}
+	}
+	return candidates
+}
+
+// codeartsEstimateCost prices one codearts:unpriced row from the same-name
+// model's policy. It never guesses: a model with no policy (or a policy whose
+// model field does not match the candidate) stays unpriced.
+func (s *Snapshot) codeartsEstimateCost(row map[string]any, name string) (Cost, bool) {
+	return s.estimateCostForCandidates(row, codeartsEstimateCandidates(name))
+}
+
+// raccoonEstimateCandidates mirrors the Raccoon catalogue's display ids. The
+// upstream ids carry an `sn-` provider prefix and may carry a CodeArts-style
+// batch suffix; both are stripped only for the estimate lookup.
+func raccoonEstimateCandidates(name string) []string {
+	name = strings.TrimSpace(name)
+	candidates := make([]string, 0, 2)
+	if name == "" {
+		return candidates
+	}
+	candidates = append(candidates, name)
+	base := name
+	lower := strings.ToLower(base)
+	if strings.HasPrefix(lower, "sn-") && len(base) > 3 {
+		base = strings.TrimSpace(base[3:])
+	}
+	for _, suffix := range codeartsSnapshotSuffixes {
+		if strings.HasSuffix(strings.ToLower(base), suffix) && len(base) > len(suffix) {
+			base = strings.TrimSpace(base[:len(base)-len(suffix)])
+			break
+		}
+	}
+	if base != "" && base != name {
+		candidates = append(candidates, base)
+	}
+	return candidates
+}
+
+func (s *Snapshot) raccoonEstimateCost(row map[string]any, name string) (Cost, bool) {
+	return s.estimateCostForCandidates(row, raccoonEstimateCandidates(name))
+}
+
+func (s *Snapshot) estimateCostForCandidates(row map[string]any, candidates []string) (Cost, bool) {
+	for _, candidate := range candidates {
+		ref, backfilled := s.policyRefAt(asFloatDefault(row["at"]), candidate)
+		if ref == "" {
+			continue
+		}
+		policy, ok := s.policyByID(ref)
+		if !ok || policy.Model != candidate {
+			continue
+		}
+		entry := policyEntry(policy)
+		usdCNY := policy.USDCNY
+		if usdCNY <= 0 {
+			usdCNY = s.USDCNY()
+		}
+		cost, rates, band := costForRowFromEntry(row, entry, usdCNY)
+		markup := s.MarkupFor(candidate)
+		cost.CNY *= markup
+		cost.Markup = markup
+		cost.Rates = rates
+		cost.Band = band
+		cost.Source = ref
+		cost.Policy = ref
+		cost.SourceAt = formatEpoch(policy.FirstSeen)
+		cost.SourceAtEpoch = policy.FirstSeen
+		cost.Backfilled = backfilled
+		cost.BandNote = BandNote(entry, band)
+		s.fillVia(&cost, entry, candidate)
+		return cost, true
+	}
+	return Cost{}, false
 }
 
 func (s *Snapshot) fillVia(cost *Cost, entry Entry, model string) {

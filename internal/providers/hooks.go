@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
@@ -72,6 +73,26 @@ type GatewayHint interface {
 	error
 
 	GatewayHint() string
+}
+
+// ErrorCoder is implemented by provider errors that need v1's string error
+// code instead of the numeric HTTP status in the envelope (for example
+// "pool_busy"). An empty code keeps the existing numeric `error.code` shape.
+type ErrorCoder interface {
+	error
+
+	ErrorCode() string
+}
+
+// ExitFallbackProvider is an optional hook for a cross-exit fallback target
+// owned by another provider (currently Raccoon). ResolveFallbackModel maps a
+// model requested from the primary exit onto the target catalogue without
+// network I/O, and ReadyForModel reports whether a usable account exists.
+type ExitFallbackProvider interface {
+	Provider
+
+	ResolveFallbackModel(model string) (string, bool)
+	ReadyForModel(model string) bool
 }
 
 // AccountSummary is the provider-neutral account row used by the panel health
@@ -287,4 +308,31 @@ func (e *MediaError) Error() string {
 		return ""
 	}
 	return e.Message
+}
+
+// AgenticSearchRequest carries one upstream cloud search. Realm and
+// AllowedAccounts are the same request scope the API key already enforces for
+// chat, so the provider does not invent a second account-selection path.
+type AgenticSearchRequest struct {
+	Query           string
+	Realm           string
+	AllowedAccounts []string
+	Timeout         time.Duration
+}
+
+// AgenticSearchStream is an open upstream SSE response. The caller owns Body
+// and must close it; Account is the provider-selected account UID for
+// diagnostics only and never carries a credential.
+type AgenticSearchStream struct {
+	Body    io.ReadCloser
+	Account string
+}
+
+// AgenticSearchProvider is the optional provider hook for the opt-in
+// `agentic` web_search backend. Implementations own account selection,
+// upstream authentication, 429/5xx handling, and cooldowns. The platform owns
+// SSE parsing and the web_search result shape, so a provider that does not
+// implement this hook simply falls back to the local engines.
+type AgenticSearchProvider interface {
+	OpenAgenticSearch(ctx context.Context, req AgenticSearchRequest) (AgenticSearchStream, error)
 }

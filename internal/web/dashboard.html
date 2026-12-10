@@ -301,17 +301,19 @@ table.activity-table td[data-label="结果"]{white-space:nowrap}
 table.account-cards td[data-label="账号"] .cool-list{display:flex;flex-direction:column;align-items:stretch;gap:2px;max-width:100%;overflow:hidden}
 table.account-cards td[data-label="账号"] .cool-pill{display:block;width:100%;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (min-width:641px){
-  table.account-cards{table-layout:fixed;min-width:1076px!important}
+  table.account-cards{table-layout:fixed;min-width:1148px!important}
   table.account-cards th:nth-child(1),table.account-cards td:nth-child(1){width:64px!important}
   table.account-cards th:nth-child(2),table.account-cards td:nth-child(2){width:150px!important}
   table.account-cards th:nth-child(3),table.account-cards td:nth-child(3){width:64px!important}
   table.account-cards th:nth-child(4),table.account-cards td:nth-child(4){width:100px!important}
   table.account-cards th:nth-child(5),table.account-cards td:nth-child(5){width:96px!important}
   table.account-cards th:nth-child(6),table.account-cards td:nth-child(6){width:48px!important}
-  table.account-cards th:nth-child(7),table.account-cards td:nth-child(7){width:110px!important}
-  table.account-cards th:nth-child(8),table.account-cards td:nth-child(8){width:56px!important}
-  table.account-cards th:nth-child(9),table.account-cards td:nth-child(9){width:64px!important}
-  table.account-cards th:nth-child(10),table.account-cards td:nth-child(10){width:56px!important}
+  table.account-cards th:nth-child(7),table.account-cards td:nth-child(7){width:72px!important}
+  table.account-cards th:nth-child(8),table.account-cards td:nth-child(8){width:110px!important}
+  table.account-cards th:nth-child(9),table.account-cards td:nth-child(9){width:56px!important}
+  table.account-cards th:nth-child(10),table.account-cards td:nth-child(10){width:64px!important}
+  table.account-cards th:nth-child(11),table.account-cards td:nth-child(11){width:56px!important}
+  table.account-cards .acct-reserve-input{width:100%;max-width:68px;height:26px;padding:0 4px;text-align:center;font-size:12px}
   table.account-cards td.acct-actions,table.account-cards th:last-child{white-space:normal;min-width:268px!important;width:268px!important}
   table.account-cards td.acct-actions{position:sticky;right:0;z-index:2;background:var(--panel);box-shadow:-8px 0 12px -12px rgba(31,30,27,.55)}
   table.account-cards th:last-child{position:sticky;right:0;z-index:3;background:var(--panel2);box-shadow:-8px 0 12px -12px rgba(31,30,27,.55)}
@@ -923,7 +925,7 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
   .modal-ft button{flex:1;min-height:38px}
   .modal table td, .modal table th{padding:7px 8px}
 }
-/* 账号表有 11 列，桌面表格最小宽 1076px。窄于 1440px 时内容区通常放不下，
+/* 账号表有 12 列，桌面表格最小宽 1148px。窄于 1440px 时内容区通常放不下，
    继续用表格会把右侧的积分/请求/token/缓存裁掉；这里改成卡片，完整展示每
    个字段。1440px 及以上仍使用桌面表格。 */
 @media (max-width:1439px){
@@ -943,7 +945,8 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
   table.account-cards td:nth-child(3),table.account-cards td:nth-child(4),
   table.account-cards td:nth-child(5),table.account-cards td:nth-child(6),
   table.account-cards td:nth-child(7),table.account-cards td:nth-child(8),
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){
+  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10),
+  table.account-cards td:nth-child(11){
     width:auto!important;min-width:0!important;max-width:none!important}
   table.account-cards td::before{content:attr(data-label);color:var(--dim);font-size:11px;
     font-weight:600;flex-shrink:0}
@@ -977,20 +980,25 @@ button.page-nav-top:hover{background:var(--panel2);border-color:var(--accent);co
     min-height:34px;height:34px;flex:1 1 auto;min-width:0}
   table.account-cards td:nth-child(6) .mini-select{min-height:34px;height:34px;
     padding:0 6px;align-self:center}
-  table.account-cards td:nth-child(7),table.account-cards td:nth-child(8),
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){
+  table.account-cards td:nth-child(7){order:6;grid-column:span 6;flex-direction:row;
+    align-items:center;justify-content:flex-start;gap:6px;min-width:0;min-height:36px}
+  table.account-cards td:nth-child(7)::before{content:'保留积分';white-space:nowrap;flex-shrink:0}
+  table.account-cards td:nth-child(7) .acct-reserve-input{width:110px;min-height:34px;height:34px;
+    text-align:left;padding:0 8px}
+  table.account-cards td:nth-child(8),table.account-cards td:nth-child(9),
+  table.account-cards td:nth-child(10),table.account-cards td:nth-child(11){
     grid-column:span 3;flex-direction:column;align-items:center;justify-content:center;
     gap:2px;padding:6px 4px;min-height:48px;background:var(--panel2);
     border-radius:8px;text-align:center}
-  table.account-cards td:nth-child(7),table.account-cards td:nth-child(8){order:6}
-  table.account-cards td:nth-child(9),table.account-cards td:nth-child(10){order:7}
-  table.account-cards td:nth-child(7) .credit-stack{width:100%;align-items:center}
-  table.account-cards td:nth-child(7) .credit-main,
-  table.account-cards td:nth-child(7) .credit-meta{justify-content:center}
-  table.account-cards td:nth-child(7)::before{content:none}
-  table.account-cards td:nth-child(8)::before,
+  table.account-cards td:nth-child(8),table.account-cards td:nth-child(9),
+  table.account-cards td:nth-child(10),table.account-cards td:nth-child(11){order:7}
+  table.account-cards td:nth-child(8) .credit-stack{width:100%;align-items:center}
+  table.account-cards td:nth-child(8) .credit-main,
+  table.account-cards td:nth-child(8) .credit-meta{justify-content:center}
+  table.account-cards td:nth-child(8)::before{content:none}
   table.account-cards td:nth-child(9)::before,
-  table.account-cards td:nth-child(10)::before{font-size:10px}
+  table.account-cards td:nth-child(10)::before,
+  table.account-cards td:nth-child(11)::before{font-size:10px}
   table.account-cards td.acct-actions{order:8;grid-column:span 6;
     justify-content:flex-start;min-width:0!important;max-width:none!important;
     width:auto!important;border-left:none}
@@ -2338,6 +2346,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '保存失败:': 'Save failed:',
     '保存槽位': 'Save slots',
     '保留积分': 'Reserved credits',
+    '留空继承': 'Inherit',
+    '单账号保留积分覆盖：留空 = 继承全局/分版本设置；0 = 不保留（允许耗尽至 0）；正整数 = 余额降到该值及以下时暂停接单（免费模型除外）。': 'Per-account reserved credits override: leave empty to inherit the global/edition setting; 0 disables the reserve so this account can drain to 0; a positive integer pauses paid requests when remaining credits drop to or below this floor (free models excluded).',
+    '保留积分必须为非负整数或留空': 'Reserved credits must be a non-negative integer or empty',
+    '保留积分已恢复继承全局设置': 'Reserved credits reset to inherit global setting',
+    '保留积分已设为 0：允许用到 0': 'Reserved credits set to 0: account may drain to 0',
+    '保留积分覆盖已更新': 'Reserved credits override updated',
+    '保留积分设置失败: ': 'Failed to set reserved credits: ',
     '修改失败:': 'Update failed:',
     '修改密码': 'Change password',
     '候选：': 'Candidates:',
@@ -2599,6 +2614,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '小浣熊连接正常（': 'Raccoon connection OK (',
     '小浣熊连接失败: ': 'Raccoon connection failed: ',
     '固定小浣熊出口': 'Raccoon exit only',
+    '启用小浣熊媒体能力': 'Enable Raccoon media',
+    '仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。': 'Allows Raccoon image generation only; the master media switch stays on the Media page.',
+    '粘贴 auth.json 导入账号': 'Import an account by pasting auth.json',
+    '导入小浣熊账号': 'Import Raccoon account',
+    '需要重新登录': 'Sign in again',
+    '会话已达 30 天上限，请重新导入 auth.json': 'Session reached its 30-day limit; re-import auth.json.',
     '导入 auth.json': 'Import auth.json',
     '浏览器授权': 'Browser authorization',
     '开始浏览器授权': 'Start browser authorization',
@@ -3011,11 +3032,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '出口级瞬时失败退避': 'Egress-level transient backoff',
     '启用出口级退避': 'Enable egress backoff',
     '跨出口回退（国际版 → 国内版）': 'Cross-exit fallback (Global → China)',
+    '回退链（按顺序，逗号分隔）': 'Fallback chain (ordered, comma separated)',
+    '回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。': 'Leave the chain empty to use the legacy switch; when set, exits are tried in order, duplicates keep their first position, and models missing from the target exit catalogue are never substituted.',
     '启用跨出口回退': 'Enable cross-exit fallback',
     '已启用：国际版限流时回退到国内版': 'Enabled: retrying on the China exit when Global is throttled',
     '已关闭跨出口回退': 'Cross-exit fallback disabled',
     '国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。': 'When the Global exit throttles a model, spends its daily quota, or has every account cooling down, the same model may be retried on the China exit. Off by default: the two exits are separate upstreams with separate quota and separate credit ledgers, so mixing them breaks deployments that spend Global credit only.',
-    '只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。': 'Only for models both exits serve (Global-only models such as gpt-* / gemini-* never fall back). The direction is one-way: the China exit never falls back to Global. Requests that name an exit explicitly (a key bound to one, or an X-Realm / ?realm= header) are left alone.',
+    '只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。': 'Only for models both exits serve (Global-only models such as gpt-* / gemini-* never fall back). With an empty chain the legacy switch only goes Global → China; listing intl in the chain also lets the China exit fall back to Global. Requests that name an exit explicitly (a key bound to one, or an X-Realm / ?realm= header) are left alone.',
     '传输类失败与 502/503/504 按代理出口记录：同一个出口的账号共用一个计数器，退避 1 秒起、翻倍、封顶 15 秒，任一次成功即清零。退避期间该出口的账号会被跳过；所有出口都在退避时 fail-open。账号级熔断规则不变。默认关闭。': 'Transport failures and 502/503/504 are tracked per proxy egress: accounts sharing an egress share one counter. Backoff starts at 1s, doubles, caps at 15s, and any success clears it. Accounts on a backing-off egress are skipped; when every egress is backing off, selection fails open. Account-level breaker rules are unchanged. Off by default.',
     '已启用：出口级瞬时失败退避': 'On: egress-level transient backoff',
     '已关闭出口级瞬时失败退避': 'Egress-level transient backoff off',
@@ -3134,6 +3157,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '本周消耗 Token': 'Tokens used this week',
     '本周请求数': 'Requests this week',
     '本地网络工具': 'Local web tools',
+    '搜索后端': 'Search backend',
+    '本地引擎': 'Local engines',
+    '云端 Agentic': 'Cloud Agentic',
     '更新': 'Update',
     // 「更新于 HH:MM:SS」是 B 版页头的动态拼接串，只有「更新」有词条会拼出「Update于」。
     '更新于': 'Updated at',
@@ -4288,6 +4314,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "本周": "本週",
     "本周 (This Week)": "本週 (This Week)",
     "本地网络工具 (web_search / web_fetch)": "本地網路工具 (web_search / web_fetch)",
+    "搜索后端": "搜尋後端",
+    "本地引擎": "本地引擎",
+    "云端 Agentic": "雲端 Agentic",
     "本机桌面客户端账号": "本機桌面客戶端帳號",
     "权限不足时可以管理员身份运行网关再试一次。": "權限不足時可以管理員身份執行閘道再試一次。",
     "某账号在某模型上被上游限流（429）时，自动在 WB / VSC / CLI 之间换身分重试，每轮最多 4 次。三条身分走不同的配额通道，开启后 429 会少一些。默认关闭。": "某帳號在某模型上被上游限流（429）時，自動在 WB / VSC / CLI 之間換身分重試，每輪最多 4 次。三條身分走不同的配額通道，開啟後 429 會少一些。預設關閉。",
@@ -4441,11 +4470,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "出口级瞬时失败退避": "出口級瞬時失敗退避",
     "启用出口级退避": "啟用出口級退避",
     "跨出口回退（国际版 → 国内版）": "跨出口回退（國際版 → 國內版）",
+    "回退链（按顺序，逗号分隔）": "回退鏈（按順序，逗號分隔）",
+    "回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。": "回退鏈留空時沿用舊開關；填寫後按順序嘗試這些出口，重複項只保留第一次，目標出口目錄中沒有的模型不會回退。",
     "启用跨出口回退": "啟用跨出口回退",
     "已启用：国际版限流时回退到国内版": "已啟用：國際版限流時回退到國內版",
     "已关闭跨出口回退": "已關閉跨出口回退",
     "国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。": "國際版出口把某個模型限流、當日額度用滿、或整池都在冷卻時，允許改用同名的國內版出口再試一次。預設關閉——兩個出口是兩套上游、兩套額度、兩套積分口徑，混用會讓「這個 Key 只花國際額度」的部署失去保證。",
-    "只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。": "只對兩個出口都提供的模型生效（gpt-* / gemini-* 等國際版獨佔模型不回退）；方向是單向的，國內版永遠不會回退到國際版。出口被明確指定的請求（Key 綁定了出口，或客戶端帶了 X-Realm / ?realm=）不受影響。",
+    "只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。": "只對兩個出口都提供的模型生效（gpt-* / gemini-* 等國際版獨佔模型不回退）。未填寫回退鏈時沿用舊開關，只做國際版→國內版的單向回退；回退鏈明確包含 intl 時，國內版也可回退到國際版。出口被明確指定的請求（Key 綁定了出口，或客戶端帶了 X-Realm / ?realm=）不受影響。",
     "传输类失败与 502/503/504 按代理出口记录：同一个出口的账号共用一个计数器，退避 1 秒起、翻倍、封顶 15 秒，任一次成功即清零。退避期间该出口的账号会被跳过；所有出口都在退避时 fail-open。账号级熔断规则不变。默认关闭。": "傳輸類失敗與 502/503/504 按代理出口記錄：同一個出口的帳號共用一個計數器，退避 1 秒起、翻倍、封頂 15 秒，任一次成功即清零。退避期間該出口的帳號會被跳過；所有出口都在退避時 fail-open。帳號級熔斷規則不變。預設關閉。",
     "已启用：出口级瞬时失败退避": "已啟用：出口級瞬時失敗退避",
     "已关闭出口级瞬时失败退避": "已關閉出口級瞬時失敗退避",
@@ -4607,7 +4638,13 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "阈值必须是数字": "閾值必須是數字",
     "请求数和窗口必须是整数": "請求數和視窗必須是整數",
     "去重时间必须是整数分钟": "去重時間必須是整數分鐘",
-    "端口必须是整数": "埠必須是整數"
+    "端口必须是整数": "埠必須是整數",
+    "启用小浣熊媒体能力": "啟用小浣熊媒體能力",
+    "仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。": "僅放行小浣熊的生圖能力；媒體路由總開關仍在「媒體」頁。",
+    "粘贴 auth.json 导入账号": "貼上 auth.json 匯入帳號",
+    "导入小浣熊账号": "匯入小浣熊帳號",
+    "需要重新登录": "需要重新登入",
+    "会话已达 30 天上限，请重新导入 auth.json": "會話已達 30 天上限，請重新匯入 auth.json"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -6774,6 +6811,7 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <select id="setMediaRealm" style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
             <option value="cn">国内版</option>
             <option value="intl">国际版</option>
+            <option value="raccoon">小浣熊</option>
           </select>
         </div>
         <div style="min-width:150px">
@@ -6823,7 +6861,11 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
     </div>
     <div class="seg analytics-scope-seg" id="analyticsScopeSeg" role="group" aria-label="数据区域">
       <button type="button" data-scope="view" class="on" aria-pressed="true">当前区域</button>
-      <button type="button" data-scope="all" aria-pressed="false">全部区域</button>
+      <button type="button" data-scope="all" aria-pressed="false">全部</button>
+      <button type="button" data-scope="intl" aria-pressed="false">国际</button>
+      <button type="button" data-scope="cn" aria-pressed="false">国内</button>
+      <button type="button" data-scope="codearts" aria-pressed="false">CodeArts</button>
+      <button type="button" data-scope="raccoon" aria-pressed="false">Raccoon</button>
     </div>
   </div>
 
@@ -7432,6 +7474,10 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
           <input id="raccoonEnabled" type="checkbox" style="width:16px;height:16px">
           <span>启用小浣熊出口<br><span style="font-size:11px;color:var(--dim)">启用后网关页才会出现小浣熊卡片和「添加账号」入口</span></span>
         </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;min-height:40px">
+          <input id="raccoonMediaEnabled" type="checkbox" style="width:16px;height:16px">
+          <span>启用小浣熊媒体能力<br><span style="font-size:11px;color:var(--dim)">仅放行小浣熊的生图能力；媒体路由总开关仍在「媒体」页。</span></span>
+        </label>
         <div>
           <div style="font-size:12px;color:var(--dim);margin-bottom:4px">单账号并发</div>
           <input id="raccoonMaxConcurrent" type="number" min="1" max="10" value="1"
@@ -7453,6 +7499,16 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <button class="sec" onclick="testRaccoon(this)">测试连接</button>
         <button class="sec" onclick="openRaccoonAuth()">添加小浣熊账号</button>
         <span id="setRaccoonHint" style="font-size:12px;color:var(--dim)"></span>
+      </div>
+      <div style="margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:12px">
+        <div style="font-weight:600;font-size:13px;margin-bottom:6px">粘贴 auth.json 导入账号</div>
+        <div style="font-size:12px;color:var(--dim);margin-bottom:8px">粘贴桌面客户端 auth.json 的完整 JSON，或 auth 响应里的 {"data": {...}}。</div>
+        <textarea id="raccoonSettingsAuthInput" rows="3" placeholder="粘贴 auth.json 原文（JSON）"
+                  style="width:100%;box-sizing:border-box;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:12px/1.5 var(--mono,monospace);resize:vertical"></textarea>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+          <button class="sec" onclick="importRaccoonSettingsAuth(this)">导入小浣熊账号</button>
+          <span id="raccoonSettingsAuthStatus" style="font-size:12px;color:var(--dim)"></span>
+        </div>
       </div>
     </section>
 
@@ -8169,6 +8225,13 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
               <input id="setLocalWebTools" type="checkbox" style="width:16px;height:16px">
               由网关代跑
             </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dim)">
+              搜索后端
+              <select id="setWebSearchBackend" style="min-height:36px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:0 10px;color:var(--fg);font:inherit">
+                <option value="local">本地引擎</option>
+                <option value="agentic">云端 Agentic</option>
+              </select>
+            </label>
             <button onclick="saveLocalWebTools(this)">保存</button>
           </div>
         </div>
@@ -8401,10 +8464,17 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
               国际版出口把某个模型限流、当日额度用满、或整池都在冷却时，允许改用同名的国内版出口再试一次。默认关闭——两个出口是两套上游、两套额度、两套积分口径，混用会让「这个 Key 只花国际额度」的部署失去保证。
             </div>
             <div style="font-size:12px;color:var(--warn);margin-top:4px">
-              只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）；方向是单向的，国内版永远不会回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。
+              只对两个出口都提供的模型生效（gpt-* / gemini-* 等国际版独占模型不回退）。未填写回退链时沿用旧开关，只做国际版→国内版的单向回退；回退链显式包含 intl 时，国内版也可回退到国际版。出口被显式指定的请求（Key 绑定了出口，或客户端带了 X-Realm / ?realm=）不受影响。
+            </div>
+            <div style="font-size:12px;color:var(--dim);margin-top:4px">
+              回退链留空时沿用旧开关；填写后按顺序尝试这些出口，重复项只保留第一次，目标出口目录中没有的模型不会回退。
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">
+              回退链（按顺序，逗号分隔）
+              <input id="setRealmFallbackChain" type="text" placeholder="cn" style="width:180px">
+            </label>
             <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
               <input id="setRealmFallback" type="checkbox" style="width:16px;height:16px">
               启用跨出口回退
@@ -10807,7 +10877,13 @@ function renderRaccoonAccounts(r){
       ? '<div style="font-size:11px;color:var(--dim)">' + escapeHtml(a.note) + '</div>'
       : '';
     let status = '<span class="badge ok mini">正常</span>';
-    if(a.disabled) status = '<span class="badge bad mini">已停用</span>';
+    if(a.needs_relogin || a.session_capped){
+      status = '<span class="badge bad mini">需要重新登录</span>';
+      if(a.session_capped){
+        status += '<div style="font-size:11px;color:var(--bad)">会话已达 30 天上限，请重新导入 auth.json</div>';
+      }
+    }
+    else if(a.disabled) status = '<span class="badge bad mini">已停用</span>';
     else if(a.cooling) status = '<span class="badge warn mini">冷却中</span>';
     const token = escapeHtml((a.token_remaining || "—") + (a.expires_at ? " · " + a.expires_at : ""));
     const conc = (a.active_concurrent != null ? a.active_concurrent : 0)
@@ -11392,6 +11468,13 @@ function setRaccoonOauthStatus(msg, ok){
   el.style.color = (ok === true) ? "var(--accent2)" : (ok === false ? "var(--bad)" : "var(--dim)");
 }
 
+function setRaccoonSettingsAuthStatus(msg, ok){
+  const el = document.getElementById("raccoonSettingsAuthStatus");
+  if(!el) return;
+  el.textContent = msg || "";
+  el.style.color = (ok === true) ? "var(--accent2)" : (ok === false ? "var(--bad)" : "var(--dim)");
+}
+
 function stopRaccoonOauthPolling(){
   if(RACCOON_OAUTH_TIMER){ clearInterval(RACCOON_OAUTH_TIMER); RACCOON_OAUTH_TIMER = null; }
 }
@@ -11595,18 +11678,17 @@ function parseRaccoonAuthText(text){
   return {auth: auth};
 }
 
-async function importRaccoonAuth(btn){
-  const input = document.getElementById("raccoonAuthInput");
-  const parsed = parseRaccoonAuthText(input ? input.value : "");
+async function importRaccoonAuthText(raw, btn, setStatus, closeAfter){
+  const parsed = parseRaccoonAuthText(raw);
   if(parsed.error){
-    setRaccoonOauthStatus(parsed.error, false);
+    setStatus(parsed.error, false);
     toast(parsed.error, "bad");
-    return;
+    return false;
   }
   if(btn) btn.disabled = true;
   try{
     const r = await postJSON("/raccoon/accounts/import", {auth: parsed.auth});
-    setRaccoonOauthStatus("✓ " + (r.message || "账号已导入"), true);
+    setStatus("✓ " + (r.message || "账号已导入"), true);
     toast("小浣熊账号已导入", "ok");
     await Promise.all([
       loadRaccoonOverview(true).catch(function(){}),
@@ -11621,13 +11703,27 @@ async function importRaccoonAuth(btn){
        && window.VIEW_REALM !== "raccoon"){
       await switchViewRealm("raccoon").catch(function(){});
     }
-    closeRaccoonAuth();
+    if(closeAfter) closeRaccoonAuth();
+    return true;
   }catch(e){
-    setRaccoonOauthStatus("导入失败: " + e.message, false);
+    setStatus("导入失败: " + e.message, false);
     toast("导入失败: " + e.message, "bad");
+    return false;
   }finally{
     if(btn) btn.disabled = false;
   }
+}
+
+async function importRaccoonAuth(btn){
+  const input = document.getElementById("raccoonAuthInput");
+  await importRaccoonAuthText(input ? input.value : "", btn, setRaccoonOauthStatus, true);
+}
+
+async function importRaccoonSettingsAuth(btn){
+  const input = document.getElementById("raccoonSettingsAuthInput");
+  const imported = await importRaccoonAuthText(
+    input ? input.value : "", btn, setRaccoonSettingsAuthStatus, false);
+  if(imported && input) input.value = "";
 }
 
 let CODEARTS_OAUTH_SESSION = "";
@@ -12060,6 +12156,8 @@ function renderRaccoonSettings(cfg){
   setProviderScheduleCard("scheduleCardRaccoon", cfg.enabled === true);
   const enabledInput = document.getElementById("raccoonEnabled");
   if(enabledInput) enabledInput.checked = enabled;
+  const mediaInput = document.getElementById("raccoonMediaEnabled");
+  if(mediaInput) mediaInput.checked = cfg.media_enabled === true;
   const dailyActive = document.getElementById("raccoonDailyActive");
   if(dailyActive) dailyActive.checked = cfg.daily_active === true;
   const dailyActiveTime = document.getElementById("raccoonDailyActiveTime");
@@ -12086,6 +12184,7 @@ async function saveRaccoonSettings(btn){
   const val = id => { const el = document.getElementById(id); return el ? el.value : ""; };
   const payload = {
     enabled: !!(document.getElementById("raccoonEnabled") || {}).checked,
+    media_enabled: !!(document.getElementById("raccoonMediaEnabled") || {}).checked,
     daily_active: !!(document.getElementById("raccoonDailyActive") || {}).checked,
     daily_active_time: String(val("raccoonDailyActiveTime") || "").trim(),
     timeout_seconds: parseFloat(val("raccoonTimeout")) || 60,
@@ -14065,7 +14164,7 @@ function fmtLeft(seconds){
 const TIP_COOL_HIT = '上游判定该模型额度用满（code 6004）；仅此模型受限，同账号其他模型照常接单';
 const TIP_COOL_PLAIN = '上游临时限流（429），到点自动恢复；仅此模型受限，同账号其他模型照常接单';
 const TIP_LIMIT = '该模型今日 token 用量达到「按模型每日 Token 限额」；仅此模型受限，同账号其他模型照常接单';
-const COOL_ROW_COLS = 11;   // 与 accounts 表头的列数一致
+const COOL_ROW_COLS = 12;   // 与 accounts 表头的列数一致
 function coolRow(a){
   const list = a && Array.isArray(a.modelCooldowns) ? a.modelCooldowns : [];
   const pills = list.map(c => {
@@ -14483,6 +14582,7 @@ function closeActivityHistory(){
 
 // 账号的手动调度权重提示：与 wb_accounts._pick_weighted_first 的行为一一对应。
 const WEIGHT_TIP = '权重 >1 的账号优先接单，多个高权重账号按权重比分流量；它们都接不了单时其他账号照常顶上。已开始的会话保持粘性不换号，权重对新会话生效。1 = 不干预，临期积分优先等自动规则照旧。';
+const RESERVE_OVERRIDE_TIP = '单账号保留积分覆盖：留空 = 继承全局/分版本设置；0 = 不保留（允许耗尽至 0）；正整数 = 余额降到该值及以下时暂停接单（免费模型除外）。';
 
 function accountRow(a){
   const realmBadge = a.realm === 'cn'
@@ -14605,6 +14705,11 @@ function accountRow(a){
        + '</div>');
   // 权重下拉：选项给 1-10；历史值超出范围时不让 select 悄悄跳回最近的档位，
   // 补一个选中项把真实值显示出来。
+  const roVal = (a.reserveCreditsOverride !== null && a.reserveCreditsOverride !== undefined && a.reserveCreditsOverride !== '')
+    ? Number(a.reserveCreditsOverride) : null;
+  const roInherited = (a.reserveCredits !== null && a.reserveCredits !== undefined) ? Number(a.reserveCredits) : 0;
+  const roPh = roVal !== null ? '' : (roInherited > 0 ? String(roInherited) : '留空继承');
+  const roTip = RESERVE_OVERRIDE_TIP;
   const weight = Math.max(1, Math.min(100, Number(a.weight || 1) || 1));
   let weightOpts = '';
   for(let i = 1; i <= 10; i++){
@@ -14661,6 +14766,12 @@ function accountRow(a){
     + '<td style="text-align:center" data-label="出口">' + slotSelectHtml(a) + '</td>'
     + '<td style="text-align:center;white-space:nowrap" data-label="权重">'
     +   '<select class="mini-select" title="' + esc(WEIGHT_TIP) + '" onchange="setAccountWeight(&quot;' + uidAttr + '&quot;, this.value, this)">' + weightOpts + '</select></td>'
+    + '<td style="text-align:center;white-space:nowrap" data-label="保留积分" data-sort="' + Number(roVal !== null ? roVal : roInherited) + '">'
+    +   '<input type="number" class="acct-reserve-input" min="0" step="1" inputmode="numeric"'
+    +   ' value="' + (roVal !== null ? esc(String(roVal)) : '') + '"'
+    +   ' placeholder="' + esc(roPh) + '"'
+    +   ' title="' + esc(roTip) + '"'
+    +   ' onchange="setAccountReserveCredits(&quot;' + uidAttr + '&quot;, this.value, this)"></td>'
     + '<td style="text-align:left;white-space:normal" data-label="积分">' + credText + '</td>'
     + '<td style="text-align:right" data-label="请求">' + fmt(usage.requests) + '</td>'
     + '<td style="text-align:right" data-label="总 token" data-tip="' + fmt(usage.total_tokens) + '">' + fmtCompact(usage.total_tokens) + '</td>'
@@ -15173,6 +15284,7 @@ function renderAccounts(){
     + '<th style="text-align:center;width:118px">今日活动</th>'
     + '<th style="text-align:center;width:150px">出口</th>'
     + '<th style="text-align:center;width:64px">权重</th>'
+    + '<th style="text-align:center;width:72px" title="' + esc(RESERVE_OVERRIDE_TIP) + '">保留积分</th>'
     + '<th style="text-align:left;width:120px">积分</th>'
     + '<th style="text-align:right;width:70px">请求</th>'
     + '<th style="text-align:right;width:88px">总 token</th>'
@@ -15306,6 +15418,31 @@ async function setAccountWeight(uid, weight, sel){
     renderAccounts();
   }finally{
     if(sel) sel.disabled = false;
+  }
+}
+async function setAccountReserveCredits(uid, rawValue, inputEl){
+  const trimmed = String(rawValue == null ? '' : rawValue).trim();
+  let val = null;
+  if(trimmed !== ''){
+    if(!/^\d+$/.test(trimmed)){
+      toast('保留积分必须为非负整数或留空', 'bad');
+      renderAccounts();
+      return;
+    }
+    val = Number(trimmed);
+  }
+  if(inputEl) inputEl.disabled = true;
+  try{
+    await postJSON('/accounts/set', {uid: uid, reserveCreditsOverride: val});
+    await loadAccounts();
+    if(val === null) toast('保留积分已恢复继承全局设置', 'ok');
+    else if(val === 0) toast('保留积分已设为 0：允许用到 0', 'ok');
+    else toast('保留积分覆盖已更新', 'ok');
+  }catch(e){
+    toast('保留积分设置失败: ' + e.message, 'bad');
+    renderAccounts();
+  }finally{
+    if(inputEl) inputEl.disabled = false;
   }
 }
 async function editAccountNote(uid){
@@ -18951,10 +19088,15 @@ async function loadSettings(showToast){
       const localWeb = data.local_web_tools === true;
       const localWebInput = document.getElementById('setLocalWebTools');
       if(localWebInput) localWebInput.checked = localWeb;
+      const webBackend = data.web_search_backend === 'agentic' ? 'agentic' : 'local';
+      const webBackendInput = document.getElementById('setWebSearchBackend');
+      if(webBackendInput) webBackendInput.value = webBackend;
       const localWebState = document.getElementById('setLocalWebToolsState');
       if(localWebState){
-        localWebState.textContent = localWeb ? '(已启用)' : '(直通)';
-        localWebState.style.color = localWeb ? 'var(--accent2)' : 'var(--dim)';
+        const webActive = localWeb || webBackend === 'agentic';
+        localWebState.textContent = webBackend === 'agentic' ? '(云端 Agentic)'
+          : (localWeb ? '(已启用)' : '(直通)');
+        localWebState.style.color = webActive ? 'var(--accent2)' : 'var(--dim)';
       }
       const remainingPriority = data.remaining_priority_enabled === true;
       const remainingPriorityInput = document.getElementById('setRemainingPriority');
@@ -18972,6 +19114,10 @@ async function loadSettings(showToast){
         realmFallbackState.textContent = realmFallback ? '(已启用)' : '(未启用)';
         realmFallbackState.style.color = realmFallback ? 'var(--accent2)' : 'var(--dim)';
       }
+      const realmFallbackChain = Array.isArray(data.realm_fallback_chain)
+        ? data.realm_fallback_chain.join(',') : '';
+      const realmFallbackChainInput = document.getElementById('setRealmFallbackChain');
+      if(realmFallbackChainInput) realmFallbackChainInput.value = realmFallbackChain;
       const windowProbe = data.window_probe !== false;
       const windowProbeInput = document.getElementById('setWindowProbe');
       if(windowProbeInput) windowProbeInput.checked = windowProbe;
@@ -20273,10 +20419,13 @@ async function saveDailyChatTimes(btn){
 async function saveLocalWebTools(btn){
   const el = document.getElementById('setLocalWebTools');
   const value = !!(el && el.checked);
+  const backendEl = document.getElementById('setWebSearchBackend');
+  const backend = backendEl && backendEl.value === 'agentic' ? 'agentic' : 'local';
   if(btn) btn.disabled = true;
   try {
-    await postJSON('/settings/save', {local_web_tools: value});
-    toast(value ? '已启用：由网关代跑 web_search / web_fetch' : '已关闭：工具声明原样透传', 'ok');
+    await postJSON('/settings/save', {local_web_tools: value, web_search_backend: backend});
+    const active = value || backend === 'agentic';
+    toast(active ? '已启用：由网关代跑 web_search / web_fetch' : '已关闭：工具声明原样透传', 'ok');
     loadSettings();
   } catch(e) {
     toast('保存失败: ' + e.message, 'bad');
@@ -20634,9 +20783,14 @@ async function saveRemainingPriority(btn){
 async function saveRealmFallback(btn){
   const el = document.getElementById('setRealmFallback');
   const value = !!(el && el.checked);
+  const chainEl = document.getElementById('setRealmFallbackChain');
+  const chain = (chainEl ? chainEl.value : '')
+    .split(/[\s,;]+/)
+    .map(item => item.trim().toLowerCase())
+    .filter((item, index, list) => (item === 'intl' || item === 'cn') && list.indexOf(item) === index);
   if(btn) btn.disabled = true;
   try {
-    await postJSON('/settings/save', {realm_fallback_enabled: value});
+    await postJSON('/settings/save', {realm_fallback_enabled: value, realm_fallback_chain: chain});
     toast(value ? '已启用：国际版限流时回退到国内版' : '已关闭跨出口回退', 'ok');
     loadSettings();
   } catch(e) {
@@ -23707,6 +23861,10 @@ function onRangeCustomChange(){
  * 区间——那正是「卡片与表格口径不一致」的复发路径。 */
 function analyticsRealmValue(){
   if(analyticsScope === 'all') return 'all';
+  if(analyticsScope === 'intl' || analyticsScope === 'cn'
+     || analyticsScope === 'codearts' || analyticsScope === 'raccoon'){
+    return analyticsScope;
+  }
   const realm = window.VIEW_REALM;
   return (realm === 'intl' || realm === 'cn' || realm === 'codearts'
           || realm === 'codearts-intl' || realm === 'raccoon' || realm === 'doubao')
@@ -23715,6 +23873,10 @@ function analyticsRealmValue(){
 
 function analyticsScopeLabel(){
   if(analyticsScope === 'all') return '全部区域';
+  if(analyticsScope === 'intl') return '国际版';
+  if(analyticsScope === 'cn') return '国内版';
+  if(analyticsScope === 'codearts') return 'CodeArts';
+  if(analyticsScope === 'raccoon') return '小浣熊';
   const realm = window.VIEW_REALM;
   return realm === 'cn' ? '国内版'
     : realm === 'intl' ? '国际版'
@@ -23725,7 +23887,8 @@ function analyticsScopeLabel(){
 }
 
 function setAnalyticsScope(scope){
-  analyticsScope = scope === 'all' ? 'all' : 'view';
+  analyticsScope = (scope === 'all' || scope === 'intl' || scope === 'cn'
+    || scope === 'codearts' || scope === 'raccoon') ? scope : 'view';
   const seg = document.getElementById('analyticsScopeSeg');
   if(seg){
     [...seg.children].forEach(b => {
@@ -25119,14 +25282,13 @@ async function loadRange(polled){
   $('kpis').style.opacity = .55;
   const rp = rangeParams(state.range, untilAt);
   try{
-    const [analytics, series, prev] = await Promise.all([
-      api(`/usage/analytics?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
-      api(`/usage/timeseries?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
+    const [board, prev] = await Promise.all([
+      api(`/usage/board?realm=${encodeURIComponent(analyticsRealmValue())}&${rp}`),
       loadPrevSummary(untilAt),
     ]);
     if (gen !== WBA_GEN) return;
-    state.analytics = analytics;
-    state.series = series;
+    state.analytics = (board && board.analytics) || null;
+    state.series = (board && board.series) || null;
     prevSummary = prev;
   } catch(e){
     if (gen !== WBA_GEN) return;

@@ -165,6 +165,8 @@ type AccountView struct {
 	Nickname           string           `json:"nickname"`
 	Realm              string           `json:"realm"`
 	Disabled           bool             `json:"disabled"`
+	NeedsRelogin       bool             `json:"needs_relogin"`
+	SessionCapped      bool             `json:"session_capped"`
 	Cooling            bool             `json:"cooling"`
 	Until              string           `json:"until"`
 	ErrCount           int              `json:"err_count"`
@@ -191,6 +193,8 @@ type AccountView struct {
 	Proxy              string           `json:"proxy"`
 	Note               string           `json:"note"`
 	TasksEnabled       bool             `json:"tasks_enabled"`
+	DeviceBound        string           `json:"device_bound"`
+	ClientDeviceID     string           `json:"client_device_id"`
 }
 
 func cloneAnyMap(value map[string]any) map[string]any {
@@ -273,6 +277,8 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		Nickname:           nickname,
 		Realm:              accountRealm,
 		Disabled:           disabled,
+		NeedsRelogin:       a.State.DisabledBy == "auth" || a.Auth.SessionCapped,
+		SessionCapped:      a.Auth.SessionCapped,
 		Cooling:            cooling,
 		Until:              until,
 		ErrCount:           a.State.ErrCount,
@@ -299,6 +305,8 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		Proxy:              maskProxyURL(a.proxy),
 		Note:               a.State.Note,
 		TasksEnabled:       a.State.TasksEnabled,
+		DeviceBound:        a.Auth.DeviceBound,
+		ClientDeviceID:     a.Auth.ClientDeviceID,
 	}
 	return view
 }
@@ -317,7 +325,8 @@ func (a *Account) Healthy(now time.Time) bool {
 }
 
 func (a *Account) healthyLocked(now time.Time) bool {
-	return !a.State.Disabled && !a.State.ManualDisabled && !a.State.CoolUntil.After(now)
+	return !a.State.Disabled && !a.State.ManualDisabled &&
+		!a.Auth.SessionCapped && !a.State.CoolUntil.After(now)
 }
 
 // Ready reports whether the account is healthy and every active guard allows
@@ -573,6 +582,16 @@ func (a *Account) latestProxySlot() string {
 	return slot
 }
 
+// latestDeviceBinding returns the trusted-device metadata for merging into a
+// refresh result, so a bind that raced the refresh network call survives.
+// credentialMu must be held by the caller.
+func (a *Account) latestDeviceBinding() (bound, deviceID, boundAt, checkedAt string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Auth.DeviceBound, a.Auth.ClientDeviceID,
+		a.Auth.DeviceBoundAt, a.Auth.DeviceCheckedAt
+}
+
 // credentialGeneration returns the current auth generation.
 func (a *Account) credentialGeneration() uint64 {
 	if a == nil {
@@ -611,13 +630,60 @@ func (a *Account) isDeleted() bool {
 }
 
 // refreshDue reports whether the access token is inside the v1 refresh window.
+// A session-capped account is terminal: retrying refresh cannot extend the IAM
+// session and would only cause a refresh storm.
 func (a *Account) refreshDue(now time.Time) bool {
 	if a == nil {
 		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.Auth.SessionCapped {
+		return false
+	}
 	return tokenExpiringSoon(a.Auth, now)
+}
+
+// sessionCapped reports the persisted 30-day IAM session ceiling.
+func (a *Account) sessionCapped() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.Auth.SessionCapped
+}
+
+// markDeviceBound persists trusted-device binding metadata without rotating
+// credentials or advancing the credential generation.
+func (a *Account) markDeviceBound(deviceID, checkedAt string) error {
+	if a == nil {
+		return ErrAccountNotFound
+	}
+	a.credentialMu.Lock()
+	defer a.credentialMu.Unlock()
+
+	a.mu.Lock()
+	if a.Deleted {
+		a.mu.Unlock()
+		return ErrAccountDeleted
+	}
+	if strings.TrimSpace(deviceID) != "" {
+		a.Auth.ClientDeviceID = strings.TrimSpace(deviceID)
+	}
+	a.Auth.DeviceBound = "bound"
+	if a.Auth.DeviceBoundAt == "" {
+		a.Auth.DeviceBoundAt = checkedAt
+	}
+	a.Auth.DeviceCheckedAt = checkedAt
+	auth := a.Auth
+	path := strings.TrimSpace(a.Path)
+	a.mu.Unlock()
+
+	if path == "" {
+		return nil
+	}
+	return SaveAuth(path, auth)
 }
 
 // tokenIsExpired reports whether the access token has expired.
