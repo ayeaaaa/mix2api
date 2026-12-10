@@ -494,8 +494,14 @@ translation, image-format conversion, CodeArts 5xx/context/image guards, and a
 settings corruption guard. Raccoon media remains off by default;
 `web_search_backend=local`, `realm_fallback_chain` is empty, CodeArts estimates
 are off, and `stats_model_aliases` is empty. Image conversion is opt-in through
-`image_format_policy=auto`. `make check` and `make race` pass. Published as
-`v2.14.0` at `8a76cb2`; evidence:
+`image_format_policy=auto`. `make check` and `make race` pass. Local 58788 and
+US deployments are healthy on `v2.14.0` with 52/40 accounts and schedulers
+enabled; local real-account chat smoke passed. Remote chat was not exercised
+because the active API key is panel-managed and masked. Raccoon media remains
+off, so real media smoke was not run; the official image has no
+ImageMagick/ffmpeg, so non-BMP format conversion fails closed with 415 unless
+the host installs a converter. `58675` and `58678` remain stopped; DH remains
+unreachable. Published as `v2.14.0` at `8a76cb2`; evidence:
 `docs/smoke/2026-12-10-release-2.14.0.md`. No Windows SCM gate changed.
 
 ## Required signoff
