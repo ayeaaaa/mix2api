@@ -3,6 +3,109 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.14.0] - 2026-12-10
+
+### 中文
+
+#### 新增
+
+- Raccoon 对齐上游 v2.5.0：可选生图/改图（`raccoon.media_enabled`，默认关闭）、
+  图片模型目录、multipart 编辑、尺寸夹紧与稳定的媒体错误码；新增凭证粘贴导入、
+  会话上限/设备绑定/IAM 确认、单飞刷新与密钥脱敏。Raccoon 聊天补齐
+  `X-RACCOON-Title`、thinking 模型 temperature 过滤、`min_output_tokens`
+  回退和 `max_tokens` 越界单次重试；看板新增媒体开关、媒体 realm、重新登录状态
+  和粘贴导入。
+- Agentic Search：新增 `web_search_backend=local|agentic`（默认 `local`），
+  通过 WorkBuddy `/agenttool/v1/agentic_search` SSE 获取云端检索结果并映射引用；
+  支持独立启用、增量解析、single-flight 和面板后端选择。
+- WorkBuddy 身份版本更新为桌面 5.11.7 / CLI 2.176.0，新增
+  `X-Client-Version` / `X-Client-Platform` / `X-Client-Product`，并保持
+  CN/intl、桌面/CLI/VSCode/小程序身份区分。
+- MCP 新增只读 `get_credit_balance` / `get_model_remaining`：只读本地快照，
+  不访问上游、不写用量、不扣费；多 realm 信用按 provider/realm 分桶返回。
+- 用量统计新增 `stats_model_aliases` 聚合别名、CodeArts
+  `codearts_pricing_estimate`（默认关闭）和 `/usage/board?realm=` 出口筛选；
+  别名只影响聚合，最近请求保留原始模型。
+- 跨出口回退链 `realm_fallback_chain`（默认关闭）：支持有序去重、目标目录校验、
+  `-1017`/`-9999` 模型翻译、API Key 账号白名单保留；Raccoon 加入候选并新增
+  `raccoon_pricing_estimate`。
+- 图片格式兼容转换：`image_format_policy=auto`（默认）支持 TIFF/SVG/AVIF/
+  HEIC/HEIF/BMP/JP2/ICO/TGA → PNG/JPEG；PNG/JPEG 原样透传，BMP 纯 Go 转换，
+  外部转换器可选，失败明确返回 415，不静默透传。
+- CodeArts 加固：上游 5xx 原状态透传且只重试一次、不冷却账号；上下文窗口适配
+  与输出预留；base64 图片总量 >9.5 MiB 返回 400；流中 `param is invalid`
+  返回 429 `UPSTREAM_STREAM_REJECTED`；OAuth state 改为随机 72 位十六进制。
+- WorkBuddy 远程目录新增 `catalog_remote_enabled`（默认开启）；关闭后回放归档
+  目录并保留 live model ID。settings.json 支持 UTF-8 BOM，解析失败拒绝覆盖并
+  暴露 `settings_load_error`，不再回退到默认 `admin`。
+
+#### 修复
+
+- Raccoon 外部回退同时改写 `Model` 与 `Raw["model"]`，避免把 WorkBuddy 模型 ID
+  原样发给 Raccoon。
+- WorkBuddy pool busy 统一返回 429 `pool_busy` + `Retry-After: 5`；strict
+  usage 帧补空 delta choices，纯 usage 壳帧丢弃，错误/元数据帧保留。
+- 品牌清洗只作用于 system/developer 消息，用户/助手/工具内容保持不变。
+- 单账号 `reserveCreditsOverride`：null 继承、0 不预留、正数自定义；重导入/替换
+  账号时保留覆盖值，免费模型豁免不变。
+- 用量 rollup 在估价开关或统计别名变化时自动重建；by-account 模型统计同步折叠
+  别名，历史数据无需删除。
+
+### English
+
+#### Added
+
+- Raccoon parity with upstream v2.5.0: opt-in image generation/editing
+  (`raccoon.media_enabled`, off by default), image model catalog, multipart
+  edits, size clamping, and stable media errors; paste credential import,
+  session-cap/device-bind/IAM confirmation, single-flight refresh, and secret
+  redaction. Chat adds `X-RACCOON-Title`, thinking-model temperature stripping,
+  `min_output_tokens` fallback, and one-shot `max_tokens` range retry; the panel
+  adds media controls, media realm, re-login state, and paste import.
+- Agentic Search: `web_search_backend=local|agentic` (default `local`) calls
+  WorkBuddy `/agenttool/v1/agentic_search` SSE and maps citations into the
+  existing search result shape, with independent enablement, incremental
+  parsing, single-flight, and a panel selector.
+- WorkBuddy desktop identity 5.11.7 / CLI 2.176.0 with
+  `X-Client-Version` / `X-Client-Platform` / `X-Client-Product`, preserving
+  CN/intl, desktop/CLI/VSCode/mini-program distinctions.
+- MCP read-only `get_credit_balance` / `get_model_remaining`: local snapshots
+  only, no upstream call, usage row, or charge; multi-realm credits are returned
+  per provider/realm.
+- Usage `stats_model_aliases`, CodeArts `codearts_pricing_estimate` (off by
+  default), and `/usage/board?realm=` filtering; aliases affect aggregates only,
+  recent rows keep the original model.
+- Cross-exit `realm_fallback_chain` (off by default): ordered/deduped targets,
+  target catalog gate, `-1017`/`-9999` model translation, API-key allow-list
+  preservation, Raccoon as a candidate, and `raccoon_pricing_estimate`.
+- Image format conversion: `image_format_policy=auto` (default) supports
+  TIFF/SVG/AVIF/HEIC/HEIF/BMP/JP2/ICO/TGA to PNG/JPEG; PNG/JPEG pass through,
+  BMP is pure Go, external converters are optional, and failures return 415
+  instead of silently forwarding the original format.
+- CodeArts hardening: upstream 5xx passthrough with exactly one retry and no
+  account cooldown; context-window fitting and output reservation; base64 image
+  budget >9.5 MiB returns 400; in-stream `param is invalid` returns 429
+  `UPSTREAM_STREAM_REJECTED`; OAuth state is random 72-hex.
+- WorkBuddy `catalog_remote_enabled` (default true); disabling replays the
+  archived catalog and preserves live model IDs. settings.json accepts UTF-8
+  BOM, refuses overwrite after parse failure, exposes `settings_load_error`, and
+  no longer falls back to the default `admin`.
+
+#### Fixed
+
+- Raccoon external fallback rewrites both `Model` and `Raw["model"]`, so the
+  translated model reaches the wire.
+- WorkBuddy pool busy returns 429 `pool_busy` + `Retry-After: 5`; strict usage
+  frames carry empty-delta choices, pure usage shells are dropped, and
+  error/metadata frames are preserved.
+- Brand sanitization is limited to system/developer messages; user, assistant,
+  and tool content is unchanged.
+- Per-account `reserveCreditsOverride`: null inherits, 0 disables reserve, and
+  positive values override; re-import/replace preserves the override, and free
+  models remain exempt.
+- Usage rollups rebuild when pricing or aliases change; by-account model stats
+  fold aliases without deleting historical data.
+
 ## [2.13.0] - 2026-12-09
 
 ### 中文
