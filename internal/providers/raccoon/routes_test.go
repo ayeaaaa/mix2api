@@ -45,7 +45,10 @@ type routesFake struct {
 func newRoutesFake(now time.Time, token, uid string) *routesFake {
 	points := newPointsFake(now)
 	points.allowed[token] = true
-	points.refreshExpiry = now.Add(time.Hour)
+	// A healthy IAM session is far longer than the access-token TTL. Daily
+	// active tests advance the fixture clock by hours; a one-hour refresh
+	// ticket would look like the 30-day session cap and fail those tests.
+	points.refreshExpiry = now.Add(30 * 24 * time.Hour)
 	return &routesFake{
 		points:        points,
 		exchangeToken: makeUnsignedJWTForTest(uid, now.Add(time.Hour)),
