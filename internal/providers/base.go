@@ -67,6 +67,30 @@ type ChatRequest struct {
 	AllowedModels []string
 }
 
+// WithModel returns a copy of req retargeted to model. Both the typed Model
+// field and Raw["model"] are updated because some providers (for example
+// Raccoon) build their wire body from Raw rather than Model. Raw is copied
+// before mutation, so the caller's request and any shared map stay untouched.
+func WithModel(req ChatRequest, model string) ChatRequest {
+	model = strings.TrimSpace(model)
+	next := req
+	next.Model = model
+	raw := make(map[string]json.RawMessage, len(req.Raw)+1)
+	for key, value := range req.Raw {
+		raw[key] = value
+	}
+	if req.Raw == nil && len(req.Messages) > 0 {
+		// Preserve the contract fallback providers apply when Raw is absent;
+		// adding only "model" would otherwise hide the typed Messages.
+		if encoded, err := json.Marshal(req.Messages); err == nil {
+			raw["messages"] = encoded
+		}
+	}
+	raw["model"], _ = json.Marshal(model)
+	next.Raw = raw
+	return next
+}
+
 // ChatStream is a provider-owned stream of response bytes.
 type ChatStream interface {
 	// Next returns the next chunk of the stream. It returns io.EOF when the

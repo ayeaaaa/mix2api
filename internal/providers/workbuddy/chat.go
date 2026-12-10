@@ -509,8 +509,7 @@ func (p *Provider) openChatDepth(
 		targets := p.exitFallbackTargets(req, model, primaryErr, cfg)
 		var fallbackErr error
 		for _, target := range targets {
-			next := originalRequest
-			next.Model = target.model
+			next := providers.WithModel(originalRequest, target.model)
 			var stream providers.ChatStream
 			var err error
 			if target.external != nil {

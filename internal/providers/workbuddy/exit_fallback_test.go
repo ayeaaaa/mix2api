@@ -2,6 +2,7 @@ package workbuddy
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -119,9 +120,10 @@ func TestExitModelTranslationUsesLiveTargetCatalog(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type fakeExitFallback struct {
-	model  string
-	ready  bool
-	opened int
+	model    string
+	ready    bool
+	opened   int
+	requests []providers.ChatRequest
 }
 
 func (f *fakeExitFallback) ID() string    { return "raccoon" }
@@ -135,8 +137,9 @@ func (f *fakeExitFallback) Health(context.Context, bool) (providers.Health, erro
 func (f *fakeExitFallback) Models(context.Context, bool) ([]providers.Model, error) {
 	return []providers.Model{{"id": f.model}}, nil
 }
-func (f *fakeExitFallback) OpenChat(context.Context, providers.ChatRequest) (providers.ChatStream, error) {
+func (f *fakeExitFallback) OpenChat(_ context.Context, req providers.ChatRequest) (providers.ChatStream, error) {
 	f.opened++
+	f.requests = append(f.requests, req)
 	return &stubChatStream{}, nil
 }
 func (f *fakeExitFallback) Routes() []providers.Route { return nil }
@@ -180,6 +183,44 @@ func TestExitFallbackChainIncludesRaccoonCandidate(t *testing.T) {
 	external.model = ""
 	if targets := intl.exitFallbackTargets(providers.ChatRequest{}, "kimi-k3", primaryErr, cfg); len(targets) != 0 {
 		t.Fatalf("unknown-model Raccoon target = %#v", targets)
+	}
+}
+
+func TestExitFallbackRaccoonSendsTranslatedRawModel(t *testing.T) {
+	fixture := newExitFallbackFixture(t, map[string]any{
+		"realm_fallback_chain": []any{"raccoon"},
+	}, nil)
+	external := &fakeExitFallback{model: "sn-kimi-k3", ready: true}
+	fixture.intl.SetRaccoonFallback(external)
+
+	req := chatRequest(t, "kimi-k3", map[string]any{
+		"model":    "kimi-k3",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	originalRaw := req.Raw
+
+	stream, err := fixture.intl.OpenChat(context.Background(), req)
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+
+	if len(external.requests) != 1 {
+		t.Fatalf("raccoon fallback opens = %d, want 1", len(external.requests))
+	}
+	got := external.requests[0]
+	if got.Model != "sn-kimi-k3" {
+		t.Fatalf("raccoon Model = %q, want sn-kimi-k3", got.Model)
+	}
+	var wireModel string
+	if err := json.Unmarshal(got.Raw["model"], &wireModel); err != nil {
+		t.Fatalf("decode raccoon Raw[model]: %v", err)
+	}
+	if wireModel != "sn-kimi-k3" {
+		t.Fatalf("raccoon Raw[model] = %q, want sn-kimi-k3", wireModel)
+	}
+	if original := string(originalRaw["model"]); original != `"kimi-k3"` {
+		t.Fatalf("original request Raw[model] mutated to %s, want \"kimi-k3\"", original)
 	}
 }
 
