@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,24 +35,32 @@ func (h *UsageHandlers) Register(mux *http.ServeMux) {
 	}
 	routes := []struct {
 		path    string
+		method  string
 		handler http.HandlerFunc
 	}{
-		{"/usage", h.handleSnapshot},
-		{"/v1/usage", h.handleSnapshot},
-		{"/usage/board", h.handleBoard},
-		{"/usage/recent", h.handleRecent},
-		{"/usage/analytics", h.handleAnalytics},
-		{"/usage/perf", h.handlePerf},
-		{"/usage/timeseries", h.handleTimeseries},
-		{"/usage/by-account", h.handleByAccount},
-		{"/usage/remaining", h.handleRemaining},
+		{"/usage", http.MethodGet, h.handleSnapshot},
+		{"/v1/usage", http.MethodGet, h.handleSnapshot},
+		{"/usage/board", http.MethodGet, h.handleBoard},
+		{"/usage/recent", http.MethodGet, h.handleRecent},
+		{"/usage/retention", http.MethodGet, h.handleRetention},
+		{"/usage/prune", http.MethodPost, h.handlePrune},
+		{"/usage/analytics", http.MethodGet, h.handleAnalytics},
+		{"/usage/perf", http.MethodGet, h.handlePerf},
+		{"/usage/timeseries", http.MethodGet, h.handleTimeseries},
+		{"/usage/by-account", http.MethodGet, h.handleByAccount},
+		{"/usage/remaining", http.MethodGet, h.handleRemaining},
 	}
 	for _, route := range routes {
 		handler := http.Handler(route.handler)
+		if route.method == http.MethodPost {
+			handler = methodPOST(handler)
+		} else {
+			handler = methodGET(handler)
+		}
 		if h.Gate != nil {
 			handler = h.Gate(handler)
 		}
-		mux.Handle(route.path, methodGET(handler))
+		mux.Handle(route.path, handler)
 	}
 }
 
@@ -151,6 +160,31 @@ func (h *UsageHandlers) handleRecent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONResponse(w, http.StatusOK, pageData)
+}
+
+func (h *UsageHandlers) handleRetention(w http.ResponseWriter, r *http.Request) {
+	if h.Service == nil {
+		writeV1Error(w, http.StatusServiceUnavailable, "server_error", "usage service unavailable")
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, h.Service.RetentionStatus())
+}
+
+func (h *UsageHandlers) handlePrune(w http.ResponseWriter, r *http.Request) {
+	if h.Service == nil {
+		writeV1Error(w, http.StatusServiceUnavailable, "server_error", "usage service unavailable")
+		return
+	}
+	result, err := h.Service.PruneConfigured(r.Context())
+	if err != nil {
+		if errors.Is(err, usage.ErrPruneBusy) {
+			writeV1Error(w, http.StatusConflict, "invalid_request_error", "usage prune is already running")
+			return
+		}
+		writeV1Error(w, http.StatusInternalServerError, "server_error", "usage prune failed")
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, result)
 }
 
 func (h *UsageHandlers) handleAnalytics(w http.ResponseWriter, r *http.Request) {

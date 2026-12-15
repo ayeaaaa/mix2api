@@ -23,18 +23,22 @@ type RecentOptions struct {
 	Key       string
 	Outcome   string
 	ScanLimit int
+	// MaxRows caps the page size. Nil uses the v1 default of 1000; zero
+	// disables the cap (recent_max_rows=0).
+	MaxRows *int
 }
 
 // RecentPage is the v1 /usage/recent payload.
 type RecentPage struct {
-	Total      int              `json:"total"`
-	Page       int              `json:"page"`
-	Limit      int              `json:"limit"`
-	TotalPages int              `json:"total_pages"`
-	TotalExact bool             `json:"total_exact"`
-	Scanned    int              `json:"scanned"`
-	USDCNY     float64          `json:"usd_cny"`
-	Rows       []map[string]any `json:"rows"`
+	Total         int              `json:"total"`
+	Page          int              `json:"page"`
+	Limit         int              `json:"limit"`
+	TotalPages    int              `json:"total_pages"`
+	TotalExact    bool             `json:"total_exact"`
+	Scanned       int              `json:"scanned"`
+	USDCNY        float64          `json:"usd_cny"`
+	RecentMaxRows int              `json:"recent_max_rows"`
+	Rows          []map[string]any `json:"rows"`
 }
 
 const (
@@ -58,8 +62,15 @@ func (s *Store) Recent(opts RecentOptions) (RecentPage, error) {
 	if limit < 1 {
 		limit = 1
 	}
-	if limit > 1000 {
-		limit = 1000
+	maxRows := DefaultRecentMaxRows
+	if opts.MaxRows != nil {
+		maxRows = *opts.MaxRows
+		if maxRows < 0 {
+			maxRows = 0
+		}
+	}
+	if maxRows > 0 && limit > maxRows {
+		limit = maxRows
 	}
 	page := opts.Page
 	if page < 1 {
@@ -70,7 +81,7 @@ func (s *Store) Recent(opts RecentOptions) (RecentPage, error) {
 		realm = ""
 	}
 	if recentHasFilters(opts) {
-		return s.recentFiltered(opts, limit, page, realm)
+		return s.recentFiltered(opts, limit, page, realm, maxRows)
 	}
 
 	var (
@@ -114,14 +125,15 @@ func (s *Store) Recent(opts RecentOptions) (RecentPage, error) {
 		rows = []map[string]any{}
 	}
 	return RecentPage{
-		Total:      total,
-		Page:       pageOutput,
-		Limit:      limit,
-		TotalPages: totalPages(total, limit),
-		TotalExact: true,
-		Scanned:    total,
-		USDCNY:     0,
-		Rows:       rows,
+		Total:         total,
+		Page:          pageOutput,
+		Limit:         limit,
+		TotalPages:    totalPages(total, limit),
+		TotalExact:    true,
+		Scanned:       total,
+		USDCNY:        0,
+		RecentMaxRows: maxRows,
+		Rows:          rows,
 	}, nil
 }
 
@@ -145,7 +157,7 @@ func recentOutcomeMatches(value, want string) bool {
 	return value == want
 }
 
-func (s *Store) recentFiltered(opts RecentOptions, limit, page int, realm string) (RecentPage, error) {
+func (s *Store) recentFiltered(opts RecentOptions, limit, page int, realm string, maxRows int) (RecentPage, error) {
 	if s == nil {
 		return RecentPage{}, errors.New("usage: nil store")
 	}
@@ -191,13 +203,13 @@ func (s *Store) recentFiltered(opts RecentOptions, limit, page int, realm string
 	}
 	start := (pageOutput - 1) * limit
 	if start >= total {
-		return RecentPage{Total: total, Page: pageOutput, Limit: limit, TotalPages: pages, TotalExact: exact, Scanned: scanned, Rows: []map[string]any{}}, nil
+		return RecentPage{Total: total, Page: pageOutput, Limit: limit, TotalPages: pages, TotalExact: exact, Scanned: scanned, RecentMaxRows: maxRows, Rows: []map[string]any{}}, nil
 	}
 	end := start + limit
 	if end > total {
 		end = total
 	}
-	return RecentPage{Total: total, Page: pageOutput, Limit: limit, TotalPages: pages, TotalExact: exact, Scanned: scanned, Rows: matches[start:end]}, nil
+	return RecentPage{Total: total, Page: pageOutput, Limit: limit, TotalPages: pages, TotalExact: exact, Scanned: scanned, RecentMaxRows: maxRows, Rows: matches[start:end]}, nil
 }
 
 func recentRowMatches(row map[string]any, opts RecentOptions) bool {

@@ -218,6 +218,59 @@ func (r *Rollup) ensurePricingLocked(service *Service, db *sql.DB) bool {
 	return err == nil
 }
 
+// Sync brings the persistent rollup up to the current log tail without
+// building an API payload. Prune calls it before replacing the ledger so the
+// table already contains every row that is about to leave the JSONL file.
+func (r *Rollup) Sync(ctx context.Context, service *Service) error {
+	if r == nil || service == nil || service.Store == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	db, err := r.openLocked()
+	if err != nil {
+		return err
+	}
+	if _, ok := r.ensureLocked(ctx, service, db); !ok {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("usage: rollup sync failed")
+	}
+	return nil
+}
+
+// ResetPositionAfterPrune re-anchors the rollup checkpoint at the rewritten
+// ledger size. The aggregate table itself is untouched, preserving historical
+// totals for rows that were pruned from the raw JSONL file.
+func (r *Rollup) ResetPositionAfterPrune(ctx context.Context, service *Service, logSize int64) error {
+	if r == nil || service == nil || service.Store == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	db, err := r.openLocked()
+	if err != nil {
+		return err
+	}
+	if logSize <= 0 {
+		_, err = db.ExecContext(ctx, `DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey)
+		return err
+	}
+	position, ok := CachePosition(service.Store.Paths.Log, logSize)
+	if !ok {
+		return errors.New("usage: invalid rollup position after prune")
+	}
+	encoded, err := json.Marshal(position)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		rollupPosKey, string(encoded))
+	return err
+}
+
 // ensureLocked advances the table to the current log tail. The caller holds mu.
 func (r *Rollup) ensureLocked(ctx context.Context, service *Service, db *sql.DB) (int64, bool) {
 	if !r.ensurePricingLocked(service, db) {

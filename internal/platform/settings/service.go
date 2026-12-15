@@ -39,6 +39,10 @@ const (
 	defaultLogMaxDays            = 7
 	maxLogMaxRows                = 100000000
 	maxLogMaxDays                = 36500
+	defaultUsageRecentMaxRows    = 1000
+	maxUsageRecentMaxRows        = 100000
+	maxUsageRetentionDays        = 3650
+	maxUsageRetentionMaxRows     = 2000000
 	siteTitleMaxRunes            = 80
 	siteIconMaxBytes             = 512 * 1024
 	siteIconURLMaxRunes          = 2048
@@ -935,6 +939,17 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 	if err != nil {
 		return nil, err
 	}
+	if clean, ok := reply["usage"].(map[string]any); ok {
+		full, _ := view["usage"].(map[string]any)
+		merged := make(map[string]any, len(full)+len(clean))
+		for key, value := range full {
+			merged[key] = value
+		}
+		for key, value := range clean {
+			merged[key] = value
+		}
+		reply["usage"] = merged
+	}
 	if _, ok := reply["limits"]; ok {
 		reply["limits"] = view["limits"]
 	}
@@ -1618,7 +1633,14 @@ func statsModelAliasesView(value any) map[string]string {
 }
 
 func usageView(data map[string]any) map[string]any {
-	out := map[string]any{"hour_keep_hours": 48, "day_keep_days": 32}
+	recentMaxRows, retentionDays, retentionMaxRows := usageRetentionValues(data)
+	out := map[string]any{
+		"hour_keep_hours":    48,
+		"day_keep_days":      32,
+		"recent_max_rows":    recentMaxRows,
+		"retention_days":     retentionDays,
+		"retention_max_rows": retentionMaxRows,
+	}
 	raw, _ := data["usage"].(map[string]any)
 	if raw == nil {
 		return out
@@ -1636,7 +1658,61 @@ func usageView(data map[string]any) map[string]any {
 			out["day_keep_days"] = number
 		}
 	}
+	out["recent_max_rows"] = recentMaxRows
+	out["retention_days"] = retentionDays
+	out["retention_max_rows"] = retentionMaxRows
 	return out
+}
+
+func usageRetentionValues(data map[string]any) (recentMaxRows, retentionDays, retentionMaxRows int) {
+	recentMaxRows = defaultUsageRecentMaxRows
+	raw, _ := data["usage"].(map[string]any)
+	if raw == nil {
+		return recentMaxRows, 0, 0
+	}
+	if value, present := raw["recent_max_rows"]; present {
+		if number, err := wholeNumber(value, "recent_max_rows"); err == nil && number >= 0 && number <= maxUsageRecentMaxRows {
+			recentMaxRows = number
+		}
+	}
+	if value, present := raw["retention_days"]; present {
+		if number, err := wholeNumber(value, "retention_days"); err == nil && number >= 0 && number <= maxUsageRetentionDays {
+			retentionDays = number
+		}
+	}
+	if value, present := raw["retention_max_rows"]; present {
+		if number, err := wholeNumber(value, "retention_max_rows"); err == nil && number >= 0 && number <= maxUsageRetentionMaxRows {
+			retentionMaxRows = number
+		}
+	}
+	return recentMaxRows, retentionDays, retentionMaxRows
+}
+
+// UsageRecentMaxRows returns the configured /usage/recent page cap. Zero means
+// unlimited; missing or invalid stored values fall back to the v1 default.
+func (s *Service) UsageRecentMaxRows() int {
+	if s == nil || s.Store == nil {
+		return defaultUsageRecentMaxRows
+	}
+	data, err := s.Store.Load()
+	if err != nil {
+		return defaultUsageRecentMaxRows
+	}
+	recent, _, _ := usageRetentionValues(data)
+	return recent
+}
+
+// UsageRetention returns the live usage retention settings.
+func (s *Service) UsageRetention() usage.RetentionSettings {
+	if s == nil || s.Store == nil {
+		return usage.RetentionSettings{}
+	}
+	data, err := s.Store.Load()
+	if err != nil {
+		return usage.RetentionSettings{}
+	}
+	_, days, maxRows := usageRetentionValues(data)
+	return usage.RetentionSettings{Days: days, MaxRows: maxRows}
 }
 
 func validateUsage(patch map[string]any) (map[string]any, error) {
@@ -1665,6 +1741,42 @@ func validateUsage(patch map[string]any) (map[string]any, error) {
 			}
 			if number > 366 {
 				return nil, fmt.Errorf("%s cannot be more than %d", key, 366)
+			}
+			out[key] = number
+		case "recent_max_rows":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRecentMaxRows {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRecentMaxRows)
+			}
+			out[key] = number
+		case "retention_days":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRetentionDays {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRetentionDays)
+			}
+			out[key] = number
+		case "retention_max_rows":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRetentionMaxRows {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRetentionMaxRows)
 			}
 			out[key] = number
 		default:

@@ -275,6 +275,8 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 		}
 		return id
 	}
+	usageService.RecentMaxRowsFunc = settingsService.UsageRecentMaxRows
+	usageService.RetentionSettingsFunc = settingsService.UsageRetention
 
 	notifications := notify.NewService(notify.Options{
 		AccountsDir: paths.AccountsDir,
@@ -318,7 +320,7 @@ func BuildPlatform(setup *Setup, opts PlatformOptions) (*Platform, error) {
 		Limits:         guard,
 		stopProbe:      make(chan struct{}),
 	}
-	platform.Scheduler = scheduler.NewRunner(providerJobs(providerList, notifications.WrapJob), scheduler.DefaultInterval, opts.Logger)
+	platform.Scheduler = scheduler.NewRunner(platformJobs(providerList, notifications.WrapJob, usageService, settingsService, opts.Logger), scheduler.DefaultInterval, opts.Logger)
 	platform.Refresher = pricing.NewRefresher(pricing.RefresherOptions{
 		Snapshot: pricingSnapshot,
 		Interval: func() float64 {
@@ -563,6 +565,19 @@ var errNilSetup = platformError("app: platform requires provider setup")
 type platformError string
 
 func (e platformError) Error() string { return string(e) }
+
+func platformJobs(list []providers.Provider, wrap func(providerID, realm string, job scheduler.Job) scheduler.Job, usageService *usage.Service, settingsService *settings.Service, logger func(string)) []scheduler.Job {
+	out := providerJobs(list, wrap)
+	if usageService != nil {
+		out = append(out, usage.NewRetentionJob(usageService, func() usage.RetentionSettings {
+			if settingsService == nil {
+				return usage.RetentionSettings{}
+			}
+			return settingsService.UsageRetention()
+		}, logger))
+	}
+	return out
+}
 
 func providerJobs(list []providers.Provider, wrap func(providerID, realm string, job scheduler.Job) scheduler.Job) []scheduler.Job {
 	out := make([]scheduler.Job, 0)
