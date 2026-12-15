@@ -3,6 +3,7 @@ package workbuddy
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -159,6 +160,71 @@ func TestWorkBuddyCheckinAllDoesNotRetryNonTransientOrTwice(t *testing.T) {
 			t.Fatalf("posts=%d sleeps=%v, want exactly 2 attempts and one 5s sleep", posts, sleeps)
 		}
 	})
+}
+
+func TestWorkBuddyCheckinAllRetriesRealTransportTimeoutAndTemporaryDNS(t *testing.T) {
+	cases := []struct {
+		name string
+		fail func(context.Context) error
+	}{
+		{
+			name: "transport timeout",
+			fail: func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		},
+		{
+			name: "temporary DNS failure",
+			fail: func(context.Context) error {
+				return &net.DNSError{
+					Err:         "Temporary failure in name resolution",
+					IsTemporary: true,
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var checkinAttempts int
+			provider, fake := newCheckinRetryProvider(t, func(_ *taskTestUpstream, r *http.Request, _ []byte) (int, any) {
+				if r.URL.Path == tasksCheckinPath {
+					return http.StatusOK, map[string]any{"code": 0, "msg": "签到成功", "data": map[string]any{}}
+				}
+				return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{}}
+			}, "cn-real-transport")
+			provider.tasksTimeout = 20 * time.Millisecond
+			provider.tasksDoer = chatDoerFunc(func(ctx context.Context, req *http.Request, _ string) (*http.Response, error) {
+				if req.URL.Path == tasksCheckinPath {
+					checkinAttempts++
+					if checkinAttempts == 1 {
+						return nil, tc.fail(ctx)
+					}
+				}
+				return http.DefaultClient.Do(req)
+			})
+			var sleeps []time.Duration
+			provider.tasksSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+			provider.tasksRandFloat = func() float64 { return 0.5 }
+
+			results, err := provider.CheckinAll(context.Background())
+			if err != nil {
+				t.Fatalf("CheckinAll: %v", err)
+			}
+			if len(results) != 1 || !results[0].OK {
+				t.Fatalf("CheckinAll results = %+v, want one success after retry", results)
+			}
+			if checkinAttempts != 2 {
+				t.Fatalf("checkin attempts = %d, want 2 (initial transport failure + retry)", checkinAttempts)
+			}
+			if len(sleeps) != 1 || sleeps[0] != 7500*time.Millisecond {
+				t.Fatalf("retry sleeps = %v, want one 7.5s backoff", sleeps)
+			}
+			if got := fake.count(http.MethodPost, tasksCheckinPath); got != 1 {
+				t.Fatalf("upstream checkin posts = %d, want 1 (retry succeeded)", got)
+			}
+		})
+	}
 }
 
 func TestWorkBuddyCheckinManualDoesNotRetryTransient(t *testing.T) {

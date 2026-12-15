@@ -453,9 +453,6 @@ func (p *Provider) openChatDepth(
 				return nil, apiErr
 			case KindAuth:
 				if apiErr.Terminal {
-					if apiErr.Status == http.StatusUnauthorized {
-						p.recordAccountAuthError(account, apiErr.SafeMessage())
-					}
 					_ = pool.NoteError(account, apiErr.SafeMessage(), false, true)
 				} else {
 					_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
@@ -744,6 +741,7 @@ func (p *Provider) sendChatWithAuthRetry(
 ) (*chatStream, error) {
 	attemptedRefresh := false
 	for {
+		requestSnapshot := tokenAccountSnapshotOf(account)
 		stream, err := p.sendChatOnce(ctx, account, baseBody, model, req, cfg, turnRequestID, vscodeConversationID)
 		if err == nil {
 			return stream, nil
@@ -758,14 +756,16 @@ func (p *Provider) sendChatWithAuthRetry(
 			uid = account.UID()
 		}
 		if attemptedRefresh || refreshed[uid] {
+			p.recordAccountAuthError(account, requestSnapshot, apiErr.SafeMessage())
 			apiErr.Terminal = true
 			return nil, apiErr
 		}
 		attemptedRefresh = true
 		refreshed[uid] = true
 
-		snapshot := tokenAccountSnapshotOf(account)
+		snapshot := requestSnapshot
 		if tokenAuthIsAPIKey(snapshot.auth) || strings.TrimSpace(snapshot.auth.RefreshToken) == "" {
+			p.recordAccountAuthError(account, snapshot, apiErr.SafeMessage())
 			apiErr.Terminal = true
 			return nil, apiErr
 		}

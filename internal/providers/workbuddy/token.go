@@ -638,16 +638,18 @@ func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, 
 }
 
 // recordAccountAuthError persists a confirmed HTTP 401/revoked-auth diagnostic
-// without changing runtime error/cooldown state. It is best effort so callers
-// can preserve their existing error response shape.
-func (p *Provider) recordAccountAuthError(a *Account, message string) {
+// without changing runtime error/cooldown state. It only writes while the
+// credential snapshot captured when the request started is still installed, so
+// a delayed 401 from a replaced credential never marks the new credential. It
+// is best effort so callers can preserve their existing error response shape.
+func (p *Provider) recordAccountAuthError(a *Account, snapshot tokenAccountSnapshot, message string) bool {
 	if a == nil {
-		return
+		return false
 	}
 	a.mu.Lock()
-	if a.removed {
+	if !tokenCredentialsCurrentLocked(a, snapshot) {
 		a.mu.Unlock()
-		return
+		return false
 	}
 	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
 	now := p.tokenNowTime()
@@ -655,6 +657,7 @@ func (p *Provider) recordAccountAuthError(a *Account, message string) {
 	a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
 	a.mu.Unlock()
 	_ = p.persistRefreshedToken(a)
+	return true
 }
 
 // noteTokenTransient records a network/upstream failure without replacing the

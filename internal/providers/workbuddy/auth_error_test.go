@@ -240,6 +240,74 @@ func TestPoolNoteSuccessClearsPersistedLastAuthError(t *testing.T) {
 	}
 }
 
+func TestRecordAccountAuthErrorIgnoresStaleCredentialSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	writePoolAccount(t, dir, "stale-clean", realmIntl, nil)
+	writePoolAccount(t, dir, "stale-overwrite", realmIntl, nil)
+	provider, pool := newPoolProvider(t, realmIntl, dir)
+
+	t.Run("stale 401 after credential change does not create error", func(t *testing.T) {
+		account := pool.Get("stale-clean")
+		stale := tokenAccountSnapshotOf(account)
+		if err := pool.mutateAccount("stale-clean", func(a *Account) {
+			a.Auth.AccessToken = "new-access-clean"
+			a.Auth.RefreshToken = "new-refresh-clean"
+		}); err != nil {
+			t.Fatalf("mutateAccount: %v", err)
+		}
+		provider.recordAccountAuthError(account, stale, "stale credential HTTP 401")
+		account.mu.RLock()
+		authErr := account.Auth.LastAuthError
+		authAt := account.Auth.LastAuthErrorAt
+		account.mu.RUnlock()
+		if authErr != "" || authAt != 0 {
+			t.Fatalf("stale snapshot wrote auth error: %q / %v", authErr, authAt)
+		}
+		reloaded, err := LoadAccount(filepath.Join(dir, "stale-clean.json"))
+		if err != nil {
+			t.Fatalf("LoadAccount: %v", err)
+		}
+		if reloaded.LastAuthError != "" || reloaded.LastAuthErrorAt != 0 {
+			t.Fatalf("stale snapshot persisted auth error: %q / %v", reloaded.LastAuthError, reloaded.LastAuthErrorAt)
+		}
+	})
+
+	t.Run("stale 401 does not overwrite newer credential diagnostic", func(t *testing.T) {
+		account := pool.Get("stale-overwrite")
+		stale := tokenAccountSnapshotOf(account)
+		if err := pool.mutateAccount("stale-overwrite", func(a *Account) {
+			a.Auth.AccessToken = "new-access-overwrite"
+			a.Auth.RefreshToken = "new-refresh-overwrite"
+		}); err != nil {
+			t.Fatalf("mutateAccount: %v", err)
+		}
+		fresh := tokenAccountSnapshotOf(account)
+		provider.recordAccountAuthError(account, fresh, "new credential HTTP 401")
+		account.mu.RLock()
+		wantErr := account.Auth.LastAuthError
+		wantAt := account.Auth.LastAuthErrorAt
+		account.mu.RUnlock()
+		if wantErr != "new credential HTTP 401" || wantAt <= 0 {
+			t.Fatalf("fresh snapshot diagnostic = %q / %v", wantErr, wantAt)
+		}
+		provider.recordAccountAuthError(account, stale, "stale credential HTTP 401")
+		account.mu.RLock()
+		gotErr := account.Auth.LastAuthError
+		gotAt := account.Auth.LastAuthErrorAt
+		account.mu.RUnlock()
+		if gotErr != wantErr || gotAt != wantAt {
+			t.Fatalf("stale snapshot overwrote diagnostic: %q / %v, want %q / %v", gotErr, gotAt, wantErr, wantAt)
+		}
+		reloaded, err := LoadAccount(filepath.Join(dir, "stale-overwrite.json"))
+		if err != nil {
+			t.Fatalf("LoadAccount: %v", err)
+		}
+		if reloaded.LastAuthError != wantErr || reloaded.LastAuthErrorAt != wantAt {
+			t.Fatalf("stale snapshot overwrote persisted diagnostic: %q / %v", reloaded.LastAuthError, reloaded.LastAuthErrorAt)
+		}
+	})
+}
+
 func TestRoutesAccountsExposeLastAuthErrorAndClearOnRecovery(t *testing.T) {
 	f := newWBRoutesFixture(t)
 	wbRouteAddAccount(t, f.intl, "uid-auth-view", realmIntl, nil)

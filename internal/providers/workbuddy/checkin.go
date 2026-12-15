@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -886,6 +887,59 @@ func (p *Provider) taskDo(ctx context.Context, account *Account, method, endpoin
 	return result, nil
 }
 
+type taskTransportError struct {
+	kind  string
+	cause error
+}
+
+func (e *taskTransportError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return "workbuddy: task request failed: " + e.kind
+}
+
+func (e *taskTransportError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+// classifyTaskTransportError recognizes timeout/temporary/DNS transport
+// failures before taskDoRaw masks them into a generic error. The returned
+// error keeps the classification in its safe message and preserves the cause
+// for errors.Is/As without exposing raw transport details on the wire.
+func classifyTaskTransportError(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &taskTransportError{kind: "timeout", cause: err}
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr != nil {
+		if dnsErr.IsTimeout || dnsErr.Timeout() {
+			return &taskTransportError{kind: "timeout", cause: err}
+		}
+		if dnsErr.IsTemporary || dnsErr.Temporary() ||
+			strings.Contains(strings.ToLower(dnsErr.Err), "temporary failure") ||
+			strings.Contains(strings.ToLower(dnsErr.Error()), "temporary failure") {
+			return &taskTransportError{kind: "temporary failure", cause: err}
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr != nil {
+		if netErr.Timeout() {
+			return &taskTransportError{kind: "timeout", cause: err}
+		}
+		if netErr.Temporary() {
+			return &taskTransportError{kind: "temporary failure", cause: err}
+		}
+	}
+	return nil
+}
+
 // taskDoRaw performs the request without assuming a JSON response. The daily
 // desktop chat is text/event-stream even in v1's urllib flow (it only reads the
 // body), so it must not be forced through taskDo's JSON decoder.
@@ -921,11 +975,17 @@ func (p *Provider) taskDoRaw(ctx context.Context, account *Account, method, endp
 	}
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if classified := classifyTaskTransportError(err); classified != nil {
+			return 0, "", classified
+		}
 		return 0, "", errors.New("workbuddy: task request failed")
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, tasksMaxBodyBytes+1))
 	if err != nil {
+		if classified := classifyTaskTransportError(err); classified != nil {
+			return response.StatusCode, "", classified
+		}
 		return response.StatusCode, "", errors.New("workbuddy: task response read failed")
 	}
 	if len(raw) > tasksMaxBodyBytes {
