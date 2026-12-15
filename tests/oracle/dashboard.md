@@ -16,10 +16,10 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `e4e1569967accd8e2f12805d8a1bf90cb71cbd2d93a1fe8929bcebcb82b402f3` |
+| v2 SHA-256 | `cfb257c341c1e26151d56cbb0c09f3798cd09d2e9eea9f702021713ef4d3c9c3` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,545,020 bytes |
-| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the check-in pacing settings card (`checkin_delay_min` / `checkin_delay_max` / `checkin_jitter_minutes`), the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
+| v2 size | 1,558,267 bytes |
+| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the check-in pacing settings card (`checkin_delay_min` / `checkin_delay_max` / `checkin_jitter_minutes`), the usage detail retention policy card (`recent_max_rows` / `retention_days` / `retention_max_rows` + manual prune) and recent-request limit hint, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
 
@@ -75,7 +75,7 @@ route. Groups:
 | scheduler | `GET /scheduler`, `POST /scheduler/toggle`, `/scheduler/trigger` |
 | CodeArts | `GET /codearts/overview`; account actions checkin, clear-cooldown, delete, disable, enable, note, tasks, test, proxy, oauth/start, oauth/poll, oauth/callback; credits/refresh, keepalive, test, models/refresh |
 | Raccoon | `GET /raccoon/overview`; account actions clear-cooldown, daily-active, delete, disable, enable, grant-desktop, grant-mobile, import, note, tasks, test, proxy, oauth/start, oauth/poll, oauth/callback; credits/refresh, test, models/refresh |
-| usage | `GET /usage`, `/usage/analytics`, `/usage/by-account`, `/usage/perf`, `/usage/recent`, `/usage/remaining`, `/usage/timeseries` |
+| usage | `GET /usage`, `/usage/analytics`, `/usage/by-account`, `/usage/perf`, `/usage/recent`, `/usage/remaining`, `/usage/retention`, `/usage/timeseries`; `POST /usage/prune` |
 | logs/pricing | `GET /logs`, `POST /logs/clear`, `GET /pricing`, `POST /pricing/refresh`, `POST /pricing/mapping` |
 | media | `GET /v1/media/models`, `GET /v1/media/tasks`, `POST /v1/videos/{id}/cancel` |
 | models/agents | `GET /v1/models`, `/agents`, `/agents/available`, `/agents/model-selection`; `POST /agents/model-selection`, `/agents/apply`, `/agents/restore` |
@@ -109,8 +109,8 @@ file and runs `node tests/dashboard/node/run.js` with `DASHBOARD_HTML` pointing
 at it. Node is CI/development-only: the Go test skips cleanly when `node` is
 absent, and no production package imports it. Selected v1 suites cover page
 navigation, panel gate first paint, account realm switching, settings load,
-daily pending check-in, settings/update UI, update rollback UI, and the
-notification settings panel. The copied fixtures retain their upstream MIT
+daily pending check-in, settings/update UI, update rollback UI, the notification
+settings panel, and the usage retention / recent-limit controls. The copied fixtures retain their upstream MIT
 attribution.
 
 Run locally with:
@@ -122,10 +122,11 @@ DASHBOARD_HTML=$PWD/internal/web/dashboard.html node tests/dashboard/node/run.js
 ## Gate E checklist
 
 - [x] Dashboard SHA-256 matches the documented v2 digest
-      (`e4e15699...`); the v2 asset adds the top-bar total-quota columns,
+      (`cfb257c3...`); the v2 asset adds the top-bar total-quota columns,
       daily-activity and branding controls, the CodeArts international
-      panel, the reasoning-effort selector, the check-in pacing card, and the
-      notification center settings section. HTML is embedded, not generated.
+      panel, the reasoning-effort selector, the check-in pacing card, the
+      usage detail retention policy card with recent-request limit hint, and
+      the notification center settings section. HTML is embedded, not generated.
 - [x] `/`, `/dashboard.html`, and the v1 aliases serve identical bytes with
       `text/html`, `no-cache`, strong `ETag`/`304`, and no CORS.
 - [x] Every dashboard `fetch`/`getJSON`/`postJSON` path has a registered route;
