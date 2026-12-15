@@ -327,6 +327,78 @@ page.toast = (msg, kind) => toasts.push([String(msg), kind]);
     toasts.length === 1 && toasts[0][1] === 'bad', JSON.stringify(toasts));
   check('裁剪失败后恢复按钮', errBtn.disabled === false);
 
+  /* ---- 6. i18n：新增动态文案在 EN / 正體中文下整段翻译，无混排 ---- */
+  const tr = s => page.WB_I18N.translate(s);
+  const hant = s => page.WB_I18N.translateHant(s);
+  function checkBoth(label, zh, en, hantText){
+    const gotEn = tr(zh);
+    const gotHant = hant(zh);
+    check(label + ' EN 完整翻译', gotEn === en, gotEn);
+    check(label + ' 正體中文完整翻译', gotHant === hantText, gotHant);
+  }
+
+  checkBoth('最近请求上限初始提示', '上限：1000 条/页（在设置中调整）',
+    'Limit: 1000 rows/page (adjust in settings)',
+    '上限：1000 條/頁（在設定中調整）');
+  checkBoth('最近请求上限动态提示', '上限：50 条/页（在设置中调整）',
+    'Limit: 50 rows/page (adjust in settings)',
+    '上限：50 條/頁（在設定中調整）');
+  checkBoth('最近请求上限不限提示', '上限：不限（在设置中调整）',
+    'Limit: unlimited (adjust in settings)',
+    '上限：不限（在設定中調整）');
+  checkBoth('保留状态默认文案', '(默认：最近 1000 条，不裁剪明细)',
+    '(Default: recent 1000 rows, no detail pruning)',
+    '(預設：最近 1000 條，不裁剪明細)');
+  checkBoth('保留状态动态文案', '(最近 50 条 / 按天 7 / 按行 5000)',
+    '(recent 50 rows / keep 7 days / keep 5000 rows)',
+    '(最近 50 條 / 按天 7 / 按行 5000)');
+  checkBoth('尚无裁剪记录', '尚无裁剪记录',
+    'No prune runs yet',
+    '尚無裁剪記錄');
+  checkBoth('裁剪摘要失败', '上次裁剪失败：usage prune failed',
+    'Last prune failed: usage prune failed',
+    '上次裁剪失敗：usage prune failed');
+  checkBoth('裁剪摘要跳过（默认原因）', '上次裁剪：跳过（没有符合条件的记录）',
+    'Last prune: skipped (no rows matched retention)',
+    '上次裁剪：跳過（沒有符合條件的記錄）');
+  checkBoth('裁剪摘要跳过（后端原因）', '上次裁剪：跳过（usage log not found）',
+    'Last prune: skipped (usage log not found)',
+    '上次裁剪：跳過（usage log not found）');
+  const successSummary = page.usagePruneSummary({
+    ok: true, skipped: false, pruned: 3, removed: 3, kept: 7, total: 10,
+    duration_ms: 21, finished_at: '2026-12-15T12:30:00Z',
+  });
+  checkBoth('裁剪摘要成功', successSummary,
+    'Last prune: removed 3 rows / kept 7 rows / total 10 rows (took 21 ms) · 2026-12-15T12:30:00Z',
+    '上次裁剪：刪除 3 條 / 保留 7 條 / 總計 10 條（耗時 21 ms） · 2026-12-15T12:30:00Z');
+  checkBoth('最近请求上限校验消息', '保存失败: 最近请求上限必须是 0-100000 的整数',
+    'Save failed: Recent request limit must be an integer between 0 and 100000',
+    '儲存失敗: 最近請求上限必須是 0-100000 的整數');
+  checkBoth('保留天数校验消息', '保留天数必须是 0-3650 的整数',
+    'Retention days must be an integer between 0 and 3650',
+    '保留天數必須是 0-3650 的整數');
+  checkBoth('保留行数校验消息', '保留行数必须是 0-2000000 的整数',
+    'Retention rows must be an integer between 0 and 2000000',
+    '保留行數必須是 0-2000000 的整數');
+  checkBoth('保存成功提示', '用量明细保留策略已保存',
+    'Usage detail retention policy saved',
+    '用量明細保留策略已儲存');
+  checkBoth('裁剪完成提示', '裁剪完成：删除 3 条，保留 7 条',
+    'Prune complete: removed 3 rows, kept 7 rows',
+    '裁剪完成：刪除 3 條，保留 7 條');
+  checkBoth('未裁剪提示', '未裁剪：没有符合条件的记录',
+    'Not pruned: no rows matched retention',
+    '未裁剪：沒有符合條件的記錄');
+  checkBoth('裁剪失败提示（带原因）', '裁剪失败: usage prune failed',
+    'Prune failed: usage prune failed',
+    '裁剪失敗: usage prune failed');
+  checkBoth('裁剪失败提示（无原因）', '裁剪失败',
+    'Prune failed',
+    '裁剪失敗');
+  checkBoth('裁剪运行中提示', '裁剪任务正在运行，请稍后再试',
+    'Prune is already running; please try again later',
+    '裁剪任務正在執行，請稍後再試');
+
   console.log('usage retention UI assertions passed (' + checks + ' checks)');
 })().catch(e => {
   console.error(e && e.stack || e);

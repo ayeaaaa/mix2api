@@ -3651,6 +3651,14 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '保存保留策略': 'Save retention policy',
     '立即裁剪': 'Prune now',
     '尚无裁剪记录': 'No prune runs yet',
+    '保留天数': 'Retention days',
+    '保留行数': 'Retention rows',
+    '没有符合条件的记录': 'no rows matched retention',
+    '裁剪失败': 'Prune failed',
+    '裁剪任务正在运行，请稍后再试': 'Prune is already running; please try again later',
+    '上限：1000 条/页（在设置中调整）': 'Limit: 1000 rows/page (adjust in settings)',
+    '上限：不限（在设置中调整）': 'Limit: unlimited (adjust in settings)',
+    '(默认：最近 1000 条，不裁剪明细)': '(Default: recent 1000 rows, no detail pruning)',
     '用量明细保留策略已保存': 'Usage detail retention policy saved',
     '原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。': 'Raw detail rows (usage.jsonl) can be pruned by age and row count: before pruning, rows are aggregated per hour into usage.jsonl.pruned.gz and the rollup buckets are kept; the background job checks every 6 hours.',
     '最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。': 'The recent request limit only caps the recent-request page size; 0 = unlimited. Retention days and retention rows set to 0 disable that rule. Defaults: recent limit 1000 rows and no detail pruning.',
@@ -4681,6 +4689,14 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "保存保留策略": "儲存保留策略",
     "立即裁剪": "立即裁剪",
     "尚无裁剪记录": "尚無裁剪記錄",
+    "保留天数": "保留天數",
+    "保留行数": "保留行數",
+    "没有符合条件的记录": "沒有符合條件的記錄",
+    "裁剪失败": "裁剪失敗",
+    "裁剪任务正在运行，请稍后再试": "裁剪任務正在執行，請稍後再試",
+    "上限：1000 条/页（在设置中调整）": "上限：1000 條/頁（在設定中調整）",
+    "上限：不限（在设置中调整）": "上限：不限（在設定中調整）",
+    "(默认：最近 1000 条，不裁剪明细)": "(預設：最近 1000 條，不裁剪明細)",
     "用量明细保留策略已保存": "用量明細保留策略已儲存",
     "原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。": "原始明細（usage.jsonl）可按天數與行數自動裁剪：裁剪前按小時聚合歸檔到 usage.jsonl.pruned.gz，rollup 聚合桶保留不動；後台每 6 小時檢查一次。",
     "最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。": "最近請求上限只限制最近請求的分頁大小，0 = 不限；保留天數和保留行數填 0 = 不按該規則裁剪。預設最近請求上限 1000 條、不裁剪明細。"
@@ -4941,7 +4957,37 @@ html[data-console-layout="on"] #classicTitle {display:none}
     [/含失败共 ([\d,]+) 次/, function(m, n){ return n + ' calls including failures'; }],
     [/失败 ([\d,]+) 次/, function(m, n){ return n + ' failed'; }],
     [/已绑定 (\d+) 个账号/, function(m, n){ return n + ' accounts bound'; }],
-    [/^(\d+) 个账号，(\d+) 个健康；账号在「账号」页的小浣熊视图管理。$/, function(m, a, b){ return a + ' accounts, ' + b + ' healthy; manage accounts in the Raccoon view on the Accounts page.'; }]
+    [/^(\d+) 个账号，(\d+) 个健康；账号在「账号」页的小浣熊视图管理。$/, function(m, a, b){ return a + ' accounts, ' + b + ' healthy; manage accounts in the Raccoon view on the Accounts page.'; }],
+    [/^上限：(\d+) 条\/页（在设置中调整）$/, function(m, n){ return 'Limit: ' + n + ' rows/page (adjust in settings)'; }],
+    [/^\(最近 (\d+) 条 \/ 按天 (\d+) \/ 按行 (\d+)\)$/, function(m, a, b, c){ return '(recent ' + a + ' rows / keep ' + b + ' days / keep ' + c + ' rows)'; }],
+    [/^(.+)必须是 0-(\d+) 的整数$/, function(m, label, max){ return translate(label) + ' must be an integer between 0 and ' + max; }],
+    [/^上次裁剪失败：(.+)$/, function(m, reason){ return 'Last prune failed: ' + translate(reason); }],
+    [/^上次裁剪：跳过（(.+)）$/, function(m, reason){ return 'Last prune: skipped (' + translate(reason) + ')'; }],
+    [/^上次裁剪：删除 (\d+) 条 \/ 保留 (\d+) 条 \/ 总计 (\d+) 条(?:（耗时 (\d+) ms）)?(?: · (.+))?$/, function(m, pruned, kept, total, duration, at){
+      var out = 'Last prune: removed ' + pruned + ' rows / kept ' + kept + ' rows / total ' + total + ' rows';
+      if(duration != null) out += ' (took ' + duration + ' ms)';
+      if(at != null) out += ' · ' + at;
+      return out;
+    }],
+    [/^裁剪失败: ?(.*)$/, function(m, reason){ return 'Prune failed' + (reason ? ': ' + translate(reason) : ''); }],
+    [/^未裁剪：(.+)$/, function(m, reason){ return 'Not pruned: ' + translate(reason); }],
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return 'Prune complete: removed ' + pruned + ' rows, kept ' + kept + ' rows'; }]
+  ];
+  var HANT_RULES = [
+    [/^上限：(\d+) 条\/页（在设置中调整）$/, function(m, n){ return '上限：' + n + ' 條/頁（在設定中調整）'; }],
+    [/^\(最近 (\d+) 条 \/ 按天 (\d+) \/ 按行 (\d+)\)$/, function(m, a, b, c){ return '(最近 ' + a + ' 條 / 按天 ' + b + ' / 按行 ' + c + ')'; }],
+    [/^(.+)必须是 0-(\d+) 的整数$/, function(m, label, max){ return translateHant(label) + '必須是 0-' + max + ' 的整數'; }],
+    [/^上次裁剪失败：(.+)$/, function(m, reason){ return '上次裁剪失敗：' + translateHant(reason); }],
+    [/^上次裁剪：跳过（(.+)）$/, function(m, reason){ return '上次裁剪：跳過（' + translateHant(reason) + '）'; }],
+    [/^上次裁剪：删除 (\d+) 条 \/ 保留 (\d+) 条 \/ 总计 (\d+) 条(?:（耗时 (\d+) ms）)?(?: · (.+))?$/, function(m, pruned, kept, total, duration, at){
+      var out = '上次裁剪：刪除 ' + pruned + ' 條 / 保留 ' + kept + ' 條 / 總計 ' + total + ' 條';
+      if(duration != null) out += '（耗時 ' + duration + ' ms）';
+      if(at != null) out += ' · ' + at;
+      return out;
+    }],
+    [/^裁剪失败: ?(.*)$/, function(m, reason){ return '裁剪失敗' + (reason ? ': ' + translateHant(reason) : ''); }],
+    [/^未裁剪：(.+)$/, function(m, reason){ return '未裁剪：' + translateHant(reason); }],
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return '裁剪完成：刪除 ' + pruned + ' 條，保留 ' + kept + ' 條'; }]
   ];
   var KEYS = Object.keys(DICT);
   KEYS.sort(function(a, b){ return b.length - a.length; });
@@ -4999,6 +5045,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
   function translateHant(text){
     var s = String(text == null ? '' : text);
     var whole = Object.prototype.hasOwnProperty.call(HANT_PHRASES, s) ? HANT_PHRASES[s] : null;
+    if(whole != null) return whole;
+    for(var r = 0; r < HANT_RULES.length; r++) s = s.replace(HANT_RULES[r][0], HANT_RULES[r][1]);
+    whole = Object.prototype.hasOwnProperty.call(HANT_PHRASES, s) ? HANT_PHRASES[s] : null;
     if(whole != null) return whole;
     var out = '';
     var i = 0;
