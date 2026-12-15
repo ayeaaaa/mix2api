@@ -123,6 +123,25 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
   check('非法输入给出错误提示',
     toasts.length === 1 && toasts[0][1] === 'bad', JSON.stringify(toasts));
 
+  // 签到平滑的校验/成功提示在 EN 与正體中文下必须整段命中，不能混排。
+  const tr = s => page.WB_I18N.translate(s);
+  const hant = s => page.WB_I18N.translateHant(s);
+  function checkBoth(label, zh, en, hantText){
+    const gotEn = tr(zh);
+    const gotHant = hant(zh);
+    check(label + ' EN 完整翻译', gotEn === en, gotEn);
+    check(label + ' 正體中文完整翻译', gotHant === hantText, gotHant);
+  }
+  checkBoth('签到平滑数字校验提示', '保存失败: 签到平滑设置必须是有效数字',
+    'Save failed: check-in pacing values must be valid numbers',
+    '儲存失敗: 簽到平滑設定必須是有效數字');
+  checkBoth('签到平滑范围校验提示', '保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数',
+    'Save failed: delays must be 0-300/0-600 with min <= max, and hourly jitter must be an integer from 0 to 59',
+    '儲存失敗: 延時範圍 0-300/0-600 且最小<=最大，整點錯峰為 0-59 整數');
+  checkBoth('签到平滑保存成功提示', '签到平滑设置已保存',
+    'Check-in pacing settings saved',
+    '簽到平滑設定已儲存');
+
   console.log('checkin pacing assertions passed (' + checks + ' checks)');
 })().catch(e => {
   console.error(e && e.stack || e);
