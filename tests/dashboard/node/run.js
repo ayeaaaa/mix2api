@@ -37,6 +37,7 @@ const SUITES = [
   '_test_buddy_checkin_status.js',
   '_test_settings_update_ui.js',
   '_test_update_rollback_ui.js',
+  '_test_model_reasoning_controls.js',
 ];
 
 if (!process.env.DASHBOARD_HTML) {

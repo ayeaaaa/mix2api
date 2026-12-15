@@ -16,10 +16,10 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `299a89f2617a7259c9ba7f19def54e585b24b6b11347f0ac6318fe3f98e8a915` |
+| v2 SHA-256 | `f92e618423be90d9fbdb87b483dfd54d6d3159ef941a44cbc5ca373177461311` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,536,142 bytes |
-| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
+| v2 size | 1,540,445 bytes |
+| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
 
@@ -122,10 +122,10 @@ DASHBOARD_HTML=$PWD/internal/web/dashboard.html node tests/dashboard/node/run.js
 ## Gate E checklist
 
 - [x] Dashboard SHA-256 matches the documented v2 digest
-      (`97749437...`); the v2 asset adds the top-bar total-quota columns,
+      (`f92e6184...`); the v2 asset adds the top-bar total-quota columns,
       daily-activity and branding controls, the CodeArts international
-      panel, and the notification center settings section. HTML is embedded,
-      not generated.
+      panel, the reasoning-effort selector, and the notification center
+      settings section. HTML is embedded, not generated.
 - [x] `/`, `/dashboard.html`, and the v1 aliases serve identical bytes with
       `text/html`, `no-cache`, strong `ETag`/`304`, and no CORS.
 - [x] Every dashboard `fetch`/`getJSON`/`postJSON` path has a registered route;
