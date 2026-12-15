@@ -103,6 +103,10 @@ type CheckinResult struct {
 	Credits  *CreditSnapshot `json:"credits,omitempty"`
 	Checkin  *CheckinStatus  `json:"checkin,omitempty"`
 	Activity *ActivityEvent  `json:"activity,omitempty"`
+
+	// httpStatus preserves the upstream HTTP status for transient retry
+	// classification even when the JSON body carries its own message.
+	httpStatus int
 }
 
 // CheckinStatusResult is the read-only checkin-activity-status payload used by
@@ -212,6 +216,9 @@ func (p *Provider) runScheduledCheckin(
 func isTransientCheckinResult(result CheckinResult) bool {
 	if result.OK {
 		return false
+	}
+	if result.httpStatus == http.StatusTooManyRequests {
+		return true
 	}
 	text := strings.ToLower(result.Error + "\n" + result.Msg)
 	for _, marker := range []string{
@@ -328,6 +335,7 @@ func (p *Provider) runCheckin(
 		// v1 only treats an HTTP error as success when its body says "already";
 		// a transport/HTTP failure carrying code 0 is still a failed attempt.
 		if state != "already" {
+			result.httpStatus = response.Status
 			if msg == "" {
 				msg = fmt.Sprintf("HTTP %d", response.Status)
 			}

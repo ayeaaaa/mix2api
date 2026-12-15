@@ -109,6 +109,34 @@ func TestWorkBuddyCheckinAllRetriesTransientOnceWithBackoff(t *testing.T) {
 			t.Fatalf("posts=%d sleeps=%v, want 2 posts and one 7.5s sleep", posts, sleeps)
 		}
 	})
+
+	t.Run("HTTP 429 with JSON message", func(t *testing.T) {
+		var posts int
+		provider, _ := newCheckinRetryProvider(t, func(_ *taskTestUpstream, r *http.Request, _ []byte) (int, any) {
+			if r.URL.Path == tasksCheckinPath {
+				posts++
+				if posts == 1 {
+					return http.StatusTooManyRequests, map[string]any{"msg": "Too Many Requests"}
+				}
+				return http.StatusOK, map[string]any{"code": 0, "msg": "签到成功", "data": map[string]any{}}
+			}
+			return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{}}
+		}, "cn-429-json")
+		var sleeps []time.Duration
+		provider.tasksSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+		provider.tasksRandFloat = func() float64 { return 0.5 }
+
+		results, err := provider.CheckinAll(context.Background())
+		if err != nil {
+			t.Fatalf("CheckinAll: %v", err)
+		}
+		if len(results) != 1 || !results[0].OK {
+			t.Fatalf("CheckinAll results = %+v, want one success after retry", results)
+		}
+		if posts != 2 || len(sleeps) != 1 || sleeps[0] != 7500*time.Millisecond {
+			t.Fatalf("posts=%d sleeps=%v, want 2 posts and one 7.5s sleep", posts, sleeps)
+		}
+	})
 }
 
 func TestWorkBuddyCheckinAllDoesNotRetryNonTransientOrTwice(t *testing.T) {

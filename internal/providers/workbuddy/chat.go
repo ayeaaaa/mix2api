@@ -2430,18 +2430,55 @@ func (p *Provider) reasoningMetaForModel(model string) map[string]any {
 	}
 	for _, entry := range entries {
 		if strings.EqualFold(strings.TrimSpace(entry.ID), strings.TrimSpace(model)) {
-			if reasoning, ok := entry.Meta["reasoning"].(map[string]any); ok {
-				return reasoning
-			}
-			return nil
+			return normalizeReasoningMeta(entry.Meta)
 		}
 	}
 	if meta, ok := staticMetaForRealm(p.realm, model); ok {
-		if reasoning, ok := meta["reasoning"].(map[string]any); ok {
-			return reasoning
-		}
+		return normalizeReasoningMeta(meta)
 	}
 	return nil
+}
+
+// normalizeReasoningMeta copies the model metadata's reasoning block and folds
+// in the top-level fields that affect disableability (onlyReasoning and a
+// top-level canDisableThinking). The returned map is safe to inspect without
+// mutating the shared catalog metadata.
+func normalizeReasoningMeta(meta map[string]any) map[string]any {
+	reasoning, ok := meta["reasoning"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := cloneMap(reasoning)
+	if _, exists := out["canDisableThinking"]; !exists {
+		if canDisable, ok := meta["canDisableThinking"].(bool); ok {
+			out["canDisableThinking"] = canDisable
+		}
+	}
+	if onlyReasoning, ok := meta["onlyReasoning"].(bool); ok {
+		if _, exists := out["onlyReasoning"]; !exists {
+			out["onlyReasoning"] = onlyReasoning
+		}
+	}
+	return out
+}
+
+// chatReasoningCanDisable reports whether a model may disable thinking. An
+// explicit canDisableThinking flag wins; otherwise fixed-effort and
+// onlyReasoning models are treated as non-disableable.
+func chatReasoningCanDisable(reasoning map[string]any) bool {
+	if reasoning == nil {
+		return true
+	}
+	if canDisable, ok := reasoning["canDisableThinking"].(bool); ok {
+		return canDisable
+	}
+	if onlyReasoning, ok := reasoning["onlyReasoning"].(bool); ok && onlyReasoning {
+		return false
+	}
+	if chatFixedEffort(reasoning) != "" {
+		return false
+	}
+	return true
 }
 
 // applyChatReasoningRule applies model_reasoning_efforts to a WorkBuddy chat
@@ -2453,8 +2490,7 @@ func applyChatReasoningRule(body map[string]any, model string, reasoning map[str
 	if !applied || effort != "none" || reasoning == nil {
 		return
 	}
-	canDisable, exists := reasoning["canDisableThinking"].(bool)
-	if !exists || canDisable {
+	if chatReasoningCanDisable(reasoning) {
 		return
 	}
 	fallback := chatFirstAllowedEffort(reasoning)
@@ -2502,7 +2538,7 @@ func mapChatReasoningEffort(body map[string]any, reasoning map[string]any) {
 	fixed = strings.TrimSpace(fixed)
 	replacement := ""
 	if chatIsThinkingOff(requested) {
-		if canDisable, exists := reasoning["canDisableThinking"].(bool); !exists || canDisable {
+		if chatReasoningCanDisable(reasoning) {
 			return
 		}
 		replacement = chatFallbackEffort(reasoning)
