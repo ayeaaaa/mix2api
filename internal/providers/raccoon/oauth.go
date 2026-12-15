@@ -318,8 +318,10 @@ func (p *Provider) exchangeCode(ctx context.Context, code string) (*Account, *ad
 	if err != nil {
 		return nil, serverError("raccoon: cannot build exchange request")
 	}
+	loginHeaders := http.Header{"Accept": {"application/json"}}
+	loginHeaders.Set("User-Agent", raccoonUserAgent())
 	payload, err := client.DoJSON(
-		ctx, http.MethodPost, LoginPath, http.Header{"Accept": {"application/json"}},
+		ctx, http.MethodPost, LoginPath, loginHeaders,
 		body, "", code,
 	)
 	if err != nil {
@@ -409,6 +411,7 @@ func (p *Provider) fetchUserInfo(ctx context.Context, token string) (map[string]
 		return nil, errors.New("raccoon: http client is not configured")
 	}
 	headers := http.Header{"Accept": {"application/json"}}
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("Authorization", "Bearer "+token)
 	payload, err := client.DoJSON(ctx, http.MethodGet, UserInfoPath, headers, nil, "", token)
 	if err != nil {
@@ -436,6 +439,7 @@ func (p *Provider) confirmIAM(ctx context.Context, token string) error {
 		return errors.New("raccoon: http client is not configured")
 	}
 	headers := http.Header{"Accept": {"application/json"}}
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("Authorization", "Bearer "+token)
 	_, err := client.DoJSON(ctx, http.MethodPost, IAMConfirmPath, headers, []byte(`{}`), "", token)
 	return err

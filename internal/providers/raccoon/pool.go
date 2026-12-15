@@ -98,6 +98,12 @@ type Pool struct {
 	pacingFloat64 func() float64
 	pacingIntN    func(int) int
 
+	// 429 retry/backoff seams. Production leaves these nil and uses the
+	// randomized defaults; tests inject deterministic sleep/random values.
+	rateRetrySleep    func(context.Context, time.Duration) error
+	rateRetryFloat64  func() float64
+	rateJitterFloat64 func() float64
+
 	// Collection of fake/real clocks and test seams for chat token-manager races.
 	// creditLookbackDisabled is set by tests that do not model bills; production
 	// keeps v1's per-request credit look-back enabled.
@@ -597,8 +603,9 @@ func (p *Pool) egressBackoffEnabled() bool {
 }
 
 // Pick chooses a ready account under its concurrency limit: session affinity
-// first, then model-capable candidates, then least busy and least recently
-// used with UID as the deterministic tie breaker.
+// first, then model-capable candidates, then the upstream v2.5.2 dynamic
+// dispatch key (load ratio, zero-credit sink, recent 10-minute 429 count,
+// remaining-credit-weighted 1-minute RPM, last-used, UID).
 //
 // Matching v1, when no ready account claims the model, non-capable accounts
 // remain eligible. This keeps a missing/stale catalog from taking the provider
@@ -607,7 +614,7 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 	if p == nil {
 		return nil, ErrNoAccount
 	}
-	now := time.Now()
+	now := p.timeNow()
 
 	affinityUID := ""
 	policy := providers.AffinityPolicy{}
@@ -625,8 +632,8 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 	egressEnabled := p.egressBackoffEnabled()
 	if affinityUID != "" && !exclude[affinityUID] {
 		for _, account := range accounts {
-			uid, active, max, _, live := account.hasSelectionState()
-			if !live || uid != affinityUID || active >= max {
+			state := account.selectionState(now, model)
+			if !state.live || state.uid != affinityUID || state.active >= state.max || state.modelCooling {
 				continue
 			}
 			if egressEnabled && !transport.EgressAllowed(account.ProxyURL()) {
@@ -639,27 +646,37 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 	}
 
 	type candidate struct {
-		account  *Account
-		uid      string
-		active   int
-		lastUsed time.Time
-		capable  bool
+		account     *Account
+		uid         string
+		active      int
+		max         int
+		lastUsed    time.Time
+		capable     bool
+		credit      float64
+		creditKnown bool
+		rpm         int
+		recent429   int
 	}
 	candidates := make([]candidate, 0, len(accounts))
 	for _, account := range accounts {
-		uid, active, max, lastUsed, live := account.hasSelectionState()
-		if !live || exclude[uid] || active >= max {
+		state := account.selectionState(now, model)
+		if !state.live || exclude[state.uid] || state.active >= state.max || state.modelCooling {
 			continue
 		}
 		if !account.Ready(now, model) {
 			continue
 		}
 		candidates = append(candidates, candidate{
-			account:  account,
-			uid:      uid,
-			active:   active,
-			lastUsed: lastUsed,
-			capable:  account.HasModel(model),
+			account:     account,
+			uid:         state.uid,
+			active:      state.active,
+			max:         state.max,
+			lastUsed:    state.lastUsed,
+			capable:     account.HasModel(model),
+			credit:      state.credit,
+			creditKnown: state.creditKnown,
+			rpm:         state.rpm,
+			recent429:   state.recent429,
 		})
 	}
 	if len(candidates) == 0 {
@@ -708,21 +725,54 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 			}
 		} else {
 			// v2.8.16 cohort behavior, including the long-page cursor winning
-			// before the least-busy ordering below.
+			// before the dynamic ordering below.
 			selected = nil
 			for _, uid := range p.affinityRotation.Candidates(uids, policy) {
 				selected = append(selected, byUID[uid])
 			}
 		}
 	}
+	creditSum := 0.0
+	creditCount := 0
+	for _, item := range selected {
+		if item.creditKnown && item.credit > 0 {
+			creditSum += item.credit
+			creditCount++
+		}
+	}
+	avgCredit := 0.0
+	if creditCount > 0 {
+		avgCredit = creditSum / float64(creditCount)
+	}
 	sort.SliceStable(selected, func(i, j int) bool {
-		if selected[i].active != selected[j].active {
-			return selected[i].active < selected[j].active
+		left, right := selected[i], selected[j]
+		leftRatio := float64(left.active) / float64(left.max)
+		rightRatio := float64(right.active) / float64(right.max)
+		if leftRatio != rightRatio {
+			return leftRatio < rightRatio
 		}
-		if !selected[i].lastUsed.Equal(selected[j].lastUsed) {
-			return selected[i].lastUsed.Before(selected[j].lastUsed)
+		leftZero, rightZero := 0, 0
+		if left.creditKnown && left.credit <= 0 {
+			leftZero = 1
 		}
-		return selected[i].uid < selected[j].uid
+		if right.creditKnown && right.credit <= 0 {
+			rightZero = 1
+		}
+		if leftZero != rightZero {
+			return leftZero < rightZero
+		}
+		if left.recent429 != right.recent429 {
+			return left.recent429 < right.recent429
+		}
+		leftRPM := weightedRequestDensity(left.rpm, left.credit, left.creditKnown, avgCredit)
+		rightRPM := weightedRequestDensity(right.rpm, right.credit, right.creditKnown, avgCredit)
+		if leftRPM != rightRPM {
+			return leftRPM < rightRPM
+		}
+		if !left.lastUsed.Equal(right.lastUsed) {
+			return left.lastUsed.Before(right.lastUsed)
+		}
+		return left.uid < right.uid
 	})
 	if pageReady {
 		uids := []string{}
@@ -804,8 +854,10 @@ func (p *Pool) Acquire(a *Account) bool {
 	if a.activeConcurrent >= max {
 		return false
 	}
+	now := p.timeNow()
 	a.activeConcurrent++
-	a.lastUsed = time.Now()
+	a.lastUsed = now
+	a.recordRequestLocked(now)
 	return true
 }
 
@@ -857,6 +909,7 @@ func (p *Pool) Enable(uid string) error {
 		account.State.LastError = ""
 		account.State.ErrCount = 0
 		account.State.CoolUntil = time.Time{}
+		account.clearRateStateLocked()
 		account.mu.Unlock()
 	})
 }
@@ -871,6 +924,7 @@ func (p *Pool) ClearCooldown(uid string) error {
 		account.mu.Lock()
 		account.State.CoolUntil = time.Time{}
 		account.State.ErrCount = 0
+		account.clearRateStateLocked()
 		account.mu.Unlock()
 	})
 }
@@ -1267,7 +1321,9 @@ func copyModelCounts(values map[string]int64) map[string]int64 {
 }
 
 // NoteSuccess clears transient error/cooldown state after a successful request.
-func (p *Pool) NoteSuccess(a *Account) error {
+// When model is supplied it also clears that model's scoped cooldown, matching
+// upstream v2.5.2 note_success.
+func (p *Pool) NoteSuccess(a *Account, model ...string) error {
 	if a == nil {
 		return nil
 	}
@@ -1283,6 +1339,10 @@ func (p *Pool) NoteSuccess(a *Account) error {
 		a.State.ErrCount = 0
 		a.State.LastError = ""
 		a.State.CoolUntil = time.Time{}
+	}
+	a.rateErrCount = 0
+	if len(model) > 0 {
+		a.clearModelCooldownLocked(model[0])
 	}
 	a.mu.Unlock()
 	if !changed {
@@ -1320,6 +1380,68 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 			if a.State.ErrCount >= errThreshold {
 				a.State.CoolUntil = time.Now().Add(errCooldown)
 				a.State.ErrCount = 0
+			}
+		}
+		a.mu.Unlock()
+	})
+}
+
+// NoteRateLimit applies upstream v2.5.2 429 handling: the first 429 for a
+// model cools only that model; repeated 429s escalate to account-level
+// exponential backoff with +/-15% jitter, bounded by soft_cooldown_max_seconds.
+func (p *Pool) NoteRateLimit(a *Account, message, model string) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("raccoon: pool is nil")
+	}
+	p.mu.RLock()
+	cfg := p.cfg
+	p.mu.RUnlock()
+	now := p.timeNow()
+	return p.mutateState(func() {
+		a.mu.Lock()
+		redacted := secrets.Redact(message, authSecretValues(a.Auth)...)
+		redacted = truncateRunes(redacted, maxNoteRunes)
+		a.State.LastError = redacted
+		if a.rateErrCount < rateErrCap {
+			a.rateErrCount++
+		}
+		a.record429Locked(now)
+		delay := time.Duration(0)
+		base := softCooldown
+		cap := softCooldownCap(cfg)
+		if base > 0 {
+			exponent := a.rateErrCount - 1
+			if exponent < 0 {
+				exponent = 0
+			}
+			if exponent > 30 {
+				exponent = 30
+			}
+			raw := base * time.Duration(1<<uint(exponent))
+			if raw > cap {
+				raw = cap
+			}
+			factor := 0.85 + 0.30*p.rateJitter()
+			delay = time.Duration(float64(raw) * factor)
+			if delay > cap {
+				delay = cap
+			}
+		}
+		mid := normalizeModelID(model)
+		if delay > 0 {
+			if mid != "" && a.rateErrCount == 1 {
+				a.setModelCooldownLocked(mid, delay, now)
+			} else {
+				until := now.Add(delay)
+				if until.After(a.State.CoolUntil) {
+					a.State.CoolUntil = until
+				}
+				if mid != "" {
+					a.setModelCooldownLocked(mid, delay, now)
+				}
 			}
 		}
 		a.mu.Unlock()

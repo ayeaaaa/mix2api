@@ -132,6 +132,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 		route.Mode = "prefix"
 	}
 	var lastErr error
+	rateRetries := 0
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -163,7 +164,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			if egressBackoff {
 				transport.NoteEgressSuccess(account.ProxyURL())
 			}
-			_ = p.NoteSuccess(account)
+			_ = p.NoteSuccess(account, model)
 			// A refresh may have rotated the JWT subject while the request
 			// was in flight; bind the session to the live UID.
 			boundUID, _ := account.currentUID()
@@ -174,6 +175,9 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 				p.BindSession(req.SessionKey, boundUID)
 			}
 			return stream, nil
+		}
+		if s, ok := stream.(*chatStream); ok && s != nil {
+			s.abort()
 		}
 		p.Release(account)
 		// Use the current UID for exclusion too: a failed refresh may have
@@ -206,9 +210,15 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			exclude[uid] = true
 			lastErr = attemptErr
 		case KindRateLimited:
-			_ = p.NoteError(account, attemptErr.Error(), true, false)
+			_ = p.NoteRateLimit(account, attemptErr.Error(), model)
 			exclude[uid] = true
 			lastErr = attemptErr
+			rateRetries++
+			if attempt < attempts-1 && len(exclude) < len(accounts) {
+				if _, sleepErr := p.rateRetryBackoff(ctx, rateRetries); sleepErr != nil {
+					return nil, sleepErr
+				}
+			}
 		case KindUpstream:
 			soft := apiErr.Status == 0 ||
 				apiErr.Status == http.StatusTooManyRequests ||
@@ -471,6 +481,7 @@ func (p *Pool) sendChatRequest(
 		return nil, &APIError{Kind: KindTransient, Message: "raccoon: build chat request failed"}
 	}
 	request.Header = headers.Clone()
+	applyRaccoonUserAgent(request.Header)
 
 	type headerResult struct {
 		response *http.Response
@@ -595,6 +606,7 @@ func (p *Pool) noAccountError(model string) error {
 
 		disabled := account.State.Disabled || account.State.ManualDisabled
 		cooling := !disabled && now.Before(account.State.CoolUntil)
+		modelCooling := !disabled && !cooling && account.modelCoolingLocked(model, now)
 		guard := ""
 		if !disabled && !cooling {
 			guard = account.guardBlockedLocked(model)
@@ -613,6 +625,8 @@ func (p *Pool) noAccountError(model string) error {
 			if reason == "" {
 				reason = "稍后重试"
 			}
+		case modelCooling:
+			reason = fmt.Sprintf("模型 %s 冷却中", model)
 		case guard == "reserve":
 			reason = fmt.Sprintf(
 				"积分低于预留阈值（%s <= %d）",
@@ -1217,6 +1231,7 @@ func chatHeaders(auth Auth, title string) http.Header {
 	headers.Set("Authorization", "Bearer "+cleanToken(auth.AccessToken))
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "text/event-stream")
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("X-Client-Platform", ClientPlatform)
 	headers.Set("X-Client-Version", ClientVersion)
 	headers.Set("X-Raccoon-Language", ClientLanguage)

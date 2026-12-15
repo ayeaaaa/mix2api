@@ -549,20 +549,12 @@ func (p *Provider) bindDevice(ctx context.Context, uid string) (map[string]any, 
 	}
 	if manager := p.pool.TokenManager(); manager != nil {
 		if err := manager.Ensure(ctx, account); err != nil {
-			failure := adminErrorFrom(err)
-			if IsAuthError(err) {
-				failure.Status = http.StatusUnauthorized
-			}
-			return nil, failure
+			return nil, adminErrorFrom(err)
 		}
 	}
 	boundID, err := p.bindTrustedDevice(ctx, account)
 	if err != nil {
-		failure := adminErrorFrom(err)
-		if IsAuthError(err) {
-			failure.Status = http.StatusUnauthorized
-		}
-		return nil, failure
+		return nil, adminErrorFrom(err)
 	}
 	view := account.View()
 	message := "可信设备绑定成功"
@@ -608,6 +600,7 @@ func (p *Provider) bindTrustedDevice(ctx context.Context, account *Account) (str
 	headers := http.Header{"Accept": {"application/json"}}
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Authorization", "Bearer "+token)
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("x-client-name", "@raccoon/office-desktop")
 	headers.Set("x-client-channel", "official")
 	headers.Set("X-Client-Platform", "desktop-windows")

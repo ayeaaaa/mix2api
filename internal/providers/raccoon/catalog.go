@@ -534,6 +534,7 @@ func (p *Pool) timeNow() time.Time {
 func catalogHeaders(auth Auth) http.Header {
 	headers := make(http.Header)
 	headers.Set("Accept", "application/json")
+	headers.Set("User-Agent", raccoonUserAgent())
 	if token := cleanToken(auth.AccessToken); token != "" {
 		headers.Set("Authorization", "Bearer "+token)
 	}

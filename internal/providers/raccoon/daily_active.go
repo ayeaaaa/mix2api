@@ -295,6 +295,7 @@ func dailyActiveWebHeaders(auth Auth) http.Header {
 	headers := make(http.Header)
 	headers.Set("Accept", "*/*")
 	headers.Set("Content-Type", "application/json")
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("Referer", dailyActiveWorkHome)
 	headers.Set("Origin", dailyActiveOrigin)
 	headers.Set("X-Client-Platform", dailyActivePlatform)
