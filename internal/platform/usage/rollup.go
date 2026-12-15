@@ -38,6 +38,9 @@ type Rollup struct {
 
 	mu sync.Mutex
 	db *sql.DB
+
+	// resetHook is a test seam invoked before the post-prune position update.
+	resetHook func() error
 }
 
 func NewRollup(dir string, price *pricing.Snapshot) *Rollup {
@@ -252,6 +255,11 @@ func (r *Rollup) ResetPositionAfterPrune(ctx context.Context, service *Service, 
 	db, err := r.openLocked()
 	if err != nil {
 		return err
+	}
+	if r.resetHook != nil {
+		if err := r.resetHook(); err != nil {
+			return err
+		}
 	}
 	if logSize <= 0 {
 		_, err = db.ExecContext(ctx, `DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey)

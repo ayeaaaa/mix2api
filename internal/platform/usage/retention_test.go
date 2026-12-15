@@ -368,6 +368,239 @@ func TestRetentionJobChecksEverySixHoursWithLiveSettings(t *testing.T) {
 	}
 }
 
+func TestPruneCancellationBeforeRenameLeavesLedgerAndArchiveUntouched(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Add(-72*time.Hour).Unix()), "m", "intl", "a", 10, 2, map[string]any{"id": "old"}),
+		row(float64(now.Unix()), "m", "intl", "a", 5, 1, map[string]any{"id": "new"}),
+	})
+	env.Now = now
+	before := readFile(t, env.Paths.Log)
+	ctx, cancel := context.WithCancel(context.Background())
+	env.Store.pruneStage = func(stage string) error {
+		if stage == "before_publish" {
+			cancel()
+		}
+		return nil
+	}
+	_, err := env.service().Prune(ctx, RetentionSettings{Days: 1})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("prune err = %v, want context.Canceled", err)
+	}
+	if got := readFile(t, env.Paths.Log); !bytes.Equal(got, before) {
+		t.Fatalf("canceled prune changed ledger:\nbefore=%s\nafter=%s", before, got)
+	}
+	if _, err := os.Stat(PrunedLogPath(env.Paths.Log)); !os.IsNotExist(err) {
+		t.Fatalf("canceled prune created archive: %v", err)
+	}
+	assertNoPruneTempFiles(t, env.Usage)
+}
+
+func TestPruneCancellationAfterRenameStillReanchorsRollup(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Add(-72*time.Hour).Unix()), "m", "intl", "a", 100, 10, map[string]any{"id": "old"}),
+		row(float64(now.Add(-10*time.Minute).Unix()), "m", "intl", "a", 7, 3, map[string]any{"id": "new"}),
+	})
+	env.Now = now
+	service := env.service()
+	service.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = service.Rollup.Close() })
+
+	before, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWindow := mustMap(t, mustMap(t, before["summary"])["window"])
+	if mustNumber(t, beforeWindow["requests"]) != 2 || mustNumber(t, beforeWindow["total_tokens"]) != 120 {
+		t.Fatalf("before analytics = %+v", beforeWindow)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	env.Store.pruneStage = func(stage string) error {
+		if stage == "after_rename" {
+			cancel()
+		}
+		return nil
+	}
+	result, err := service.Prune(ctx, RetentionSettings{Days: 1})
+	if err != nil {
+		t.Fatalf("prune with canceled request context after rename failed: %v", err)
+	}
+	if !result.OK || result.Pruned != 1 {
+		t.Fatalf("prune result = %+v", result)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("request context was not canceled: %v", ctx.Err())
+	}
+	after, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterWindow := mustMap(t, mustMap(t, after["summary"])["window"])
+	if mustNumber(t, afterWindow["requests"]) != 2 || mustNumber(t, afterWindow["total_tokens"]) != 120 {
+		t.Fatalf("post-rename cancellation lost rollup history = %+v", afterWindow)
+	}
+}
+
+func TestPruneRollupReanchorFailureRestoresLedgerAndPreservesRollup(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Add(-72*time.Hour).Unix()), "m", "intl", "a", 100, 10, map[string]any{"id": "old"}),
+		row(float64(now.Add(-10*time.Minute).Unix()), "m", "intl", "a", 7, 3, map[string]any{"id": "new"}),
+	})
+	env.Now = now
+	service := env.service()
+	service.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = service.Rollup.Close() })
+
+	beforeLog := readFile(t, env.Paths.Log)
+	before, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWindow := mustMap(t, mustMap(t, before["summary"])["window"])
+
+	service.Rollup.resetHook = func() error { return errors.New("reset failed") }
+	_, err = service.Prune(context.Background(), RetentionSettings{Days: 1})
+	if err == nil {
+		t.Fatal("prune succeeded despite rollup re-anchor failure")
+	}
+	if got := readFile(t, env.Paths.Log); !bytes.Equal(got, beforeLog) {
+		t.Fatalf("rollup failure did not restore ledger:\nbefore=%s\nafter=%s", beforeLog, got)
+	}
+	if _, err := os.Stat(PrunedLogPath(env.Paths.Log)); !os.IsNotExist(err) {
+		t.Fatalf("rollup failure left a new archive: %v", err)
+	}
+	assertNoPruneTempFiles(t, env.Usage)
+
+	service.resultCache = map[string]cachedResult{}
+	after, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterWindow := mustMap(t, mustMap(t, after["summary"])["window"])
+	if mustNumber(t, afterWindow["requests"]) != mustNumber(t, beforeWindow["requests"]) ||
+		mustNumber(t, afterWindow["total_tokens"]) != mustNumber(t, beforeWindow["total_tokens"]) {
+		t.Fatalf("rollup history changed after failed prune: before=%+v after=%+v", beforeWindow, afterWindow)
+	}
+}
+
+func TestPruneArchiveWriteFailurePreservesExistingArchive(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	oldHour := now.Add(-72 * time.Hour).Truncate(time.Hour)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(oldHour.Add(5*time.Minute).Unix()), "m", "intl", "a", 10, 2, map[string]any{"id": "old-1", "key": "k1"}),
+		row(float64(now.Unix()), "m", "intl", "a", 5, 1, map[string]any{"id": "new", "key": "k1"}),
+	})
+	env.Now = now
+	service := env.service()
+	if _, err := service.Prune(context.Background(), RetentionSettings{Days: 1}); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := PrunedLogPath(env.Paths.Log)
+	oldArchive := readFile(t, archivePath)
+	if err := env.Store.Append(row(float64(oldHour.Add(30*time.Minute).Unix()), "m", "intl", "a", 7, 1, map[string]any{"id": "old-2", "key": "k1"})); err != nil {
+		t.Fatal(err)
+	}
+	ledgerBefore := readFile(t, env.Paths.Log)
+
+	env.Store.pruneStage = func(stage string) error {
+		if stage == "archive_write" {
+			return errors.New("disk full")
+		}
+		return nil
+	}
+	_, err := service.Prune(context.Background(), RetentionSettings{Days: 1})
+	if err == nil {
+		t.Fatal("prune succeeded despite archive write failure")
+	}
+	if got := readFile(t, env.Paths.Log); !bytes.Equal(got, ledgerBefore) {
+		t.Fatalf("archive failure changed ledger:\nbefore=%s\nafter=%s", ledgerBefore, got)
+	}
+	if got := readFile(t, archivePath); !bytes.Equal(got, oldArchive) {
+		t.Fatalf("archive failure corrupted existing archive")
+	}
+	if got := gzipArchiveLines(t, archivePath); got != 1 {
+		t.Fatalf("old archive lines = %d, want 1", got)
+	}
+	assertNoPruneTempFiles(t, env.Usage)
+}
+
+func TestPruneLedgerRenameFailureRestoresArchiveWithoutDuplicates(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	oldHour := now.Add(-72 * time.Hour).Truncate(time.Hour)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(oldHour.Add(5*time.Minute).Unix()), "m", "intl", "a", 10, 2, map[string]any{"id": "old-1", "key": "k1"}),
+		row(float64(now.Unix()), "m", "intl", "a", 5, 1, map[string]any{"id": "new", "key": "k1"}),
+	})
+	env.Now = now
+	service := env.service()
+	if _, err := service.Prune(context.Background(), RetentionSettings{Days: 1}); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := PrunedLogPath(env.Paths.Log)
+	oldArchive := readFile(t, archivePath)
+	if err := env.Store.Append(row(float64(oldHour.Add(30*time.Minute).Unix()), "m", "intl", "a", 7, 1, map[string]any{"id": "old-2", "key": "k1"})); err != nil {
+		t.Fatal(err)
+	}
+	ledgerBefore := readFile(t, env.Paths.Log)
+
+	env.Store.pruneRename = func(oldPath, newPath string) error {
+		if newPath == env.Paths.Log {
+			return errors.New("ledger rename failed")
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	_, err := service.Prune(context.Background(), RetentionSettings{Days: 1})
+	if err == nil {
+		t.Fatal("prune succeeded despite ledger rename failure")
+	}
+	if got := readFile(t, env.Paths.Log); !bytes.Equal(got, ledgerBefore) {
+		t.Fatalf("ledger rename failure changed ledger:\nbefore=%s\nafter=%s", ledgerBefore, got)
+	}
+	if got := readFile(t, archivePath); !bytes.Equal(got, oldArchive) {
+		t.Fatalf("ledger rename failure did not restore previous archive")
+	}
+	if got := gzipArchiveLines(t, archivePath); got != 1 {
+		t.Fatalf("archive has %d lines after failed rename, want 1 (no duplicate)", got)
+	}
+	assertNoPruneTempFiles(t, env.Usage)
+}
+
+func assertNoPruneTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".usage-prune-") {
+			t.Fatalf("prune left temp/backup file %s", entry.Name())
+		}
+	}
+}
+
+func gzipArchiveLines(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("gzip open: %v", err)
+	}
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("gzip read: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Split(strings.TrimSpace(string(body)), "\n"))
+}
+
 func formatNumber(value any) string {
 	data, _ := json.Marshal(value)
 	return string(data)

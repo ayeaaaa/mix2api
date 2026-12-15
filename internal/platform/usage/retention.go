@@ -27,6 +27,8 @@ const (
 // ErrPruneBusy is returned when another prune is already running.
 var ErrPruneBusy = errors.New("usage: prune already running")
 
+const pruneRollupAnchorTimeout = 30 * time.Second
+
 // RetentionSettings controls raw ledger pruning. Zero disables each rule.
 type RetentionSettings struct {
 	Days    int `json:"retention_days"`
@@ -153,7 +155,13 @@ func (s *Service) Prune(ctx context.Context, settings RetentionSettings) (PruneR
 	var afterReplace func(int64) error
 	if s.Rollup != nil {
 		beforeReplace = func() error { return s.Rollup.Sync(ctx, s) }
-		afterReplace = func(size int64) error { return s.Rollup.ResetPositionAfterPrune(ctx, s, size) }
+		afterReplace = func(size int64) error {
+			// The ledger is already replaced when this runs; a canceled request
+			// must not leave the rollup checkpoint pointing at the old file.
+			anchorCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pruneRollupAnchorTimeout)
+			defer cancel()
+			return s.Rollup.ResetPositionAfterPrune(anchorCtx, s, size)
+		}
 	}
 	result, err := s.Store.prune(ctx, opts, beforeReplace, afterReplace)
 	finished := s.now()
@@ -429,24 +437,129 @@ func (s *Store) prune(ctx context.Context, opts PruneOptions, beforeReplace func
 		return result, fmt.Errorf("usage: close prune temp file: %w", err)
 	}
 
+	archivePath := PrunedLogPath(logPath)
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	archiveTemp, err := s.buildPrunedArchiveTemp(archivePath, aggregates)
+	if err != nil {
+		return result, fmt.Errorf("usage: prepare prune archive: %w", err)
+	}
+	defer func() {
+		if archiveTemp != "" {
+			_ = os.Remove(archiveTemp)
+		}
+	}()
+
 	if beforeReplace != nil {
 		if err := beforeReplace(); err != nil {
 			return result, fmt.Errorf("usage: prepare rollup for prune: %w", err)
 		}
 	}
-	archivePath := PrunedLogPath(logPath)
-	if err := appendPrunedArchive(archivePath, aggregates); err != nil {
-		return result, fmt.Errorf("usage: append prune archive: %w", err)
+	if err := s.runPruneStage("before_publish"); err != nil {
+		return result, err
 	}
-	if err := os.Rename(tempName, logPath); err != nil {
-		return result, fmt.Errorf("usage: replace ledger: %w", err)
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
-	replaced = true
-	if afterReplace != nil {
-		if err := afterReplace(newSize); err != nil {
-			return result, fmt.Errorf("usage: update rollup after prune: %w", err)
+
+	ledgerBackup, err := backupExistingFile(logPath)
+	if err != nil {
+		return result, fmt.Errorf("usage: backup ledger before prune: %w", err)
+	}
+	archiveBackup, err := backupExistingFile(archivePath)
+	if err != nil {
+		if ledgerBackup != "" {
+			_ = os.Remove(ledgerBackup)
+		}
+		return result, fmt.Errorf("usage: backup prune archive: %w", err)
+	}
+	cleanupBackups := func() {
+		if ledgerBackup != "" {
+			_ = os.Remove(ledgerBackup)
+			ledgerBackup = ""
+		}
+		if archiveBackup != "" {
+			_ = os.Remove(archiveBackup)
+			archiveBackup = ""
 		}
 	}
+	ledgerPublished := false
+	archivePublished := false
+	rollback := func() error {
+		var firstErr error
+		if ledgerPublished && ledgerBackup != "" {
+			if err := s.renameFile(ledgerBackup, logPath); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else {
+				ledgerBackup = ""
+				ledgerPublished = false
+			}
+		}
+		if archivePublished {
+			if archiveBackup != "" {
+				if err := s.renameFile(archiveBackup, archivePath); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else {
+					archiveBackup = ""
+					archivePublished = false
+				}
+			} else {
+				if err := os.Remove(archivePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else {
+					archivePublished = false
+				}
+			}
+		}
+		return firstErr
+	}
+
+	if err := ctx.Err(); err != nil {
+		cleanupBackups()
+		return result, err
+	}
+	if err := s.renameFile(archiveTemp, archivePath); err != nil {
+		cleanupBackups()
+		return result, fmt.Errorf("usage: replace prune archive: %w", err)
+	}
+	archiveTemp = ""
+	archivePublished = true
+	if err := s.renameFile(tempName, logPath); err != nil {
+		rollbackErr := rollback()
+		if rollbackErr == nil {
+			cleanupBackups()
+			return result, fmt.Errorf("usage: replace ledger: %w", err)
+		}
+		return result, fmt.Errorf("usage: replace ledger: %w (rollback failed: %v)", err, rollbackErr)
+	}
+	replaced = true
+	ledgerPublished = true
+	if err := s.runPruneStage("after_rename"); err != nil {
+		rollbackErr := rollback()
+		if rollbackErr == nil {
+			cleanupBackups()
+			return result, err
+		}
+		return result, fmt.Errorf("usage: post-rename hook: %w (rollback failed: %v)", err, rollbackErr)
+	}
+	if afterReplace != nil {
+		if err := afterReplace(newSize); err != nil {
+			rollbackErr := rollback()
+			if rollbackErr == nil {
+				cleanupBackups()
+				return result, fmt.Errorf("usage: update rollup after prune: %w", err)
+			}
+			return result, fmt.Errorf("usage: update rollup after prune: %w (rollback failed: %v)", err, rollbackErr)
+		}
+	}
+	cleanupBackups()
 
 	finished := time.Now()
 	result.Skipped = false
@@ -504,7 +617,21 @@ func addPruneAggregate(aggregates map[pruneAggregateKey]*pruneAggregate, row Row
 	aggregate.credit += number(row, "credit")
 }
 
-func appendPrunedArchive(path string, aggregates map[pruneAggregateKey]*pruneAggregate) error {
+func (s *Store) runPruneStage(stage string) error {
+	if s != nil && s.pruneStage != nil {
+		return s.pruneStage(stage)
+	}
+	return nil
+}
+
+func (s *Store) renameFile(oldPath, newPath string) error {
+	if s != nil && s.pruneRename != nil {
+		return s.pruneRename(oldPath, newPath)
+	}
+	return os.Rename(oldPath, newPath)
+}
+
+func sortedPruneAggregateKeys(aggregates map[pruneAggregateKey]*pruneAggregate) []pruneAggregateKey {
 	keys := make([]pruneAggregateKey, 0, len(aggregates))
 	for key := range aggregates {
 		keys = append(keys, key)
@@ -525,15 +652,69 @@ func appendPrunedArchive(path string, aggregates map[pruneAggregateKey]*pruneAgg
 		}
 		return left.key < right.key
 	})
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
+	return keys
+}
+
+// buildPrunedArchiveTemp builds the complete next archive (existing members
+// plus one new gzip member) in a temp file. The live archive is only replaced
+// after this succeeds and the ledger rename is about to be committed.
+func (s *Store) buildPrunedArchiveTemp(archivePath string, aggregates map[pruneAggregateKey]*pruneAggregate) (string, error) {
+	mode := os.FileMode(0o644)
+	var existing *os.File
+	info, err := os.Stat(archivePath)
+	if err == nil {
+		if info.IsDir() {
+			return "", fmt.Errorf("%s is a directory", archivePath)
+		}
+		mode = info.Mode().Perm()
+		existing, err = os.Open(archivePath)
+		if err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
-	gz := gzip.NewWriter(file)
+	dir := filepath.Dir(archivePath)
+	temp, err := os.CreateTemp(dir, ".usage-prune-archive-*")
+	if err != nil {
+		if existing != nil {
+			_ = existing.Close()
+		}
+		return "", err
+	}
+	tempName := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}
+	if err := temp.Chmod(mode); err != nil {
+		if existing != nil {
+			_ = existing.Close()
+		}
+		cleanup()
+		return "", err
+	}
+	if existing != nil {
+		_, copyErr := io.Copy(temp, existing)
+		closeErr := existing.Close()
+		if copyErr != nil {
+			cleanup()
+			return "", copyErr
+		}
+		if closeErr != nil {
+			cleanup()
+			return "", closeErr
+		}
+	}
+	if err := s.runPruneStage("archive_write"); err != nil {
+		cleanup()
+		return "", err
+	}
+	gz := gzip.NewWriter(temp)
 	encoder := json.NewEncoder(gz)
 	encoder.SetEscapeHTML(false)
 	var writeErr error
-	for _, key := range keys {
+	for _, key := range sortedPruneAggregateKeys(aggregates) {
 		aggregate := aggregates[key]
 		record := pruneAggregateRecord{
 			HourStart:        aggregate.hourStart,
@@ -558,16 +739,80 @@ func appendPrunedArchive(path string, aggregates map[pruneAggregateKey]*pruneAgg
 		}
 	}
 	closeGzipErr := gz.Close()
-	syncErr := file.Sync()
-	closeFileErr := file.Close()
+	syncErr := temp.Sync()
+	closeTempErr := temp.Close()
 	if writeErr != nil {
-		return writeErr
+		_ = os.Remove(tempName)
+		return "", writeErr
 	}
 	if closeGzipErr != nil {
-		return closeGzipErr
+		_ = os.Remove(tempName)
+		return "", closeGzipErr
 	}
 	if syncErr != nil {
-		return syncErr
+		_ = os.Remove(tempName)
+		return "", syncErr
 	}
-	return closeFileErr
+	if closeTempErr != nil {
+		_ = os.Remove(tempName)
+		return "", closeTempErr
+	}
+	return tempName, nil
+}
+
+// backupExistingFile keeps the old inode alive (hard link, copy fallback) so
+// the ledger/archive can be rolled back if the post-rename rollup re-anchor
+// fails. A missing file returns "" with no error.
+func backupExistingFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%s is a directory", path)
+	}
+	dir := filepath.Dir(path)
+	placeholder, err := os.CreateTemp(dir, ".usage-prune-backup-*")
+	if err != nil {
+		return "", err
+	}
+	name := placeholder.Name()
+	if err := placeholder.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := os.Remove(name); err != nil {
+		return "", err
+	}
+	if err := os.Link(path, name); err == nil {
+		return name, nil
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return "", err
+	}
+	_, copyErr := io.Copy(dst, src)
+	syncErr := dst.Sync()
+	closeErr := dst.Close()
+	if copyErr != nil {
+		_ = os.Remove(name)
+		return "", copyErr
+	}
+	if syncErr != nil {
+		_ = os.Remove(name)
+		return "", syncErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(name)
+		return "", closeErr
+	}
+	return name, nil
 }
