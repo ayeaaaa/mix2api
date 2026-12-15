@@ -133,10 +133,11 @@ func (p *Provider) tokenRefreshBudget() time.Duration {
 }
 
 const (
-	// token500RefreshDelay and token500RefreshDedup mirror v1's delayed
-	// follow-up OAuth refresh after a business-code-less HTTP 500.
+	// token500RefreshDelay and token500RefreshDedup implement the brief's
+	// delayed follow-up OAuth refresh after a business-code-less HTTP 500:
+	// schedule one refresh per account and dedupe repeats for 60 seconds.
 	token500RefreshDelay = 60 * time.Second
-	token500RefreshDedup = 5 * time.Minute
+	token500RefreshDedup = 60 * time.Second
 )
 
 // tokenAccountRefreshRevoked reports whether this credential is already known
@@ -155,22 +156,31 @@ func tokenAccountRefreshRevoked(auth Auth) bool {
 	return false
 }
 
+// tokenAccount500RefreshEligible is the shared eligibility check for both
+// scheduling and the timer callback: a refreshable OAuth credential that is
+// still present, not API-key backed, has a refresh token, and is not revoked.
+func tokenAccount500RefreshEligible(snapshot tokenAccountSnapshot) bool {
+	return strings.TrimSpace(snapshot.auth.UID) != "" &&
+		!snapshot.removed &&
+		!tokenAuthIsAPIKey(snapshot.auth) &&
+		!tokenAccountRefreshRevoked(snapshot.auth) &&
+		strings.TrimSpace(snapshot.auth.RefreshToken) != ""
+}
+
 // schedule500TokenRefresh schedules one background OAuth refresh 60 seconds
 // after a business-code-less HTTP 500. Scheduling is deduped per account for
-// five minutes and skipped for API keys, missing refresh tokens, and revoked
-// accounts. The returned bool reports whether a new timer was scheduled.
+// 60 seconds and skipped for API keys, missing refresh tokens, revoked
+// accounts, and removed accounts. The returned bool reports whether a new
+// timer was scheduled.
 func (p *Provider) schedule500TokenRefresh(account *Account) bool {
 	if p == nil || account == nil {
 		return false
 	}
 	snapshot := tokenAccountSnapshotOf(account)
-	uid := strings.TrimSpace(snapshot.auth.UID)
-	if uid == "" || snapshot.removed ||
-		tokenAuthIsAPIKey(snapshot.auth) ||
-		tokenAccountRefreshRevoked(snapshot.auth) ||
-		strings.TrimSpace(snapshot.auth.RefreshToken) == "" {
+	if !tokenAccount500RefreshEligible(snapshot) {
 		return false
 	}
+	uid := strings.TrimSpace(snapshot.auth.UID)
 	now := p.tokenNowTime()
 	p.token500Mu.Lock()
 	if p.token500Pending == nil {
@@ -190,13 +200,24 @@ func (p *Provider) schedule500TokenRefresh(account *Account) bool {
 		}
 	}
 	after(token500RefreshDelay, func() {
-		p.run500TokenRefresh(account)
+		p.run500TokenRefresh(account, snapshot)
 	})
 	return true
 }
 
-func (p *Provider) run500TokenRefresh(account *Account) {
+func (p *Provider) run500TokenRefresh(account *Account, scheduled tokenAccountSnapshot) {
 	if p == nil || account == nil {
+		return
+	}
+	current := tokenAccountSnapshotOf(account)
+	if !tokenAccount500RefreshEligible(current) {
+		return
+	}
+	// If the credential was replaced/re-imported while the timer was pending,
+	// leave the new credential alone instead of spending its refresh token.
+	if strings.TrimSpace(current.auth.UID) != strings.TrimSpace(scheduled.auth.UID) ||
+		current.auth.AccessToken != scheduled.auth.AccessToken ||
+		strings.TrimSpace(current.auth.RefreshToken) != strings.TrimSpace(scheduled.auth.RefreshToken) {
 		return
 	}
 	refreshed, _ := p.ensureToken(context.Background(), account, tokenRefreshForced)

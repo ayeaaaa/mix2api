@@ -156,16 +156,89 @@ func TestSchedule500TokenRefreshDedupWindow(t *testing.T) {
 	if got := len(*calls); got != 1 {
 		t.Fatalf("scheduled callbacks = %d, want 1", got)
 	}
-	now = now.Add(4*time.Minute + 59*time.Second)
+	now = now.Add(59 * time.Second)
 	if provider.schedule500TokenRefresh(account) {
-		t.Fatal("schedule before 5 minutes was accepted")
+		t.Fatal("schedule before 60 seconds was accepted")
 	}
-	now = now.Add(2 * time.Second)
+	now = now.Add(1 * time.Second)
 	if !provider.schedule500TokenRefresh(account) {
-		t.Fatal("schedule after 5 minutes was skipped")
+		t.Fatal("schedule after 60 seconds was skipped")
 	}
 	if got := len(*calls); got != 2 {
 		t.Fatalf("scheduled callbacks after window = %d, want 2", got)
+	}
+}
+
+func TestSchedule500TokenRefreshRechecksEligibilityAtCallback(t *testing.T) {
+	now := fixedTokenNow()
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, provider *Provider, pool *Pool, account *Account)
+	}{
+		{
+			name: "revoked during delay",
+			mutate: func(t *testing.T, provider *Provider, pool *Pool, account *Account) {
+				account.mu.Lock()
+				account.Auth.LastAuthError = "workbuddy: token refresh rejected (refresh token revoked / invalid_grant); sign in again"
+				account.mu.Unlock()
+			},
+		},
+		{
+			name: "removed during delay",
+			mutate: func(t *testing.T, provider *Provider, pool *Pool, account *Account) {
+				if err := pool.Remove(account.UID()); err != nil {
+					t.Fatalf("Remove: %v", err)
+				}
+			},
+		},
+		{
+			name: "refresh token cleared during delay",
+			mutate: func(t *testing.T, provider *Provider, pool *Pool, account *Account) {
+				account.mu.Lock()
+				account.Auth.RefreshToken = ""
+				account.mu.Unlock()
+			},
+		},
+		{
+			name: "credential replaced during delay",
+			mutate: func(t *testing.T, provider *Provider, pool *Pool, account *Account) {
+				account.mu.Lock()
+				account.Auth.AccessToken = "replaced-access"
+				account.Auth.RefreshToken = "replaced-refresh"
+				account.mu.Unlock()
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &tokenTestFake{body: tokenSuccessBody("refreshed-access", "refreshed-refresh", now.Add(time.Hour))}
+			provider, pool, _, _ := newTokenTestProvider(t, realmIntl, now, fake,
+				tokenTestAccountSpec{UID: "delayed-500", Fields: map[string]any{
+					"product":   productDesktop,
+					"expiresAt": now.Add(4 * time.Hour).Unix(),
+				}},
+			)
+			calls := install500ScheduleHook(provider)
+			account := pool.Get("delayed-500")
+			if !provider.schedule500TokenRefresh(account) {
+				t.Fatal("schedule was skipped")
+			}
+			if got := len(*calls); got != 1 {
+				t.Fatalf("scheduled callbacks = %d, want 1", got)
+			}
+			tc.mutate(t, provider, pool, account)
+			(*calls)[0].fn()
+			if got := len(fake.snapshot()); got != 0 {
+				t.Fatalf("callback refreshed an ineligible account: %d calls", got)
+			}
+			account.mu.RLock()
+			access := account.Auth.AccessToken
+			refresh := account.Auth.RefreshToken
+			account.mu.RUnlock()
+			if strings.Contains(access, "refreshed") || strings.Contains(refresh, "refreshed") {
+				t.Fatalf("callback applied a refresh: %q/%q", access, refresh)
+			}
+		})
 	}
 }
 
