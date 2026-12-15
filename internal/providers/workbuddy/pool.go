@@ -1600,13 +1600,18 @@ func (p *Pool) NoteSuccess(a *Account, model ...string) error {
 		uid = strings.TrimSpace(a.State.UID)
 	}
 	_, hadRestriction := a.Auth.Extra["restrictedUntil"]
+	hadAuthError := strings.TrimSpace(a.Auth.LastAuthError) != "" || a.Auth.LastAuthErrorAt != 0
 	delete(a.Auth.Extra, "restrictedUntil")
+	a.Auth.LastAuthError = ""
+	a.Auth.LastAuthErrorAt = 0
 	a.mu.Unlock()
-	if !hadRestriction || uid == "" || a.pool == nil {
+	if (!hadRestriction && !hadAuthError) || uid == "" || a.pool == nil {
 		return nil
 	}
 	err := p.mutateAccount(uid, func(account *Account) {
 		delete(account.Auth.Extra, "restrictedUntil")
+		account.Auth.LastAuthError = ""
+		account.Auth.LastAuthErrorAt = 0
 	})
 	if errors.Is(err, ErrAccountNotFound) {
 		return nil
@@ -1635,8 +1640,25 @@ func (p *Pool) NoteSearchSuccess(a *Account) error {
 		a.State.DisabledBy = ""
 		a.State.Reason = ""
 	}
+	uid := strings.TrimSpace(a.Auth.UID)
+	if uid == "" {
+		uid = strings.TrimSpace(a.State.UID)
+	}
+	hadAuthError := strings.TrimSpace(a.Auth.LastAuthError) != "" || a.Auth.LastAuthErrorAt != 0
+	a.Auth.LastAuthError = ""
+	a.Auth.LastAuthErrorAt = 0
 	a.mu.Unlock()
-	return nil
+	if !hadAuthError || uid == "" || a.pool == nil {
+		return nil
+	}
+	err := p.mutateAccount(uid, func(account *Account) {
+		account.Auth.LastAuthError = ""
+		account.Auth.LastAuthErrorAt = 0
+	})
+	if errors.Is(err, ErrAccountNotFound) {
+		return nil
+	}
+	return err
 }
 
 // AdmissionWait explains why Pick found no candidate and, when the reason is a

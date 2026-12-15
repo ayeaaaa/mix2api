@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 )
 
 const (
@@ -165,13 +167,65 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		result, err := p.runCheckin(ctx, account, taskTriggerScheduler, beforeUpstream)
+		result, err := p.runScheduledCheckin(ctx, account, taskTriggerScheduler, beforeUpstream)
 		if err != nil {
 			return results, err
 		}
 		results = append(results, result)
 	}
 	return results, nil
+}
+
+const (
+	checkinTransientBackoffMin = 5 * time.Second
+	checkinTransientBackoffMax = 10 * time.Second
+)
+
+// runScheduledCheckin performs one scheduled/batch check-in and retries once
+// after a sampled 5-10s backoff when the upstream answer is transient. The
+// inter-account pacing hook is only used for the first attempt so the retry is
+// separated solely by the transient backoff.
+func (p *Provider) runScheduledCheckin(
+	ctx context.Context,
+	account *Account,
+	trigger string,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
+	result, err := p.runCheckin(ctx, account, trigger, beforeUpstream...)
+	if err != nil {
+		return result, err
+	}
+	if result.OK || !isTransientCheckinResult(result) {
+		return result, nil
+	}
+	pacer := p.newCheckinPacer()
+	if err := pacer.Pause(ctx, checkinpacing.DelayRange{
+		Min: float64(checkinTransientBackoffMin / time.Second),
+		Max: float64(checkinTransientBackoffMax / time.Second),
+	}); err != nil {
+		return result, err
+	}
+	return p.runCheckin(ctx, account, trigger)
+}
+
+func isTransientCheckinResult(result CheckinResult) bool {
+	if result.OK {
+		return false
+	}
+	text := strings.ToLower(result.Error + "\n" + result.Msg)
+	for _, marker := range []string{
+		"请求处理中",
+		"稍后重试",
+		"temporary failure",
+		"http 429",
+		"timeout",
+		"超时",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Provider) runCheckin(

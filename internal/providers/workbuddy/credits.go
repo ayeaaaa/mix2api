@@ -1055,6 +1055,7 @@ func (s *creditsSession) postJSON(ctx context.Context, endpoint string, body []b
 		s.refreshed = true
 		if !s.state.canRefresh {
 			s.account.SetTokenExpired(true)
+			s.provider.recordAccountAuthError(s.account, "workbuddy: credit request unauthorized (HTTP 401)")
 			return status, payload, errCreditAuth
 		}
 		// A 401 is authoritative: the local expiry may still be in the future
@@ -1071,6 +1072,7 @@ func (s *creditsSession) postJSON(ctx context.Context, endpoint string, body []b
 	}
 	if status == http.StatusUnauthorized {
 		s.account.SetTokenExpired(true)
+		s.provider.recordAccountAuthError(s.account, "workbuddy: credit request unauthorized (HTTP 401)")
 		return status, payload, errCreditAuth
 	}
 	return status, payload, nil

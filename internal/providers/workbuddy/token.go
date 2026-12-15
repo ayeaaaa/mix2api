@@ -324,7 +324,7 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 	refreshToken := strings.TrimSpace(auth.RefreshToken)
 	if refreshToken == "" {
 		message := tokenTerminalMessage(auth.UID, "no refresh token; sign in again")
-		if p.noteTokenTerminal(a, snapshot, message) {
+		if p.noteTokenTerminal(a, snapshot, message, false) {
 			return false, errors.New(message)
 		}
 		return false, nil
@@ -355,21 +355,42 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 
 	response, err := p.transport.Do(requestCtx, request, strings.TrimSpace(auth.ProxyURL))
 	if err != nil {
+		if isRefreshRevokedError(err.Error()) {
+			message := tokenTerminalMessage(auth.UID,
+				"token refresh rejected (refresh token revoked / invalid_grant); sign in again")
+			if p.noteTokenTerminal(a, snapshot, message, true) {
+				return false, errors.New(message)
+			}
+			return false, nil
+		}
 		return p.noteTokenTransient(a, snapshot, err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		drainTokenResponse(response.Body)
-		message := tokenTerminalMessage(auth.UID,
-			fmt.Sprintf("token refresh rejected (HTTP %d); sign in again", response.StatusCode))
-		if p.noteTokenTerminal(a, snapshot, message) {
+		body := readTokenResponseBody(response.Body)
+		revoked := isRefreshRevokedError(body)
+		detail := fmt.Sprintf("token refresh rejected (HTTP %d); sign in again", response.StatusCode)
+		if revoked {
+			detail = fmt.Sprintf("token refresh rejected (HTTP %d: refresh token revoked / invalid_grant); sign in again", response.StatusCode)
+		}
+		message := tokenTerminalMessage(auth.UID, detail)
+		recordAuthError := response.StatusCode == http.StatusUnauthorized || revoked
+		if p.noteTokenTerminal(a, snapshot, message, recordAuthError) {
 			return false, errors.New(message)
 		}
 		return false, nil
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		drainTokenResponse(response.Body)
+		body := readTokenResponseBody(response.Body)
+		if isRefreshRevokedError(body) {
+			message := tokenTerminalMessage(auth.UID,
+				"token refresh rejected (refresh token revoked / invalid_grant); sign in again")
+			if p.noteTokenTerminal(a, snapshot, message, true) {
+				return false, errors.New(message)
+			}
+			return false, nil
+		}
 		return p.noteTokenTransient(a, snapshot,
 			fmt.Errorf("token refresh HTTP %d", response.StatusCode))
 	}
@@ -389,9 +410,13 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 	data := tokenRefreshData(payload)
 	accessToken := strings.TrimSpace(decodeAuthString(data["accessToken"]))
 	if accessToken == "" {
-		message := tokenTerminalMessage(auth.UID,
-			"token refresh returned no access token; sign in again")
-		if p.noteTokenTerminal(a, snapshot, message) {
+		revoked := isRefreshRevokedError(string(raw))
+		detail := "token refresh returned no access token; sign in again"
+		if revoked {
+			detail = "token refresh rejected (refresh token revoked / invalid_grant); sign in again"
+		}
+		message := tokenTerminalMessage(auth.UID, detail)
+		if p.noteTokenTerminal(a, snapshot, message, revoked) {
 			return false, errors.New(message)
 		}
 		return false, nil
@@ -419,6 +444,33 @@ func drainTokenResponse(body io.Reader) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxAuthBody))
+}
+
+// readTokenResponseBody consumes a bounded non-2xx body for revoked-token
+// classification. Its text is never surfaced or logged.
+func readTokenResponseBody(body io.Reader) string {
+	if body == nil {
+		return ""
+	}
+	raw, _ := io.ReadAll(io.LimitReader(body, maxAuthBody))
+	return string(raw)
+}
+
+// isRefreshRevokedError mirrors v1's is_refresh_revoked_error: only a confirmed
+// revoked/invalid refresh grant is terminal, not an arbitrary 400 response.
+func isRefreshRevokedError(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	if strings.Contains(low, "invalid_grant") ||
+		strings.Contains(low, "refresh_token_revoked") ||
+		strings.Contains(low, "refresh token revoked") ||
+		strings.Contains(low, "token has been revoked") {
+		return true
+	}
+	return strings.Contains(low, "revoked") &&
+		(strings.Contains(low, "refresh") || strings.Contains(low, "grant") || strings.Contains(low, "token"))
 }
 
 // tokenRefreshData accepts the one- and two-level data envelopes used by the
@@ -495,6 +547,8 @@ func (p *Provider) applyRefreshedToken(
 	if !expiry.IsZero() {
 		a.Auth.ExpiresAt = expiry
 	}
+	a.Auth.LastAuthError = ""
+	a.Auth.LastAuthErrorAt = 0
 	a.tokenExpired = false
 	a.State.LastError = ""
 	a.State.LastErrorAt = time.Time{}
@@ -549,26 +603,58 @@ func (p *Provider) persistRefreshedToken(a *Account) error {
 // still installed, so a concurrent re-import is never disabled by a stale 401.
 // It marks the runtime token expired and last error, and auto-disables the
 // account unless the operator already disabled it. Auth.Enabled and task
-// participation are never changed here.
-func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, message string) bool {
+// participation are never changed here. Confirmed auth failures (HTTP 401 or a
+// revoked refresh token) also persist lastAuthError/lastAuthErrorAt.
+func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, message string, recordAuthError bool) bool {
 	if a == nil {
 		return false
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if !tokenCredentialsCurrentLocked(a, snapshot) {
+		a.mu.Unlock()
 		return false
 	}
 	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	now := p.tokenNowTime()
 	a.tokenExpired = true
 	a.State.LastError = message
-	a.State.LastErrorAt = p.tokenNowTime()
+	a.State.LastErrorAt = now
+	if recordAuthError {
+		a.Auth.LastAuthError = message
+		a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	}
 	if !a.State.ManualDisabled && !tokenAuthIsAPIKey(a.Auth) {
 		a.State.Disabled = true
 		a.State.Reason = message
 		a.State.DisabledBy = "auth"
 	}
+	a.mu.Unlock()
+	if recordAuthError {
+		// Best effort, matching v1: the terminal auth state must still be
+		// reported even if the credential file cannot be written.
+		_ = p.persistRefreshedToken(a)
+	}
 	return true
+}
+
+// recordAccountAuthError persists a confirmed HTTP 401/revoked-auth diagnostic
+// without changing runtime error/cooldown state. It is best effort so callers
+// can preserve their existing error response shape.
+func (p *Provider) recordAccountAuthError(a *Account, message string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.removed {
+		a.mu.Unlock()
+		return
+	}
+	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	now := p.tokenNowTime()
+	a.Auth.LastAuthError = message
+	a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	a.mu.Unlock()
+	_ = p.persistRefreshedToken(a)
 }
 
 // noteTokenTransient records a network/upstream failure without replacing the

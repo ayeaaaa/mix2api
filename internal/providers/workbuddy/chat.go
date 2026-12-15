@@ -453,6 +453,9 @@ func (p *Provider) openChatDepth(
 				return nil, apiErr
 			case KindAuth:
 				if apiErr.Terminal {
+					if apiErr.Status == http.StatusUnauthorized {
+						p.recordAccountAuthError(account, apiErr.SafeMessage())
+					}
 					_ = pool.NoteError(account, apiErr.SafeMessage(), false, true)
 				} else {
 					_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)

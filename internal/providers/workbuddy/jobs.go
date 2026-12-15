@@ -534,7 +534,7 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 				continue
 			}
 			checkin, err := safeJobCall(func() (CheckinResult, error) {
-				return provider.runCheckin(ctx, account, taskTriggerScheduler, beforeCheckinUpstream)
+				return provider.runScheduledCheckin(ctx, account, taskTriggerScheduler, beforeCheckinUpstream)
 			})
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
