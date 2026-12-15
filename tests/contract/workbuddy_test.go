@@ -352,7 +352,7 @@ func (f *workbuddyContractUpstream) ServeHTTP(w http.ResponseWriter, r *http.Req
 			"data": map[string]any{
 				"agents": map[string]any{
 					"cli": map[string]any{"models": []any{
-						workbuddyContractModel, "hy3", "deepseek-v4.1-flash", "glm-5.3", "remote-only-contract",
+						workbuddyContractModel, "deepseek-v4.1-flash", "glm-5.3", "remote-only-contract",
 					}},
 				},
 				"models": []any{

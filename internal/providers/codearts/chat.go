@@ -264,8 +264,9 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 
 		lastErr = attemptErr
 		switch apiErr.Kind {
-		case KindBadRequest:
-			// A rejected request is never retried on another account.
+		case KindBadRequest, KindContentBlocked:
+			// A rejected request or terminal moderation block is never retried
+			// on another account and never cools or strikes the account.
 			p.pool.Release(account)
 			return nil, attemptErr
 		case KindCreditExhausted:
@@ -765,6 +766,11 @@ func otSessionEnabled() bool {
 }
 
 func classifyChatHTTP(status int, raw []byte, auth Auth) *APIError {
+	if status == http.StatusBadRequest || status == http.StatusForbidden {
+		if moderationCodeFromRaw(raw) {
+			return newContentBlockedError(auth)
+		}
+	}
 	message := chatErrorText(raw)
 	if strings.TrimSpace(message) == "" {
 		message = fmt.Sprintf("CodeArts 返回 HTTP %d", status)

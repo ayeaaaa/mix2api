@@ -85,6 +85,11 @@ type APIError struct {
 	// Code overrides the numeric HTTP status in the v1 error envelope. It is
 	// used for the string code "pool_busy"; empty keeps the status.
 	Code string
+
+	// Upstream500NoCode marks an HTTP 500 whose body carried no business code.
+	// It rotates like any transient upstream failure but must not charge the
+	// account or cool it; the caller schedules a delayed OAuth refresh.
+	Upstream500NoCode bool
 }
 
 func (e *APIError) Error() string {

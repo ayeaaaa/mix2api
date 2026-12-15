@@ -123,8 +123,8 @@ func (s *CodeArtsStream) preflight() error {
 		if embeddedErr := embeddedChatError(data, s.currentAuth()); embeddedErr != nil {
 			// A role-only chunk can precede a model rejection. Keep that
 			// chunk queued and inspect the next event, but surface a model-ID
-			// error immediately so the caller can retry the alternate spelling.
-			if !sawRole || isCodeArtsModelIDError(embeddedErr) {
+			// error or terminal moderation block immediately.
+			if !sawRole || isCodeArtsModelIDError(embeddedErr) || isCodeArtsContentBlocked(embeddedErr) {
 				return embeddedErr
 			}
 			s.pending = data
@@ -484,6 +484,13 @@ func (s *CodeArtsStream) readData() ([]byte, error) {
 					}
 					return []byte(data), nil
 				}
+			} else if strings.HasPrefix(trimmed, "{") {
+				// A non-SSE JSON body can carry the same embedded business
+				// error as a data frame (for example moderation 81011).
+				if err != nil {
+					s.eof = true
+				}
+				return []byte(trimmed), nil
 			}
 		}
 		if err != nil {
@@ -614,6 +621,9 @@ func embeddedChatErrorAt(data []byte, auth Auth, inStream bool) *APIError {
 	decoder.UseNumber()
 	if err := decoder.Decode(&payload); err != nil || payload == nil {
 		return nil
+	}
+	if moderationCodeFromPayload(payload) {
+		return newContentBlockedError(auth)
 	}
 
 	errorValue := payload["error"]

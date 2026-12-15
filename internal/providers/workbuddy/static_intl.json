@@ -229,6 +229,132 @@
     "vendor": "e"
   },
   {
+    "id": "hy4std",
+    "name": "Hy4 Std",
+    "descriptionEn": "Hunyuan's thinking model with enhanced reasoning capabilities",
+    "descriptionZh": "混元思考模型，具有增强的推理能力",
+    "credits": "",
+    "maxInputTokens": 1000000,
+    "maxOutputTokens": 64000,
+    "maxAllowedSize": 1000000,
+    "contextWindow": {
+      "defaultLength": 300000,
+      "supportedLengths": [
+        300000,
+        1000000
+      ]
+    },
+    "supportsImages": true,
+    "supportsToolCall": true,
+    "supportsReasoning": true,
+    "onlyReasoning": true,
+    "reasoning": {
+      "canDisableThinking": false,
+      "defaultEffort": "high",
+      "summary": "auto",
+      "supportedEfforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "relatedModels": {
+      "lite": "hy4std",
+      "reasoning": "hy4std"
+    },
+    "temperature": 0.9,
+    "top_p": 1,
+    "vendor": "j",
+    "tags": [
+      "craft"
+    ],
+    "disabledMultimodal": false
+  },
+  {
+    "id": "hy4flash",
+    "name": "Hy4 Flash",
+    "descriptionEn": "Fast responses for simple tasks",
+    "descriptionZh": "响应快，适合简单任务",
+    "credits": "",
+    "maxInputTokens": 1000000,
+    "maxOutputTokens": 64000,
+    "maxAllowedSize": 1000000,
+    "contextWindow": {
+      "defaultLength": 300000,
+      "supportedLengths": [
+        300000,
+        1000000
+      ]
+    },
+    "supportsImages": true,
+    "supportsToolCall": true,
+    "supportsReasoning": true,
+    "onlyReasoning": true,
+    "reasoning": {
+      "canDisableThinking": false,
+      "defaultEffort": "high",
+      "summary": "auto",
+      "supportedEfforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "relatedModels": {
+      "lite": "hy4flash",
+      "reasoning": "hy4flash"
+    },
+    "temperature": 0.9,
+    "top_p": 1,
+    "vendor": "j",
+    "tags": [
+      "craft"
+    ],
+    "disabledMultimodal": false
+  },
+  {
+    "id": "hy4flash-free",
+    "name": "Hy4 Flash Free",
+    "descriptionEn": "Free fast model for everyday tasks",
+    "descriptionZh": "免费快速模型，适合日常使用",
+    "credits": "x0.00",
+    "maxInputTokens": 1000000,
+    "maxOutputTokens": 64000,
+    "maxAllowedSize": 1000000,
+    "contextWindow": {
+      "defaultLength": 300000,
+      "supportedLengths": [
+        300000,
+        1000000
+      ]
+    },
+    "supportsImages": true,
+    "supportsToolCall": true,
+    "supportsReasoning": true,
+    "onlyReasoning": true,
+    "reasoning": {
+      "canDisableThinking": false,
+      "defaultEffort": "high",
+      "summary": "auto",
+      "supportedEfforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "relatedModels": {
+      "lite": "hy4flash-free",
+      "reasoning": "hy4flash-free"
+    },
+    "temperature": 0.9,
+    "top_p": 1,
+    "vendor": "j",
+    "tags": [
+      "craft"
+    ],
+    "disabledMultimodal": false
+  },
+  {
     "id": "hy4-preview",
     "name": "Hy4 Preview",
     "descriptionEn": "Hunyuan's thinking model with enhanced reasoning capabilities",
@@ -259,40 +385,6 @@
     "temperature": 0.9,
     "top_p": 1,
     "vendor": "j",
-    "disabledMultimodal": false
-  },
-  {
-    "id": "hy3",
-    "name": "Hy3",
-    "descriptionEn": "Hunyuan's thinking model with enhanced reasoning capabilities",
-    "descriptionZh": "混元思考模型，具有增强的推理能力",
-    "credits": "x0.00",
-    "maxInputTokens": 192000,
-    "maxOutputTokens": 64000,
-    "maxAllowedSize": 192000,
-    "supportsImages": true,
-    "supportsToolCall": true,
-    "supportsReasoning": true,
-    "onlyReasoning": true,
-    "reasoning": {
-      "canDisableThinking": false,
-      "defaultEffort": "high",
-      "summary": "auto",
-      "supportedEfforts": [
-        "low",
-        "high"
-      ]
-    },
-    "relatedModels": {
-      "lite": "hy3",
-      "reasoning": "hy3"
-    },
-    "temperature": 0.9,
-    "top_p": 1,
-    "vendor": "j",
-    "tags": [
-      "craft"
-    ],
     "disabledMultimodal": false
   },
   {
@@ -392,6 +484,47 @@
     "tags": []
   },
   {
+    "id": "glm-5.4",
+    "name": "GLM-5.4",
+    "descriptionEn": "Great for daily use",
+    "descriptionZh": "能力均衡，适合日常使用",
+    "credits": "",
+    "maxInputTokens": 1000000,
+    "maxOutputTokens": 48000,
+    "maxAllowedSize": 1000000,
+    "contextWindow": {
+      "defaultLength": 300000,
+      "supportedLengths": [
+        300000,
+        1000000
+      ]
+    },
+    "supportsImages": true,
+    "supportsToolCall": true,
+    "supportsReasoning": true,
+    "onlyReasoning": true,
+    "reasoning": {
+      "canDisableThinking": true,
+      "defaultEffort": "high",
+      "summary": "auto",
+      "supportedEfforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    "relatedModels": {
+      "lite": "glm-5.4",
+      "reasoning": "glm-5.4"
+    },
+    "temperature": 1,
+    "vendor": "e",
+    "tags": [
+      "craft"
+    ],
+    "disabledMultimodal": false
+  },
+  {
     "id": "glm-5.3",
     "name": "GLM-5.3",
     "descriptionEn": "Great for daily use",
@@ -423,6 +556,43 @@
     "tags": [
       "craft"
     ]
+  },
+  {
+    "id": "minimax-m4",
+    "name": "MiniMax-M4",
+    "descriptionEn": "Natively multimodal, strong at Office, agentic, and coding tasks, with excellent inference speed.",
+    "descriptionZh": "原生多模态，擅长office、agentic、编程任务，推理速度优异",
+    "credits": "",
+    "maxInputTokens": 1000000,
+    "maxOutputTokens": 128000,
+    "maxAllowedSize": 1000000,
+    "contextWindow": {
+      "defaultLength": 300000,
+      "supportedLengths": [
+        300000,
+        600000,
+        1000000
+      ]
+    },
+    "supportsImages": true,
+    "supportsToolCall": true,
+    "supportsReasoning": true,
+    "onlyReasoning": true,
+    "reasoning": {
+      "canDisableThinking": false,
+      "defaultEffort": "max",
+      "summary": "auto",
+      "supportedEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "temperature": 1,
+    "vendor": "f",
+    "disabledMultimodal": false
   },
   {
     "id": "minimax-m3.1-flash",

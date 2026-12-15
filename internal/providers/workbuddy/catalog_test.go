@@ -55,24 +55,26 @@ func anyStringList(values []string) []any {
 var v1IntlStaticIDs = []string{
 	"default-model", "fast-model", "balanced-model", "primary-model",
 	"deepseek-v4.1-flash", "deepseek-v4.1-flash-sg", "glm-5.3-flash",
-	"gpt-6-astra", "hy4-preview", "hy3", "gpt-5.6-sol", "gpt-5.6-terra",
-	"gpt-5.6-luna", "glm-5.3", "minimax-m3.1-flash", "kimi-k3.1-pro",
+	"gpt-6-astra", "hy4std", "hy4flash", "hy4flash-free", "hy4-preview",
+	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "glm-5.4", "glm-5.3",
+	"minimax-m4", "minimax-m3.1-flash", "kimi-k3.1-pro",
 	"kimi-k3.1-pro-highspeed", "kimi-k3", "grok-4.7", "gemini-3.8-flash",
 	"gpt-6-sol", "gpt-6-luna", "gpt-6.1-sol",
 }
 
 var v1CNStaticIDs = []string{
-	"hy3", "hy3-x", "hy4-preview", "hy4-preview-dev", "hy4-preview-f",
-	"hy4-preview-x", "minimax-m2.5", "glm-5v-turbo", "glm-5.3",
-	"glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5.0-turbo", "glm-4.6v",
-	"kimi-k3-1", "kimi-k2.8-preview", "kimi-k2.7", "kimi-k2.6",
-	"kimi-k2.5", "kimi-k2-thinking", "minimax-m3", "minimax-m2.7",
-	"glm-4.6", "deepseek-v4-flash", "deepseek-v4.1-flash",
-	"deepseek-v4-pro", "deepseek-v3-2-volc", "deepseek-v3-1-volc",
-	"deepseek-v3-1-lkeap", "deepseek-v3-1", "deepseek-v3-0324-lkeap",
-	"deepseek-r1-0528-lkeap", "kimi-k2-instruct-taiji", "default-1.1",
-	"deepseek-r1-0528", "deepseek-v3-0324", "default-1.2",
-	"hunyuan-2.0-instruct", "hunyuan-chat",
+	"hy4-preview", "hy4-preview-dev", "hy4-preview-f", "hy4std", "hy4flash",
+	"hy4flash-free", "hy4-preview-x", "minimax-m2.5", "glm-5v-turbo",
+	"glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-5.1",
+	"glm-5.0-turbo", "glm-4.6v", "kimi-k3-1", "kimi-k2.8-preview",
+	"kimi-k2.7", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "minimax-m4",
+	"minimax-m3", "minimax-m2.7", "glm-4.6", "deepseek-v4-flash",
+	"deepseek-v4.1-flash", "deepseek-v4-pro", "deepseek-v3-2-volc",
+	"deepseek-v3-1-volc", "deepseek-v3-1-lkeap", "deepseek-v3-1",
+	"deepseek-v3-0324-lkeap", "deepseek-r1-0528-lkeap",
+	"kimi-k2-instruct-taiji", "default-1.1", "deepseek-r1-0528",
+	"deepseek-v3-0324", "default-1.2", "hunyuan-2.0-instruct",
+	"hunyuan-chat",
 }
 
 var v1CNLiveIDs = []string{
@@ -244,17 +246,17 @@ func mapInt64(value any) int64 {
 func TestCatalogStaticExtractionRealmSeparation(t *testing.T) {
 	intl := staticCatalogForRealm(realmIntl)
 	cn := staticCatalogForRealm(realmCN)
-	if len(intl) != 23 {
-		t.Fatalf("intl static models = %d, want 23", len(intl))
+	if len(intl) != 27 {
+		t.Fatalf("intl static models = %d, want 27", len(intl))
 	}
-	if len(cn) != 39 {
-		t.Fatalf("cn static models = %d, want 39", len(cn))
+	if len(cn) != 42 {
+		t.Fatalf("cn static models = %d, want 42", len(cn))
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(staticIntlJSON)); got != "830b5a1c6f245fcf99ce2ece6a42ec184e0d3961688354c539e4e1f282cf1d2b" {
-		t.Fatalf("static_intl.json digest = %s, want the v1 extraction", got)
+	if got := fmt.Sprintf("%x", sha256.Sum256(staticIntlJSON)); got != "c3713379d05c4b1e234731dcccd64afe2bd6c814494d0813d4f93bf81f55d866" {
+		t.Fatalf("static_intl.json digest = %s, want the v2.7.3 static extraction", got)
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(staticCNJSON)); got != "094899dad870abb6fcbd18f68394a600f13ddc482a78d5a34f59c923eefdb71d" {
-		t.Fatalf("static_cn.json digest = %s, want the v1 extraction", got)
+	if got := fmt.Sprintf("%x", sha256.Sum256(staticCNJSON)); got != "7bc766ff4f22e008bf253a7924ca90c0d82f5e6d66b3b601b82b99832fa8cd1a" {
+		t.Fatalf("static_cn.json digest = %s, want the v2.7.3 static extraction", got)
 	}
 
 	intlIDs := staticCatalogIDs(realmIntl)
@@ -264,10 +266,18 @@ func TestCatalogStaticExtractionRealmSeparation(t *testing.T) {
 			t.Fatalf("intl static catalog missing %q", id)
 		}
 	}
-	if containsString(intlIDs, "hy3-x") || containsString(intlIDs, "glm-5.2") {
-		t.Fatalf("intl static catalog leaked cn-only ids: %v", intlIDs)
+	if containsString(intlIDs, "hy3") || containsString(intlIDs, "hy3-x") || containsString(intlIDs, "glm-5.2") {
+		t.Fatalf("intl static catalog leaked removed/cn-only ids: %v", intlIDs)
 	}
-	for _, id := range []string{"hy3", "hy3-x", "hy4-preview-f", "glm-5.2", "deepseek-v4-pro"} {
+	if containsString(cnIDs, "hy3") || containsString(cnIDs, "hy3-x") {
+		t.Fatalf("cn static catalog still contains removed hy3 ids: %v", cnIDs)
+	}
+	for _, id := range []string{"hy4std", "hy4flash", "hy4flash-free", "minimax-m4", "glm-5.4"} {
+		if !containsString(intlIDs, id) || !containsString(cnIDs, id) {
+			t.Fatalf("static catalogs missing new model %q: intl=%v cn=%v", id, intlIDs, cnIDs)
+		}
+	}
+	for _, id := range []string{"hy4-preview-f", "glm-5.2", "deepseek-v4-pro"} {
 		if !containsString(cnIDs, id) {
 			t.Fatalf("cn static catalog missing %q", id)
 		}
@@ -295,8 +305,8 @@ func TestCatalogStaticExtractionRealmSeparation(t *testing.T) {
 	if credits, _ := intlMeta["credits"].(string); credits != "x0.11" {
 		t.Fatalf("deepseek credits = %q, want x0.11", credits)
 	}
-	if !creditsIsFree(intlMetaFor(t, realmCN, "hy3")["credits"]) {
-		t.Fatal("cn hy3 should be a free model in the static catalog")
+	if !creditsIsFree(intlMetaFor(t, realmCN, "hy4flash-free")["credits"]) {
+		t.Fatal("cn hy4flash-free should be a free model in the static catalog")
 	}
 }
 
@@ -482,7 +492,7 @@ func catalogEntryIDs(entries []catalogEntry) []string {
 func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 	t.Setenv("WB_IDENTITY_OS", "Linux")
 	provider, pool := providerWithAccount(t, realmIntl)
-	ids := []string{"deepseek-v4.1-flash", "hy3", "glm-5.3-flash", "grok-4.7", "kimi-k3"}
+	ids := []string{"deepseek-v4.1-flash", "hy4flash-free", "glm-5.3-flash", "grok-4.7", "kimi-k3"}
 	meta := map[string]map[string]any{
 		"deepseek-v4.1-flash": {
 			"credits": "x0.11",
@@ -492,14 +502,14 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 			},
 			"relatedModels": map[string]any{"lite": "deepseek-v4.1-flash", "reasoning": "deepseek-v4.1-flash"},
 		},
-		"hy3":           {"credits": "x0.00"},
+		"hy4flash-free": {"credits": "x0.00"},
 		"glm-5.3-flash": {"credits": "x0.08", "supportsImages": true},
 		"grok-4.7":      {"credits": "x1.90", "creditsPeak": "x2.10", "creditsOffpeak": "x1.70", "maxInputTokens": float64(200000), "maxOutputTokens": float64(50000)},
 		"kimi-k3":       {"credits": "x1.62"},
 	}
 	tiers := []any{
 		map[string]any{"requiredUserType": "standard", "modelIds": []any{"glm-5.3"}},
-		map[string]any{"requiredUserType": "personal_free_user", "modelIds": []any{"hy3"}},
+		map[string]any{"requiredUserType": "personal_free_user", "modelIds": []any{"hy4flash-free"}},
 	}
 	payload := catalogPayload(ids, meta, tiers)
 
@@ -601,9 +611,9 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 		t.Fatalf("category = %q, want chat", got)
 	}
 
-	hy3 := catalogModelByID(t, models, "hy3")
-	if got, _ := hy3["free"].(bool); !got {
-		t.Fatal("hy3 should be marked free")
+	hy4free := catalogModelByID(t, models, "hy4flash-free")
+	if got, _ := hy4free["free"].(bool); !got {
+		t.Fatal("hy4flash-free should be marked free")
 	}
 	glm := catalogModelByID(t, models, "glm-5.3-flash")
 	glmCaps, _ := glm["capabilities"].(map[string]any)
@@ -632,23 +642,23 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 	if !requiresPro("glm-5.3", realmIntl) {
 		t.Fatal("modelTiers did not mark glm-5.3 Pro-only")
 	}
-	if requiresPro("hy3", realmIntl) {
+	if requiresPro("hy4flash-free", realmIntl) {
 		t.Fatal("free tier should not require Pro")
 	}
 	pool.mu.RLock()
 	proOnly := pool.proOnly["glm-5.3"]
-	hy3Gated := pool.proOnly["hy3"]
+	hy4freeGated := pool.proOnly["hy4flash-free"]
 	pool.mu.RUnlock()
-	if !proOnly || hy3Gated {
-		t.Fatalf("pool proOnly map not wired: glm-5.3=%v hy3=%v", proOnly, hy3Gated)
+	if !proOnly || hy4freeGated {
+		t.Fatalf("pool proOnly map not wired: glm-5.3=%v hy4flash-free=%v", proOnly, hy4freeGated)
 	}
 	if at, ok := ingestedAt(realmIntl); !ok || at.IsZero() {
 		t.Fatalf("ingestedAt = %v/%v", at, ok)
 	}
-	if !provider.RequiresPro("glm-5.3") || provider.RequiresPro("hy3") {
+	if !provider.RequiresPro("glm-5.3") || provider.RequiresPro("hy4flash-free") {
 		t.Fatal("Provider.RequiresPro does not match the realm tier map")
 	}
-	if !provider.IsFreeModel("hy3") || provider.IsFreeModel("glm-5.3") {
+	if !provider.IsFreeModel("hy4flash-free") || provider.IsFreeModel("glm-5.3") {
 		t.Fatal("Provider.IsFreeModel does not match the current catalogue")
 	}
 	accounts := pool.Accounts()
@@ -809,8 +819,8 @@ func TestCatalogCacheTTLForceLastGoodAndCooldown(t *testing.T) {
 		if shouldFail {
 			return nil, errors.New("upstream unavailable for token-intl")
 		}
-		return catalogHTTPResponse(http.StatusOK, catalogPayload([]string{"hy3"}, map[string]map[string]any{
-			"hy3": {"credits": "x0.00"},
+		return catalogHTTPResponse(http.StatusOK, catalogPayload([]string{"hy4flash-free"}, map[string]map[string]any{
+			"hy4flash-free": {"credits": "x0.00"},
 		}, nil)), nil
 	})
 
@@ -1055,12 +1065,12 @@ func TestCatalogFreeAliasesCapabilitiesAndModelsDevLimits(t *testing.T) {
 	if aliases, _ := kimi["aliases"].([]string); !containsString(aliases, "kimi-k3-1") {
 		t.Fatalf("kimi aliases = %#v", kimi["aliases"])
 	}
-	hy3 := catalogModelByID(t, models, "hy3")
-	if free, _ := hy3["free"].(bool); !free {
-		t.Fatal("hy3 should be free")
+	hy4free := catalogModelByID(t, models, "hy4flash-free")
+	if free, _ := hy4free["free"].(bool); !free {
+		t.Fatal("hy4flash-free should be free")
 	}
 	freeIDs := provider.FreeModelIDs()
-	if !containsString(freeIDs, "hy3") || containsString(freeIDs, "deepseek-v4.1-flash") {
+	if !containsString(freeIDs, "hy4flash-free") || containsString(freeIDs, "deepseek-v4.1-flash") {
 		t.Fatalf("FreeModelIDs = %v", freeIDs)
 	}
 	caps := capabilitiesFor("glm-5.3-flash", realmIntl)

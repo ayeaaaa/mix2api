@@ -122,6 +122,14 @@ type Provider struct {
 	tokenNow      func() time.Time
 	tokenJoinHook func()
 
+	// token500Mu guards token500Pending, the 5-minute dedup table for the
+	// delayed OAuth refresh scheduled after a business-code-less HTTP 500.
+	// token500After is a test seam for the 60-second timer; nil uses
+	// time.AfterFunc.
+	token500Mu      sync.Mutex
+	token500Pending map[string]time.Time
+	token500After   func(time.Duration, func())
+
 	// catalogMu serializes catalog refreshes for this provider. The state and
 	// manual-refresh cooldown are guarded separately so read paths never wait
 	// behind an upstream request. catalogStateMu guards both catalogState and

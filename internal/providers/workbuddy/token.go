@@ -132,6 +132,83 @@ func (p *Provider) tokenRefreshBudget() time.Duration {
 	return defaultTokenRefreshTimeout
 }
 
+const (
+	// token500RefreshDelay and token500RefreshDedup mirror v1's delayed
+	// follow-up OAuth refresh after a business-code-less HTTP 500.
+	token500RefreshDelay = 60 * time.Second
+	token500RefreshDedup = 5 * time.Minute
+)
+
+// tokenAccountRefreshRevoked reports whether this credential is already known
+// to have a revoked/invalid refresh token, either from the persisted auth
+// diagnostic or an upstream-imported refreshRevoked extra.
+func tokenAccountRefreshRevoked(auth Auth) bool {
+	if isRefreshRevokedError(auth.LastAuthError) {
+		return true
+	}
+	if raw, ok := auth.Extra["refreshRevoked"]; ok {
+		var revoked bool
+		if err := json.Unmarshal(raw, &revoked); err == nil && revoked {
+			return true
+		}
+	}
+	return false
+}
+
+// schedule500TokenRefresh schedules one background OAuth refresh 60 seconds
+// after a business-code-less HTTP 500. Scheduling is deduped per account for
+// five minutes and skipped for API keys, missing refresh tokens, and revoked
+// accounts. The returned bool reports whether a new timer was scheduled.
+func (p *Provider) schedule500TokenRefresh(account *Account) bool {
+	if p == nil || account == nil {
+		return false
+	}
+	snapshot := tokenAccountSnapshotOf(account)
+	uid := strings.TrimSpace(snapshot.auth.UID)
+	if uid == "" || snapshot.removed ||
+		tokenAuthIsAPIKey(snapshot.auth) ||
+		tokenAccountRefreshRevoked(snapshot.auth) ||
+		strings.TrimSpace(snapshot.auth.RefreshToken) == "" {
+		return false
+	}
+	now := p.tokenNowTime()
+	p.token500Mu.Lock()
+	if p.token500Pending == nil {
+		p.token500Pending = make(map[string]time.Time)
+	}
+	if until := p.token500Pending[uid]; until.After(now) {
+		p.token500Mu.Unlock()
+		return false
+	}
+	p.token500Pending[uid] = now.Add(token500RefreshDedup)
+	p.token500Mu.Unlock()
+
+	after := p.token500After
+	if after == nil {
+		after = func(delay time.Duration, fn func()) {
+			time.AfterFunc(delay, fn)
+		}
+	}
+	after(token500RefreshDelay, func() {
+		p.run500TokenRefresh(account)
+	})
+	return true
+}
+
+func (p *Provider) run500TokenRefresh(account *Account) {
+	if p == nil || account == nil {
+		return
+	}
+	refreshed, _ := p.ensureToken(context.Background(), account, tokenRefreshForced)
+	revoked := tokenAccountRefreshRevoked(tokenAccountSnapshotOf(account).auth)
+	if refreshed || revoked {
+		// applyRefreshedToken/noteTokenTerminal already persist in the normal
+		// path; save explicitly so a success or confirmed revocation always
+		// reaches disk even if the caller joined a concurrent flight.
+		_ = p.persistRefreshedToken(account)
+	}
+}
+
 // EnsureToken refreshes a's access token when it is expired or expires within
 // v1's 120-second skew. API-key accounts, valid tokens, and tokens with no
 // known expiry are no-ops. Concurrent calls for the same account share one

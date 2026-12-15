@@ -480,7 +480,14 @@ func (p *Provider) openChatDepth(
 				// The machine has no DNS/route. Every credential would fail the
 				// same way, so do not charge this account.
 			default:
-				_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
+				if apiErr.Upstream500NoCode {
+					// A bare upstream 500 is a transient server fault, not an
+					// account failure: rotate without charging or cooling, and
+					// schedule one delayed OAuth refresh for this account.
+					p.schedule500TokenRefresh(account)
+				} else {
+					_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
+				}
 			}
 		}
 		lastErr = attemptErr
@@ -965,7 +972,11 @@ func (p *Provider) sendChatOnce(
 		return nil, p.chatRateLimitError(bodyText, response.Header.Get("Retry-After"), safeMessage)
 	default:
 		if status >= 500 {
-			return nil, newAPIError(KindUpstream, status, safeMessage)
+			apiErr := newAPIError(KindUpstream, status, safeMessage)
+			if status == http.StatusInternalServerError && !chatBodyHasBusinessCode(bodyText) {
+				apiErr.Upstream500NoCode = true
+			}
+			return nil, apiErr
 		}
 		return nil, newAPIError(KindUpstream, http.StatusBadGateway, safeMessage)
 	}
@@ -1205,6 +1216,56 @@ func extractChatErrorMessage(bodyText string) string {
 		return text
 	}
 	return ""
+}
+
+// chatBodyHasBusinessCode mirrors v1's upstream_error_code presence check: a
+// JSON body with a non-zero code (top-level or under error) names a business
+// failure. A bare 500 with no such code is a transient upstream fault.
+func chatBodyHasBusinessCode(bodyText string) bool {
+	text := strings.TrimSpace(bodyText)
+	if text == "" {
+		return false
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &root); err != nil || root == nil {
+		return false
+	}
+	envelopes := []map[string]json.RawMessage{root}
+	if raw, ok := root["error"]; ok {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &nested); err == nil && nested != nil {
+			envelopes = append(envelopes, nested)
+		}
+	}
+	for _, envelope := range envelopes {
+		for _, key := range []string{"code", "errorCode", "error_code"} {
+			raw, ok := envelope[key]
+			if !ok {
+				continue
+			}
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if trimmed[0] == '"' {
+				var code string
+				if err := json.Unmarshal(trimmed, &code); err == nil {
+					code = strings.TrimSpace(code)
+					if code != "" && code != "0" {
+						return true
+					}
+				}
+				continue
+			}
+			var number json.Number
+			if err := json.Unmarshal(trimmed, &number); err == nil {
+				if value, err := number.Float64(); err == nil && value != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func decodeChatString(raw json.RawMessage) string {
