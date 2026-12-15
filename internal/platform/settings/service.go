@@ -19,6 +19,7 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
@@ -246,6 +247,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"enable_anthropic_messages":        boolTrue(data["enable_anthropic_messages"]),
 		"filter_models_by_key":             boolTrue(data["filter_models_by_key"]),
 		"reasoning_effort_map":             boolDefaultTrue(data["reasoning_effort_map"]),
+		"model_reasoning_efforts":          reasoningrules.ParseSettings(data).ToMap(),
 		"models_only_available":            boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":       boolTrue(data["free_model_credit_fallback"]),
 		"model_fallback":                   modelFallbackView(data),
@@ -492,6 +494,8 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 
 	// Validate and build the platform-owned patch before any non-key write.
 	platformPatch := map[string]any{}
+	var reasoningPatch reasoningrules.Rules
+	reasoningTouched := false
 	affinityPatch, affinityErr := providers.ValidateAffinityPatch(patch)
 	if affinityErr != nil {
 		return nil, affinityErr
@@ -565,6 +569,14 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch["stats_model_aliases"] = value
 		reply["stats_model_aliases"] = value
+	}
+	if raw, present := patch[reasoningrules.SettingKey]; present {
+		value, err := reasoningrules.ValidatePatch(raw)
+		if err != nil {
+			return nil, err
+		}
+		reasoningPatch = value
+		reasoningTouched = true
 	}
 
 	boolFields := []string{
@@ -805,11 +817,12 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		reply["quota_scan_models"] = models
 	}
 
-	if len(platformPatch) > 0 {
+	var savedReasoning map[string]any
+	if len(platformPatch) > 0 || reasoningTouched {
 		var err error
 		_, affinityTouched := platformPatch["affinity_model_pool_sizes"]
 		_, aliasesTouched := platformPatch["stats_model_aliases"]
-		if affinityTouched || aliasesTouched {
+		if affinityTouched || aliasesTouched || reasoningTouched {
 			_, err = s.Store.Update(func(current map[string]any) error {
 				merged := mergeMaps(current, platformPatch)
 				if affinityTouched {
@@ -829,6 +842,14 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 					// would keep removed aliases alive forever.
 					merged["stats_model_aliases"] = platformPatch["stats_model_aliases"]
 				}
+				if reasoningTouched {
+					// Merge over the stored usable rules and replace the whole
+					// table so empty-effort deletions and malformed-entry cleanup
+					// cannot be undone by a deep merge.
+					rules := reasoningrules.Merge(reasoningrules.ParseSettings(current), reasoningPatch)
+					savedReasoning = rules.ToMap()
+					merged[reasoningrules.SettingKey] = savedReasoning
+				}
 				for key, value := range merged {
 					current[key] = value
 				}
@@ -840,6 +861,9 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		if err != nil {
 			return nil, fmt.Errorf("settings: save: %w", err)
 		}
+	}
+	if reasoningTouched {
+		reply[reasoningrules.SettingKey] = savedReasoning
 	}
 
 	// Provider contributors own their sections and ignore unknown patch keys.
