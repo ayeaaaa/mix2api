@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,11 +25,22 @@ const (
 	rollupMeta   = "rollup_meta"
 	rollupPosKey = "position"
 	rollupVerKey = "schema"
+	// rollupPendingPruneKey records the expected rewritten ledger position
+	// before the prune renames the ledger into place. If the process stops
+	// between the rename and ResetPositionAfterPrune, the next read adopts this
+	// position instead of treating the old checkpoint as corrupt and dropping
+	// analytics_daily.
+	rollupPendingPruneKey = "prune_pending"
 	// rollupPriceKey records the pricing/estimate fingerprint the materialized
 	// cost_cny values were built with. A mismatch rebuilds the table so a
 	// CodeArts estimate toggle (or a price change) reprices historical rows.
 	rollupPriceKey = "pricing"
 )
+
+type rollupPrunePending struct {
+	Size     int64           `json:"size"`
+	Position json.RawMessage `json:"position,omitempty"`
+}
 
 // Rollup is a persistent daily/account/model/key aggregate for analytics. It
 // is intentionally an accelerator, not a source of truth: a corrupt, missing
@@ -134,6 +147,7 @@ func (r *Rollup) openLocked() (*sql.DB, error) {
 		}
 		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey)
 		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPriceKey)
+		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey)
 	}
 	if _, err := db.Exec(`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, rollupVerKey, fmt.Sprint(rollupSchema)); err != nil {
 		_ = db.Close()
@@ -216,6 +230,9 @@ func (r *Rollup) ensurePricingLocked(service *Service, db *sql.DB) bool {
 	if _, err := db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey); err != nil {
 		return false
 	}
+	if _, err := db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey); err != nil {
+		return false
+	}
 	_, err = db.Exec(`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
 		rollupPriceKey, current)
 	return err == nil
@@ -243,6 +260,47 @@ func (r *Rollup) Sync(ctx context.Context, service *Service) error {
 	return nil
 }
 
+// PreparePrune syncs the persistent rollup to the current log tail and
+// durably records the rewritten ledger's expected position before prune
+// publishes it. pendingPosition must describe logSize in the temp ledger about
+// to be renamed into place (nil when logSize is zero).
+func (r *Rollup) PreparePrune(ctx context.Context, service *Service, logSize int64, pendingPosition map[string]any) error {
+	if r == nil || service == nil || service.Store == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	db, err := r.openLocked()
+	if err != nil {
+		return err
+	}
+	if _, ok := r.ensureLocked(ctx, service, db); !ok {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return errors.New("usage: rollup sync failed")
+	}
+	marker := rollupPrunePending{Size: logSize}
+	if logSize > 0 {
+		if pendingPosition == nil {
+			return errors.New("usage: missing rollup position for prune")
+		}
+		encoded, err := json.Marshal(pendingPosition)
+		if err != nil {
+			return err
+		}
+		marker.Position = encoded
+	}
+	encodedMarker, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		rollupPendingPruneKey, string(encodedMarker))
+	return err
+}
+
 // ResetPositionAfterPrune re-anchors the rollup checkpoint at the rewritten
 // ledger size. The aggregate table itself is untouched, preserving historical
 // totals for rows that were pruned from the raw JSONL file.
@@ -261,22 +319,34 @@ func (r *Rollup) ResetPositionAfterPrune(ctx context.Context, service *Service, 
 			return err
 		}
 	}
-	if logSize <= 0 {
-		_, err = db.ExecContext(ctx, `DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey)
-		return err
-	}
-	position, ok := CachePosition(service.Store.Paths.Log, logSize)
-	if !ok {
-		return errors.New("usage: invalid rollup position after prune")
-	}
-	encoded, err := json.Marshal(position)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx,
-		`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-		rollupPosKey, string(encoded))
-	return err
+	defer func() { _ = tx.Rollback() }()
+	if logSize <= 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey); err != nil {
+			return err
+		}
+	} else {
+		position, ok := CachePosition(service.Store.Paths.Log, logSize)
+		if !ok {
+			return errors.New("usage: invalid rollup position after prune")
+		}
+		encoded, err := json.Marshal(position)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			rollupPosKey, string(encoded)); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ensureLocked advances the table to the current log tail. The caller holds mu.
@@ -452,8 +522,17 @@ func rollupDayKey(at float64) string {
 }
 
 func (r *Rollup) positionLocked(db *sql.DB, logPath string) int64 {
-	var raw string
-	if err := db.QueryRow(`SELECT value FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey).Scan(&raw); err != nil {
+	raw, _ := rollupMetaValue(db, rollupPosKey)
+	if pendingRaw, ok := rollupMetaValue(db, rollupPendingPruneKey); ok && strings.TrimSpace(pendingRaw) != "" {
+		if offset, resolved := r.resolvePendingPruneLocked(db, logPath, raw, pendingRaw); resolved {
+			return offset
+		}
+		// The marker does not describe the current log: prune did not publish
+		// its rewrite (or the old ledger is still authoritative). Drop it and
+		// validate the previous checkpoint normally.
+		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey)
+	}
+	if raw == "" {
 		return 0
 	}
 	var entry map[string]any
@@ -467,6 +546,66 @@ func (r *Rollup) positionLocked(db *sql.DB, logPath string) int64 {
 		return 0
 	}
 	return offset
+}
+
+func rollupMetaValue(db *sql.DB, key string) (string, bool) {
+	var raw string
+	if err := db.QueryRow(`SELECT value FROM `+rollupMeta+` WHERE key = ?`, key).Scan(&raw); err != nil {
+		return "", false
+	}
+	return raw, true
+}
+
+// resolvePendingPruneLocked recognizes a prune that published the ledger but
+// stopped before ResetPositionAfterPrune. When the current log matches the
+// pending expected position it adopts that position and keeps analytics_daily.
+func (r *Rollup) resolvePendingPruneLocked(db *sql.DB, logPath, oldRaw, pendingRaw string) (int64, bool) {
+	var pending rollupPrunePending
+	if err := json.Unmarshal([]byte(pendingRaw), &pending); err != nil {
+		return 0, false
+	}
+	if pending.Size > 0 {
+		if len(pending.Position) == 0 {
+			return 0, false
+		}
+		var entry map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(pending.Position))
+		decoder.UseNumber()
+		if err := decoder.Decode(&entry); err != nil {
+			return 0, false
+		}
+		offset, ok := ValidateCachePosition(entry, logPath)
+		if !ok || offset != pending.Size {
+			return 0, false
+		}
+		if _, err := db.Exec(
+			`INSERT INTO `+rollupMeta+`(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+			rollupPosKey, string(pending.Position)); err != nil {
+			return 0, false
+		}
+		_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey)
+		return offset, true
+	}
+	// An empty rewritten ledger has no tail to validate. If the previous
+	// checkpoint still validates, prune never replaced the old ledger.
+	if oldRaw != "" {
+		var oldEntry map[string]any
+		decoder := json.NewDecoder(strings.NewReader(oldRaw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&oldEntry); err == nil {
+			if _, ok := ValidateCachePosition(oldEntry, logPath); ok {
+				return 0, false
+			}
+		}
+	}
+	if _, err := os.Stat(logPath); err != nil {
+		return 0, false
+	}
+	if _, err := db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPosKey); err != nil {
+		return 0, false
+	}
+	_, _ = db.Exec(`DELETE FROM `+rollupMeta+` WHERE key = ?`, rollupPendingPruneKey)
+	return 0, true
 }
 
 func addRollupAggregate(all *analyticsMaps, day, realm, account, model, keyBucket string, stat AnalyticsStat, maxAt float64) {

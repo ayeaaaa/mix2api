@@ -443,6 +443,150 @@ func TestPruneCancellationAfterRenameStillReanchorsRollup(t *testing.T) {
 	}
 }
 
+func TestPruneProcessStopAfterLedgerRenameKeepsRollupHistory(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Add(-72*time.Hour).Unix()), "m", "intl", "a", 100, 10, map[string]any{"id": "old"}),
+		row(float64(now.Add(-10*time.Minute).Unix()), "m", "intl", "a", 7, 3, map[string]any{"id": "new"}),
+	})
+	env.Now = now
+	t.Setenv("WB_USAGE_CACHE", "0")
+	service := env.service()
+	service.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = service.Rollup.Close() })
+
+	before, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWindow := mustMap(t, mustMap(t, before["summary"])["window"])
+	if mustNumber(t, beforeWindow["requests"]) != 2 || mustNumber(t, beforeWindow["total_tokens"]) != 120 {
+		t.Fatalf("before analytics = %+v", beforeWindow)
+	}
+
+	stopped := false
+	env.Store.pruneStage = func(stage string) error {
+		if stage == "after_rename" {
+			stopped = true
+			panic(simulatedPruneStop{})
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			value := recover()
+			if value == nil {
+				return
+			}
+			if _, ok := value.(simulatedPruneStop); !ok {
+				panic(value)
+			}
+		}()
+		_, _ = service.Prune(context.Background(), RetentionSettings{Days: 1})
+	}()
+	if !stopped {
+		t.Fatal("prune never reached the after-rename stage")
+	}
+	rows, err := env.Store.ReadRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["id"] != "new" {
+		t.Fatalf("ledger after simulated stop = %#v, want only new row", rows)
+	}
+	if _, err := os.Stat(PrunedLogPath(env.Paths.Log)); err != nil {
+		t.Fatalf("archive after simulated stop: %v", err)
+	}
+
+	// A new row appended after the crash must be folded once on top of the
+	// preserved history, not trigger a full rebuild that drops pruned rows.
+	if err := env.Store.Append(row(float64(now.Add(-5*time.Minute).Unix()), "m", "intl", "a", 3, 1, map[string]any{"id": "after-crash"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Rollup.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := env.service()
+	restarted.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = restarted.Rollup.Close() })
+	after, err := restarted.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterWindow := mustMap(t, mustMap(t, after["summary"])["window"])
+	if mustNumber(t, afterWindow["requests"]) != 3 || mustNumber(t, afterWindow["total_tokens"]) != 124 {
+		t.Fatalf("post-crash analytics lost rollup history or double counted: %+v", afterWindow)
+	}
+}
+
+func TestPruneProcessStopWithEmptyRewrittenLedgerKeepsRollupHistory(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
+	env := newTestEnv(t, []map[string]any{
+		row(float64(now.Add(-72*time.Hour).Unix()), "m", "intl", "a", 100, 10, map[string]any{"id": "old"}),
+	})
+	env.Now = now
+	t.Setenv("WB_USAGE_CACHE", "0")
+	service := env.service()
+	service.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = service.Rollup.Close() })
+
+	before, err := service.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeWindow := mustMap(t, mustMap(t, before["summary"])["window"])
+	if mustNumber(t, beforeWindow["requests"]) != 1 || mustNumber(t, beforeWindow["total_tokens"]) != 110 {
+		t.Fatalf("before analytics = %+v", beforeWindow)
+	}
+
+	env.Store.pruneStage = func(stage string) error {
+		if stage == "after_rename" {
+			panic(simulatedPruneStop{})
+		}
+		return nil
+	}
+	func() {
+		defer func() {
+			value := recover()
+			if value == nil {
+				return
+			}
+			if _, ok := value.(simulatedPruneStop); !ok {
+				panic(value)
+			}
+		}()
+		_, _ = service.Prune(context.Background(), RetentionSettings{Days: 1})
+	}()
+	rows, err := env.Store.ReadRows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("ledger after simulated empty prune = %#v", rows)
+	}
+	if err := env.Store.Append(row(float64(now.Add(-5*time.Minute).Unix()), "m", "intl", "a", 3, 1, map[string]any{"id": "after-crash"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Rollup.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := env.service()
+	restarted.Rollup = NewRollup(env.Usage, env.Pricing)
+	t.Cleanup(func() { _ = restarted.Rollup.Close() })
+	after, err := restarted.Analytics(context.Background(), AnalyticsOptions{Realm: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterWindow := mustMap(t, mustMap(t, after["summary"])["window"])
+	if mustNumber(t, afterWindow["requests"]) != 2 || mustNumber(t, afterWindow["total_tokens"]) != 114 {
+		t.Fatalf("post-crash empty-ledger analytics lost history or double counted: %+v", afterWindow)
+	}
+}
+
+type simulatedPruneStop struct{}
+
 func TestPruneRollupReanchorFailureRestoresLedgerAndPreservesRollup(t *testing.T) {
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.Local)
 	env := newTestEnv(t, []map[string]any{

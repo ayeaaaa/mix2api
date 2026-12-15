@@ -151,10 +151,12 @@ func (s *Service) Prune(ctx context.Context, settings RetentionSettings) (PruneR
 	}
 	now := s.now()
 	opts := PruneOptions{RetentionSettings: settings, Now: now}
-	var beforeReplace func() error
+	var beforeReplace func(int64, map[string]any) error
 	var afterReplace func(int64) error
 	if s.Rollup != nil {
-		beforeReplace = func() error { return s.Rollup.Sync(ctx, s) }
+		beforeReplace = func(size int64, position map[string]any) error {
+			return s.Rollup.PreparePrune(ctx, s, size, position)
+		}
 		afterReplace = func(size int64) error {
 			// The ledger is already replaced when this runs; a canceled request
 			// must not leave the rollup checkpoint pointing at the old file.
@@ -243,7 +245,7 @@ type pruneAggregateRecord struct {
 	Credit           float64 `json:"credit"`
 }
 
-func (s *Store) prune(ctx context.Context, opts PruneOptions, beforeReplace func() error, afterReplace func(int64) error) (PruneResult, error) {
+func (s *Store) prune(ctx context.Context, opts PruneOptions, beforeReplace func(int64, map[string]any) error, afterReplace func(int64) error) (PruneResult, error) {
 	result := PruneResult{OK: true}
 	if s == nil {
 		return result, errors.New("usage: nil store")
@@ -452,7 +454,16 @@ func (s *Store) prune(ctx context.Context, opts PruneOptions, beforeReplace func
 	}()
 
 	if beforeReplace != nil {
-		if err := beforeReplace(); err != nil {
+		var pendingPosition map[string]any
+		if newSize > 0 {
+			position, ok := CachePosition(tempName, newSize)
+			if !ok {
+				return result, errors.New("usage: build rollup position for prune")
+			}
+			position["log"] = logPath
+			pendingPosition = position
+		}
+		if err := beforeReplace(newSize, pendingPosition); err != nil {
 			return result, fmt.Errorf("usage: prepare rollup for prune: %w", err)
 		}
 	}
