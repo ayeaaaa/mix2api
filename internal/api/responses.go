@@ -94,6 +94,8 @@ func translateResponsesObject(payload map[string]any, opts responseTranslateOpti
 	effort := responsesReasoningEffort(payload)
 	if effort != "" {
 		chat["reasoning_effort"] = effort
+	} else if responsesHasExplicitReasoning(payload) {
+		chat["_explicit_reasoning"] = true
 	}
 
 	rawTools := responsesTools(payload)
@@ -183,6 +185,19 @@ func responsesReasoningEffort(payload map[string]any) string {
 		text, _ = payload["reasoning_effort"].(string)
 	}
 	return strings.TrimSpace(text)
+}
+
+// responsesHasExplicitReasoning reports whether the client supplied a
+// reasoning object or reasoning_effort field even when it did not translate to
+// a concrete Chat reasoning_effort value.
+func responsesHasExplicitReasoning(payload map[string]any) bool {
+	if _, exists := payload["reasoning_effort"]; exists {
+		return true
+	}
+	if value, exists := payload["reasoning"]; exists && value != nil {
+		return true
+	}
+	return false
 }
 
 func responsesTools(payload map[string]any) []any {

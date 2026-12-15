@@ -88,6 +88,8 @@ func messagesToChatWithDefault(payload map[string]any, defaultMaxOutput func(str
 	}
 	if effort := anthropicEffortFromMessages(payload); effort != "" {
 		chat["reasoning_effort"] = effort
+	} else if anthropicHasExplicitReasoning(payload) {
+		chat["_explicit_reasoning"] = true
 	}
 
 	messages := []any{}
@@ -490,6 +492,24 @@ func anthropicToolsToChat(value any) ([]any, []string) {
 		out = append(out, map[string]any{"type": "function", "function": function})
 	}
 	return out, skipped
+}
+
+// anthropicHasExplicitReasoning reports whether the client supplied thinking
+// or output_config.effort even when it did not translate to a concrete Chat
+// reasoning_effort value.
+func anthropicHasExplicitReasoning(payload map[string]any) bool {
+	if payload == nil {
+		return false
+	}
+	if _, ok := payload["thinking"].(map[string]any); ok {
+		return true
+	}
+	if outputConfig, ok := payload["output_config"].(map[string]any); ok {
+		if _, exists := outputConfig["effort"]; exists {
+			return true
+		}
+	}
+	return false
 }
 
 func anthropicEffortFromMessages(payload map[string]any) string {

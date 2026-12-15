@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/settingflags"
@@ -1429,12 +1430,6 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 		body["messages"] = messages
 	}
 
-	for key := range body {
-		if strings.HasPrefix(key, "_") {
-			delete(body, key)
-		}
-	}
-
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		if text, ok := body["model"].(string); ok {
@@ -1446,6 +1441,7 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 		return nil, "", newAPIError(KindInvalid, http.StatusBadRequest, "model is required")
 	}
 	body["model"] = model
+	applyChatReasoningRule(body, model, p.reasoningMetaForModel(model), reasoningrules.ParseSettings(p.settingsSnapshot()))
 
 	messages, _ := body["messages"].([]any)
 	messages = normalizeChatRoles(messages)
@@ -1465,6 +1461,11 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 
 	if err := p.normalizeChatBody(body, model); err != nil {
 		return nil, "", err
+	}
+	for key := range body {
+		if strings.HasPrefix(key, "_") {
+			delete(body, key)
+		}
 	}
 	if tools, exists := body["tools"]; exists {
 		body["tools"] = sanitizeTools(tools)
@@ -2372,6 +2373,37 @@ func (p *Provider) reasoningMetaForModel(model string) map[string]any {
 		}
 	}
 	return nil
+}
+
+// applyChatReasoningRule applies model_reasoning_efforts to a WorkBuddy chat
+// body. Always-thinking models cannot honour effort=none, so the applied none
+// falls back to the first supported effort and the disabled thinking marker is
+// removed.
+func applyChatReasoningRule(body map[string]any, model string, reasoning map[string]any, rules reasoningrules.Rules) {
+	effort, applied := reasoningrules.ApplyAny(body, rules, model)
+	if !applied || effort != "none" || reasoning == nil {
+		return
+	}
+	canDisable, exists := reasoning["canDisableThinking"].(bool)
+	if !exists || canDisable {
+		return
+	}
+	fallback := chatFirstAllowedEffort(reasoning)
+	if fallback == "" || strings.EqualFold(fallback, "none") {
+		return
+	}
+	body["reasoning_effort"] = fallback
+	delete(body, "thinking")
+}
+
+func chatFirstAllowedEffort(reasoning map[string]any) string {
+	if efforts := chatStringList(reasoning["supportedEfforts"]); len(efforts) > 0 {
+		return efforts[0]
+	}
+	if value, ok := reasoning["effort"].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	return ""
 }
 
 func mapChatReasoningEffort(body map[string]any, reasoning map[string]any) {

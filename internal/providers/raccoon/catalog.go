@@ -719,6 +719,7 @@ func catalogModelEntry(
 	if efforts := raccoonReasoningEfforts[strings.ToLower(id)]; len(efforts) > 0 {
 		entry["reasoning_efforts"] = append([]string(nil), efforts...)
 		entry["reasoning_default_effort"] = "high"
+		entry["reasoning_can_disable"] = containsCatalogTag(efforts, "none")
 	}
 	entry["vision"] = vision
 	entry["multimodal"] = vision

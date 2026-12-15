@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/settingflags"
@@ -96,7 +97,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 	route := providers.ResolveAffinity(req, options)
 	req.SessionKey = route.Key
 
-	body, model, err := buildChatBody(req)
+	body, model, err := buildChatBody(req, reasoningrules.ParseSettings(settings))
 	if err != nil {
 		return nil, err
 	}
@@ -715,7 +716,7 @@ func applyReasoningEffortMap(body map[string]json.RawMessage, model string) {
 
 // buildChatBody reduces an OpenAI chat payload to the v1 allowlist. When Raw
 // is missing it falls back to the contract's Model/Messages fields.
-func buildChatBody(req providers.ChatRequest) (map[string]json.RawMessage, string, error) {
+func buildChatBody(req providers.ChatRequest, ruleSets ...reasoningrules.Rules) (map[string]json.RawMessage, string, error) {
 	raw := req.Raw
 	if raw == nil {
 		raw = make(map[string]json.RawMessage, 2)
@@ -800,6 +801,25 @@ func buildChatBody(req providers.ChatRequest) (map[string]json.RawMessage, strin
 		}
 	}
 	body["model"] = mustRawJSON(modelName)
+
+	if len(ruleSets) > 0 && len(ruleSets[0]) > 0 {
+		if rawMarker, ok := raw["_explicit_reasoning"]; ok && json.Valid(rawMarker) {
+			body["_explicit_reasoning"] = append(json.RawMessage(nil), rawMarker...)
+		}
+		if appliedEffort, applied := reasoningrules.ApplyRaw(body, ruleSets[0], modelName); applied && appliedEffort == "none" {
+			allowed := raccoonReasoningEfforts[strings.ToLower(strings.TrimSpace(modelName))]
+			if len(allowed) > 0 && !containsCatalogTag(allowed, "none") {
+				body["reasoning_effort"] = mustRawJSON(allowed[0])
+				delete(body, "thinking")
+				delete(body, "enable_thinking")
+			}
+		}
+	}
+	for key := range body {
+		if strings.HasPrefix(key, "_") {
+			delete(body, key)
+		}
+	}
 
 	rawMessages, ok := body["messages"]
 	if !ok {

@@ -59,6 +59,7 @@
       "provider": "codearts",
       "qualified_id": "codearts/GLM-5.2",
       "realm": "codearts",
+      "reasoning_can_disable": true,
       "reasoning_efforts": [
         "none",
         "minimal",
@@ -477,6 +478,7 @@
       "provider": "codearts",
       "qualified_id": "codearts/DeepSeek-V4.1-Flash",
       "realm": "codearts",
+      "reasoning_can_disable": true,
       "reasoning_efforts": [
         "none",
         "low",
@@ -539,6 +541,7 @@
       "provider": "codearts",
       "qualified_id": "codearts/DeepSeek-V4.1-Flash-1017",
       "realm": "codearts",
+      "reasoning_can_disable": true,
       "reasoning_efforts": [
         "none",
         "low",
@@ -607,6 +610,7 @@
       "provider": "codearts",
       "qualified_id": "codearts/GLM-5.3",
       "realm": "codearts",
+      "reasoning_can_disable": true,
       "reasoning_efforts": [
         "none",
         "minimal",
