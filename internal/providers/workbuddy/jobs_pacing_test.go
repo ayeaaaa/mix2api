@@ -1,11 +1,49 @@
 package workbuddy
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 )
+
+func TestJobsCheckinBusyAccountDoesNotDoubleDelay(t *testing.T) {
+	f := newJobsFixture(t)
+	for _, uid := range []string{"a", "b", "c"} {
+		f.addTaskAccount(t, uid, true, true, false)
+	}
+	if _, err := f.store.Merge(map[string]any{
+		checkinpacing.SettingKeyDelayMin: 1.0,
+		checkinpacing.SettingKeyDelayMax: 2.0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busy := f.cn.Pool().Get("b")
+	busy.taskMu.Lock()
+	defer busy.taskMu.Unlock()
+	var sleeps []time.Duration
+	for _, provider := range []*Provider{f.intl, f.cn} {
+		provider.tasksSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+		provider.tasksRandFloat = func() float64 { return 0.5 }
+		provider.tasksRandInt = func(n int) int { return n - 1 }
+	}
+	job := jobsByName(t, f.intl)["workbuddy-checkin"]
+	report, err := job.RunForce(context.Background())
+	if err != nil {
+		t.Fatalf("RunForce: %v", err)
+	}
+	if report.Succeeded != 2 || report.Skipped != 1 {
+		t.Fatalf("report = %+v, want 2 succeeded and 1 busy skipped", report)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 1500*time.Millisecond {
+		t.Fatalf("sleeps = %v, want one 1.5s delay between a and c", sleeps)
+	}
+	if got := f.fake.count(http.MethodPost, "/v2/billing/meter/daily-checkin"); got != 2 {
+		t.Fatalf("checkin posts = %d, want 2 (busy b skipped)", got)
+	}
+}
 
 func TestJobsHourlyJitterDeterministicAndSettingReset(t *testing.T) {
 	f := newJobsFixture(t)

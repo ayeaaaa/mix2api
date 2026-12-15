@@ -154,35 +154,32 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	})
 	results := make([]CheckinResult, 0, len(eligible))
 	didCall := false
+	beforeUpstream := func(ctx context.Context) error {
+		if !didCall {
+			didCall = true
+			return nil
+		}
+		return pacer.Pause(ctx, p.checkinDelayRange())
+	}
 	for _, account := range eligible {
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		auth := taskAuthSnapshot(account)
-		now := p.taskNowTime()
-		alreadyDone := false
-		if last := strings.TrimSpace(auth.LastCheckin); last != "" &&
-			strings.HasPrefix(last, now.Format(tasksDayLayout)) {
-			alreadyDone = true
-		}
-		if !alreadyDone && didCall {
-			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
-				return results, err
-			}
-		}
-		result, err := p.runCheckin(ctx, account, taskTriggerScheduler)
+		result, err := p.runCheckin(ctx, account, taskTriggerScheduler, beforeUpstream)
 		if err != nil {
 			return results, err
-		}
-		if !alreadyDone && !result.Busy {
-			didCall = true
 		}
 		results = append(results, result)
 	}
 	return results, nil
 }
 
-func (p *Provider) runCheckin(ctx context.Context, account *Account, trigger string) (CheckinResult, error) {
+func (p *Provider) runCheckin(
+	ctx context.Context,
+	account *Account,
+	trigger string,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
 	auth := taskAuthSnapshot(account)
 	uid := strings.TrimSpace(auth.UID)
 	result := CheckinResult{UID: uid, Nickname: strings.TrimSpace(auth.Nickname), Realm: auth.Realm}
@@ -216,6 +213,14 @@ func (p *Provider) runCheckin(ctx context.Context, account *Account, trigger str
 		result.State = "checked"
 		result.Msg = "今日已签到，跳过本轮"
 		return result, nil
+	}
+	for _, hook := range beforeUpstream {
+		if hook == nil {
+			continue
+		}
+		if err := hook(ctx); err != nil {
+			return result, err
+		}
 	}
 
 	if !taskIsAPIKey(auth) && strings.TrimSpace(auth.RefreshToken) != "" {

@@ -495,6 +495,13 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 		})
 	}
 	didCheckinCall := false
+	beforeCheckinUpstream := func(ctx context.Context) error {
+		if !didCheckinCall {
+			didCheckinCall = true
+			return nil
+		}
+		return pacer.Pause(ctx, provider.checkinDelayRange())
+	}
 	for index, account := range accounts {
 		if err := ctx.Err(); err != nil {
 			return
@@ -526,27 +533,16 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 				result.Skipped++
 				continue
 			}
-			now := provider.taskNowTime()
-			alreadyDone := false
-			if last := strings.TrimSpace(auth.LastCheckin); last != "" &&
-				strings.HasPrefix(last, now.Format(tasksDayLayout)) {
-				alreadyDone = true
-			}
-			if !alreadyDone && didCheckinCall {
-				if err := pacer.Pause(ctx, provider.checkinDelayRange()); err != nil {
-					return
-				}
-			}
 			checkin, err := safeJobCall(func() (CheckinResult, error) {
-				return provider.runCheckin(ctx, account, taskTriggerScheduler)
+				return provider.runCheckin(ctx, account, taskTriggerScheduler, beforeCheckinUpstream)
 			})
 			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return
+				}
 				result.Failed++
 				result.Errors = append(result.Errors, auth.UID+": "+safeJobError(err))
 				continue
-			}
-			if !alreadyDone && !checkin.Busy {
-				didCheckinCall = true
 			}
 			provider.recordActivity(checkin.Activity)
 			jobCountCheckin(checkin, result)

@@ -56,6 +56,48 @@ func TestCodeArtsCheckinAllShufflesAndDelaysBetweenCalls(t *testing.T) {
 	}
 }
 
+func TestCodeArtsCheckinAllBusyAccountDoesNotDoubleDelay(t *testing.T) {
+	fake := newCreditFake()
+	provider, _ := newCreditsProvider(t, fake)
+	setCatalogNow(t, provider, time.Date(2026, 11, 8, 12, 0, 0, 0, time.Local))
+	for _, uid := range []string{"a", "b", "c"} {
+		addCreditsAccount(t, provider, uid)
+		fake.setDelivery(uid, []any{})
+	}
+	if _, err := provider.store.Merge(map[string]any{
+		checkinpacing.SettingKeyDelayMin: 1.0,
+		checkinpacing.SettingKeyDelayMax: 2.0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busy := provider.Pool().Get("b")
+	busy.checkinMu.Lock()
+	defer busy.checkinMu.Unlock()
+	var sleeps []time.Duration
+	provider.pacingSleep = func(_ context.Context, d time.Duration) error {
+		sleeps = append(sleeps, d)
+		return nil
+	}
+	provider.pacingFloat64 = func() float64 { return 0.5 }
+	// Preserve sorted a,b,c so the busy account sits between two active ones.
+	provider.pacingIntN = func(n int) int { return n - 1 }
+
+	result, err := provider.CheckinAll(context.Background())
+	if err != nil {
+		t.Fatalf("CheckinAll: %v", err)
+	}
+	if len(result.Results) != 3 || result.Results[1].UID != "b" ||
+		result.Results[1].Message != creditCheckinBusyMessage {
+		t.Fatalf("results = %+v, want busy b in the middle", result.Results)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 1500*time.Millisecond {
+		t.Fatalf("sleeps = %v, want one 1.5s delay between a and c", sleeps)
+	}
+	if got := fake.callCount(creditDeliveryPath); got != 2 {
+		t.Fatalf("delivery calls = %d, want 2 (busy b skipped)", got)
+	}
+}
+
 func TestCodeArtsCheckinSingleUIDIsImmediate(t *testing.T) {
 	fake := newCreditFake()
 	provider, _ := newCreditsProvider(t, fake)

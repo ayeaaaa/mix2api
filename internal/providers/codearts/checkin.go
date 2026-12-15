@@ -259,6 +259,15 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 		accounts[i], accounts[j] = accounts[j], accounts[i]
 	})
 	didCall := false
+	var pauseErr error
+	beforeUpstream := func(ctx context.Context) error {
+		if !didCall {
+			didCall = true
+			return nil
+		}
+		pauseErr = pacer.Pause(ctx, p.checkinDelayRange())
+		return pauseErr
+	}
 	for _, account := range accounts {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr
@@ -267,13 +276,11 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 		if !live {
 			continue
 		}
-		if didCall {
-			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
-				return result, err
-			}
-		}
 
-		row, err := p.runCheckin(ctx, account)
+		row, err := p.runCheckin(ctx, account, beforeUpstream)
+		if pauseErr != nil {
+			return result, pauseErr
+		}
 		errorOnly := false
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -284,9 +291,6 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 				Message: redactedCreditsError(err, creditsAccountAuth(account), creditErrorMessageRunes),
 			}
 			errorOnly = true
-		}
-		if errorOnly || row.Message != creditCheckinBusyMessage {
-			didCall = true
 		}
 		result.Results = append(result.Results, CheckinAccountResult{
 			UID:       uid,
@@ -333,7 +337,11 @@ func (p *Provider) hasPendingCheckins(now time.Time) bool {
 // runCheckin serializes one account's check-in. The per-account lock is
 // intentionally non-blocking: a second panel click or the automatic path must
 // observe "already running" rather than issuing a second claim.
-func (p *Provider) runCheckin(ctx context.Context, account *Account) (CheckinResult, error) {
+func (p *Provider) runCheckin(
+	ctx context.Context,
+	account *Account,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
 	if account == nil {
 		return CheckinResult{}, ErrAccountNotFound
 	}
@@ -349,6 +357,14 @@ func (p *Provider) runCheckin(ctx context.Context, account *Account) (CheckinRes
 		}, nil
 	}
 	defer account.checkinMu.Unlock()
+	for _, hook := range beforeUpstream {
+		if hook == nil {
+			continue
+		}
+		if err := hook(ctx); err != nil {
+			return CheckinResult{}, err
+		}
+	}
 
 	if p.tokenManager != nil {
 		if err := p.tokenManager.Ensure(ctx, account); err != nil {

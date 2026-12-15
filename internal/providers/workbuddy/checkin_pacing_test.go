@@ -89,6 +89,46 @@ func TestWorkBuddyCheckinAllShufflesAndDelaysBetweenCalls(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyCheckinAllBusyAccountDoesNotDoubleDelay(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.Local)
+	provider, fake := newWorkBuddyPacingProvider(t, now, "a", "b", "c")
+	if _, err := provider.store.Merge(map[string]any{
+		checkinpacing.SettingKeyDelayMin: 1.0,
+		checkinpacing.SettingKeyDelayMax: 2.0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busy := provider.Pool().Get("b")
+	busy.taskMu.Lock()
+	defer busy.taskMu.Unlock()
+	var sleeps []time.Duration
+	provider.tasksSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	provider.tasksRandFloat = func() float64 { return 0.5 }
+	// Preserve the sorted order a,b,c so the busy account sits between two
+	// active accounts.
+	provider.tasksRandInt = func(n int) int { return n - 1 }
+
+	results, err := provider.CheckinAll(context.Background())
+	if err != nil {
+		t.Fatalf("CheckinAll: %v", err)
+	}
+	if len(results) != 3 || !results[1].Busy {
+		t.Fatalf("results = %+v, want busy middle account", results)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 1500*time.Millisecond {
+		t.Fatalf("sleeps = %v, want one 1.5s delay between a and c", sleeps)
+	}
+	posts := 0
+	for _, call := range fake.snapshot() {
+		if call.Path == "/v2/billing/meter/daily-checkin" {
+			posts++
+		}
+	}
+	if posts != 2 {
+		t.Fatalf("checkin posts = %d, want 2 (busy b skipped)", posts)
+	}
+}
+
 func TestWorkBuddyCheckinSingleUIDIsImmediate(t *testing.T) {
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.Local)
 	provider, _ := newWorkBuddyPacingProvider(t, now, "a", "b")
