@@ -3636,6 +3636,12 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '账号当日消费的积分达到该值后，只允许请求免费模型（目录中标记为 x0.00 的模型），需要花费积分的模型自动切到其他账号；本地时间 0 点后自动恢复。填 0 表示关闭（默认）。': 'Once the credit spend of an account for the day reaches this, only free models are allowed (those marked x0.00 in the catalog) and models that cost credits switch to other accounts; it recovers after local midnight. 0 turns it off (default).',
     '账号，之后相关请求都会走该账号': 'account; requests will then go through it',
     '定时自动打卡': 'scheduled check-in',
+    '签到平滑': 'Check-in pacing',
+    '最小延时': 'Min delay',
+    '最大延时': 'Max delay',
+    '整点错峰': 'Hourly jitter',
+    '保存签到平滑': 'Save check-in pacing',
+    '批量/定时签到与保活在相邻账号的真实上游调用间随机延时，0 = 不延时；整点任务按日期+小时确定性错峰 0~N 分钟，0 = 整点准时。单账号手动操作不等待。': 'Batch/scheduled check-in and keep-alive sleep a random delay between consecutive real upstream calls; 0 = no delay. Hourly jobs jitter deterministically by date+hour within 0~N minutes; 0 = exact hour. Single-account manual actions do not wait.',
     '关闭后调度器不再自动打卡（定时、启动补跑、立即巡检保活都跳过）；账号上的手动打卡不受影响': 'When off, the scheduler no longer runs the check-in (scheduled slots, startup catch-up and the keep-alive check-now all skip it); the manual check-in on each account still works',
     '走网页通道': 'use the web channel',
     '证书失败改走活跃上报': 'report activity when the certificate fails',
@@ -6623,6 +6629,28 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         </div>
         <div style="font-size:11px;color:var(--dim);margin:4px 0 10px">失败重试 0 = 关闭；重试截止当天 23:59。</div>
         <button class="sec mini" onclick="saveDoubaoSettings(this)">保存豆包调度</button>
+      </div>
+      <div class="card schedule-provider-card" id="scheduleCardCheckinPacing">
+        <div class="k">签到平滑</div>
+        <div style="display:flex;align-items:center;gap:8px;margin:4px 0 10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            最小延时
+            <input id="setCheckinDelayMin" type="number" min="0" max="300" step="0.1" placeholder="3" style="width:72px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            秒
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            最大延时
+            <input id="setCheckinDelayMax" type="number" min="0" max="600" step="0.1" placeholder="8" style="width:72px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            秒
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            整点错峰
+            <input id="setCheckinJitterMinutes" type="number" min="0" max="59" step="1" placeholder="0" style="width:64px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            分钟
+          </label>
+        </div>
+        <div style="font-size:11px;color:var(--dim);margin:4px 0 10px">批量/定时签到与保活在相邻账号的真实上游调用间随机延时，0 = 不延时；整点任务按日期+小时确定性错峰 0~N 分钟，0 = 整点准时。单账号手动操作不等待。</div>
+        <button class="sec mini" onclick="saveCheckinPacing(this)">保存签到平滑</button>
       </div>
     </div>
   </section>
@@ -19086,6 +19114,21 @@ async function loadSettings(showToast){
         const retryMinutes = Number(scheduleCfg.checkin_retry_minutes);
         workbuddyCheckinRetry.value = String(Number.isFinite(retryMinutes) ? retryMinutes : 30);
       }
+      const checkinDelayMin = document.getElementById('setCheckinDelayMin');
+      if(checkinDelayMin){
+        const value = Number(data.checkin_delay_min);
+        checkinDelayMin.value = String(Number.isFinite(value) ? value : 3);
+      }
+      const checkinDelayMax = document.getElementById('setCheckinDelayMax');
+      if(checkinDelayMax){
+        const value = Number(data.checkin_delay_max);
+        checkinDelayMax.value = String(Number.isFinite(value) ? value : 8);
+      }
+      const checkinJitter = document.getElementById('setCheckinJitterMinutes');
+      if(checkinJitter){
+        const value = Number(data.checkin_jitter_minutes);
+        checkinJitter.value = String(Number.isFinite(value) ? value : 0);
+      }
       const dailyChatTimes = Array.isArray(scheduleCfg.daily_chat) ? scheduleCfg.daily_chat : [];
       renderDailyChatTimes(dailyChatTimes);
       const dailyChatEffective = Array.isArray(scheduleCfg.daily_chat_effective)
@@ -20399,6 +20442,42 @@ async function saveDailyChatModule(btn){
     loadSettings();
   } catch(e) {
     if(state){ state.textContent = ''; }
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function saveCheckinPacing(btn){
+  const minEl = document.getElementById('setCheckinDelayMin');
+  const maxEl = document.getElementById('setCheckinDelayMax');
+  const jitterEl = document.getElementById('setCheckinJitterMinutes');
+  const minRaw = minEl ? String(minEl.value).trim() : '';
+  const maxRaw = maxEl ? String(maxEl.value).trim() : '';
+  const jitterRaw = jitterEl ? String(jitterEl.value).trim() : '';
+  const min = Number(minRaw);
+  const max = Number(maxRaw);
+  const jitter = Number(jitterRaw);
+  if(minRaw === '' || maxRaw === '' || jitterRaw === ''
+      || !Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(jitter)){
+    toast('保存失败: 签到平滑设置必须是有效数字', 'bad');
+    return;
+  }
+  if(min < 0 || min > 300 || max < 0 || max > 600 || min > max
+      || !Number.isInteger(jitter) || jitter < 0 || jitter > 59){
+    toast('保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数', 'bad');
+    return;
+  }
+  if(btn) btn.disabled = true;
+  try {
+    await postJSON('/settings/save', {
+      checkin_delay_min: min,
+      checkin_delay_max: max,
+      checkin_jitter_minutes: jitter
+    });
+    toast('签到平滑设置已保存', 'ok');
+    loadSettings();
+  } catch(e) {
     toast('保存失败: ' + e.message, 'bad');
   } finally {
     if(btn) btn.disabled = false;

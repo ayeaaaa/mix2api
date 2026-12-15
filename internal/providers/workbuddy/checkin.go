@@ -140,18 +140,42 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	if ctx == nil {
 		return nil, errors.New("workbuddy: check-in requires a context")
 	}
-	results := make([]CheckinResult, 0)
+	eligible := make([]*Account, 0)
 	for _, account := range p.allTaskAccounts() {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
 		auth := taskAuthSnapshot(account)
 		if auth.Realm != realmCN || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
 			continue
 		}
+		eligible = append(eligible, account)
+	}
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(eligible), func(i, j int) {
+		eligible[i], eligible[j] = eligible[j], eligible[i]
+	})
+	results := make([]CheckinResult, 0, len(eligible))
+	didCall := false
+	for _, account := range eligible {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		auth := taskAuthSnapshot(account)
+		now := p.taskNowTime()
+		alreadyDone := false
+		if last := strings.TrimSpace(auth.LastCheckin); last != "" &&
+			strings.HasPrefix(last, now.Format(tasksDayLayout)) {
+			alreadyDone = true
+		}
+		if !alreadyDone && didCall {
+			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
+				return results, err
+			}
+		}
 		result, err := p.runCheckin(ctx, account, taskTriggerScheduler)
 		if err != nil {
 			return results, err
+		}
+		if !alreadyDone && !result.Busy {
+			didCall = true
 		}
 		results = append(results, result)
 	}

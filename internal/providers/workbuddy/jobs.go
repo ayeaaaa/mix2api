@@ -49,10 +49,13 @@ const (
 	jobRealmAll
 )
 
-// jobSlot is one local-time HH:MM trigger.
+// jobSlot is one local-time HH:MM trigger. Hourly marks a slot derived from an
+// hour list (eligible for the deterministic checkin jitter minute); explicit
+// HH:MM times stay exact.
 type jobSlot struct {
 	Hour   int
 	Minute int
+	Hourly bool
 }
 
 func (s jobSlot) String() string {
@@ -60,6 +63,9 @@ func (s jobSlot) String() string {
 }
 
 func (s jobSlot) key(now time.Time) string {
+	if s.Hourly {
+		return now.Format("2006-01-02") + " " + fmt.Sprintf("%02d:00", s.Hour)
+	}
 	return now.Format("2006-01-02") + " " + s.String()
 }
 
@@ -145,7 +151,7 @@ func (j *scheduledJob) Due(now time.Time) bool {
 	if !j.provider.schedulerIsEnabled() {
 		return false
 	}
-	slots := j.schedule(now)
+	slots := j.effectiveSchedule(now)
 	latest, ok := latestJobSlot(slots, now)
 	if !ok {
 		return false
@@ -186,7 +192,8 @@ func (j *scheduledJob) NextRun(now time.Time) time.Time {
 	slots := j.schedule(now)
 	var next time.Time
 	for _, slot := range slots {
-		candidate := time.Date(now.Year(), now.Month(), now.Day(), slot.Hour, slot.Minute, 0, 0, now.Location())
+		effective := j.effectiveSlot(slot, now)
+		candidate := time.Date(now.Year(), now.Month(), now.Day(), effective.Hour, effective.Minute, 0, 0, now.Location())
 		if candidate.After(now) {
 			next = candidate
 			break
@@ -194,7 +201,7 @@ func (j *scheduledJob) NextRun(now time.Time) time.Time {
 	}
 	if next.IsZero() && len(slots) > 0 {
 		tomorrow := now.Add(24 * time.Hour)
-		first := slots[0]
+		first := j.effectiveSlot(slots[0], tomorrow)
 		next = time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), first.Hour, first.Minute, 0, 0, now.Location())
 	}
 	if j.kind == jobKindCheckin {
@@ -246,6 +253,33 @@ func (j *scheduledJob) schedule(now time.Time) []jobSlot {
 	}
 }
 
+func (j *scheduledJob) jitterEligible() bool {
+	return j != nil && (j.kind == jobKindCheckin || j.kind == jobKindKeepalive)
+}
+
+func (j *scheduledJob) effectiveSlot(slot jobSlot, now time.Time) jobSlot {
+	if !slot.Hourly || !j.jitterEligible() || j.provider == nil {
+		return slot
+	}
+	jitter := j.provider.checkinJitterMinutes()
+	if jitter <= 0 {
+		return slot
+	}
+	local := now.In(time.Local)
+	at := time.Date(local.Year(), local.Month(), local.Day(), slot.Hour, 0, 0, 0, local.Location())
+	slot.Minute = j.provider.hourJitter.Minute(at, jitter)
+	return slot
+}
+
+func (j *scheduledJob) effectiveSchedule(now time.Time) []jobSlot {
+	slots := j.schedule(now)
+	out := make([]jobSlot, len(slots))
+	for i, slot := range slots {
+		out[i] = j.effectiveSlot(slot, now)
+	}
+	return out
+}
+
 func latestJobSlot(slots []jobSlot, now time.Time) (jobSlot, bool) {
 	current := now.Hour()*60 + now.Minute()
 	best := jobSlot{}
@@ -268,7 +302,7 @@ func jobSlotsFromHours(hours []int) []jobSlot {
 		if hour < 0 || hour > 23 {
 			continue
 		}
-		out = append(out, jobSlot{Hour: hour})
+		out = append(out, jobSlot{Hour: hour, Hourly: true})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Hour < out[j].Hour })
 	return out
@@ -336,7 +370,7 @@ func (j *scheduledJob) run(ctx context.Context, force bool) (result JobRunResult
 	if j.kind == jobKindDaily && !j.provider.dailyActivityEnabled() {
 		return result, nil
 	}
-	slots := j.schedule(now)
+	slots := j.effectiveSchedule(now)
 	if latest, ok := latestJobSlot(slots, now); ok {
 		j.state.mu.Lock()
 		j.state.lastSlotKey = latest.key(now)
@@ -453,11 +487,19 @@ func (j *scheduledJob) realmProviders() []*Provider {
 }
 
 func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, result *JobRunResult) {
-	for index, account := range provider.jobTaskAccounts() {
+	accounts := provider.jobTaskAccounts()
+	pacer := provider.newCheckinPacer()
+	if j.kind == jobKindCheckin {
+		pacer.Shuffle(len(accounts), func(i, j int) {
+			accounts[i], accounts[j] = accounts[j], accounts[i]
+		})
+	}
+	didCheckinCall := false
+	for index, account := range accounts {
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		if index > 0 {
+		if j.kind != jobKindCheckin && index > 0 {
 			provider.taskSleepFor(provider.taskGapDelay())
 		}
 		auth := taskAuthSnapshot(account)
@@ -484,6 +526,17 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 				result.Skipped++
 				continue
 			}
+			now := provider.taskNowTime()
+			alreadyDone := false
+			if last := strings.TrimSpace(auth.LastCheckin); last != "" &&
+				strings.HasPrefix(last, now.Format(tasksDayLayout)) {
+				alreadyDone = true
+			}
+			if !alreadyDone && didCheckinCall {
+				if err := pacer.Pause(ctx, provider.checkinDelayRange()); err != nil {
+					return
+				}
+			}
 			checkin, err := safeJobCall(func() (CheckinResult, error) {
 				return provider.runCheckin(ctx, account, taskTriggerScheduler)
 			})
@@ -491,6 +544,9 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 				result.Failed++
 				result.Errors = append(result.Errors, auth.UID+": "+safeJobError(err))
 				continue
+			}
+			if !alreadyDone && !checkin.Busy {
+				didCheckinCall = true
 			}
 			provider.recordActivity(checkin.Activity)
 			jobCountCheckin(checkin, result)

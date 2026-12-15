@@ -49,6 +49,11 @@ func (j *dailyActiveJob) Run(ctx context.Context) error {
 
 	now := j.provider.nowTime()
 	fixed, hasFixed := dailyActiveFixedSlot(now, cfg.DailyActiveTime)
+	if hasFixed && fixed.Minute() == 0 {
+		if jitter := j.provider.checkinJitterMinutes(); jitter > 0 {
+			fixed = fixed.Add(time.Duration(j.provider.hourJitter.Minute(fixed, jitter)) * time.Minute)
+		}
+	}
 	if hasFixed && now.Before(fixed) {
 		return nil
 	}

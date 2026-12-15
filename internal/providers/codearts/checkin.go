@@ -231,12 +231,12 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 	}
 	total := float64(0)
 	now := p.nowTime()
+	accounts := make([]*Account, 0)
 	for _, account := range p.pool.Accounts() {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr
 		}
-		uid, live := account.currentUID()
-		if !live {
+		if _, live := account.currentUID(); !live {
 			continue
 		}
 		account.mu.Lock()
@@ -252,6 +252,26 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 		if pendingOnly && checkinIsToday(prior, now) {
 			continue
 		}
+		accounts = append(accounts, account)
+	}
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
+	didCall := false
+	for _, account := range accounts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		uid, live := account.currentUID()
+		if !live {
+			continue
+		}
+		if didCall {
+			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
+				return result, err
+			}
+		}
 
 		row, err := p.runCheckin(ctx, account)
 		errorOnly := false
@@ -264,6 +284,9 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 				Message: redactedCreditsError(err, creditsAccountAuth(account), creditErrorMessageRunes),
 			}
 			errorOnly = true
+		}
+		if errorOnly || row.Message != creditCheckinBusyMessage {
+			didCall = true
 		}
 		result.Results = append(result.Results, CheckinAccountResult{
 			UID:       uid,

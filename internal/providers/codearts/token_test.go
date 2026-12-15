@@ -234,6 +234,7 @@ func newTokenTestManagerTimeout(t *testing.T, now time.Time, timeout time.Durati
 	if manager == nil {
 		t.Fatal("NewTokenManager returned nil")
 	}
+	manager.pacingSleep = func(context.Context, time.Duration) error { return nil }
 	return manager
 }
 
@@ -1393,9 +1394,16 @@ func TestTokenKeepaliveStopsAfterCancellation(t *testing.T) {
 	if calls, _, _, _, _ := fake.snapshot(); calls != 1 {
 		t.Fatalf("token endpoint calls = %d, want 1 after cancellation", calls)
 	}
-	if pool.Get("u2").Auth.RefreshToken != "refresh-u2-old" {
-		t.Fatalf("keepalive refreshed an account after cancellation: %q",
-			pool.Get("u2").Auth.RefreshToken)
+	// Keepalive shuffles the sweep, so either account may be the single one
+	// refreshed before cancellation; exactly one must remain untouched.
+	oldCount := 0
+	for _, uid := range []string{"u1", "u2"} {
+		if pool.Get(uid).Auth.RefreshToken == "refresh-"+uid+"-old" {
+			oldCount++
+		}
+	}
+	if oldCount != 1 {
+		t.Fatalf("keepalive refreshed %d accounts after cancellation, want exactly one untouched", 2-oldCount)
 	}
 }
 

@@ -647,6 +647,10 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 	}
 
 	accounts := pool.Accounts()
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
 	var failures []error
 	canceled := func() bool {
 		if err := ctx.Err(); err != nil {
@@ -655,6 +659,7 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 		}
 		return false
 	}
+	didRefresh := false
 	for _, account := range accounts {
 		if canceled() {
 			break
@@ -678,10 +683,17 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 			continue
 		}
 
+		if didRefresh {
+			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
+				failures = append(failures, err)
+				break
+			}
+		}
 		// Keepalive applies the 48-hour scheduled lead and re-checks it under
 		// the same single flight so a concurrent re-import is not refreshed
 		// again with a stale due decision.
 		refreshed, err := p.ensureToken(ctx, account, tokenRefreshScheduled)
+		didRefresh = true
 		if err != nil {
 			result.Failed++
 			uid := strings.TrimSpace(snapshot.auth.UID)

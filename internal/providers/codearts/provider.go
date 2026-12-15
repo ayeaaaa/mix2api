@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
@@ -85,6 +86,12 @@ type Provider struct {
 
 	jobsOnce   sync.Once
 	checkinJob *codeartsCheckinJob
+
+	// Check-in pacing seams and per-day/hour jitter cache.
+	pacingSleep   func(context.Context, time.Duration) error
+	pacingFloat64 func() float64
+	pacingIntN    func(int) int
+	hourJitter    checkinpacing.JitterCache
 }
 
 type healthCacheEntry struct {
@@ -140,6 +147,7 @@ func NewWithStation(store *config.Store, station Station) (*Provider, error) {
 	manager := NewTokenManager(client, TokenManagerOptions{
 		Station:  station,
 		Pool:     pool,
+		Store:    store,
 		Timeout:  timeout,
 		Now:      func() time.Time { return pool.nowTime() },
 		ProxyURL: func(account *Account) string { return account.ProxyURL() },

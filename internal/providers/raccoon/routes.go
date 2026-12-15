@@ -831,13 +831,22 @@ func (p *Provider) keepalive(ctx context.Context) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	accounts := p.pool.Accounts()
+	allAccounts := p.pool.Accounts()
+	accounts := append([]*Account(nil), allAccounts...)
+	pacer := p.pool.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
 	now := p.nowTime()
 	tokens := p.pool.TokenManager()
 	refreshed := 0
+	attempted := 0
 	errorList := make([]string, 0)
 
 	for _, account := range accounts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		account.mu.Lock()
 		disabled := account.State.Disabled || account.State.ManualDisabled
 		account.mu.Unlock()
@@ -852,6 +861,12 @@ func (p *Provider) keepalive(ctx context.Context) (map[string]any, error) {
 			errorList = append(errorList, nickname+": raccoon: token manager is not configured")
 			continue
 		}
+		if attempted > 0 {
+			if err := pacer.Pause(ctx, p.pool.checkinDelayRange()); err != nil {
+				return nil, err
+			}
+		}
+		attempted++
 		generation := account.credentialGeneration()
 		if err := tokens.Ensure(ctx, account); err != nil {
 			errorList = append(errorList,
@@ -864,7 +879,7 @@ func (p *Provider) keepalive(ctx context.Context) (map[string]any, error) {
 	}
 
 	var target *Account
-	for _, account := range accounts {
+	for _, account := range allAccounts {
 		account.mu.Lock()
 		disabled := account.State.Disabled || account.State.ManualDisabled
 		account.mu.Unlock()
@@ -874,7 +889,7 @@ func (p *Provider) keepalive(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	if target == nil {
-		for _, account := range accounts {
+		for _, account := range allAccounts {
 			account.mu.Lock()
 			disabled := account.State.Disabled || account.State.ManualDisabled
 			account.mu.Unlock()
@@ -911,14 +926,14 @@ func (p *Provider) keepalive(ctx context.Context) (map[string]any, error) {
 	}
 	return map[string]any{
 		"ok":        ok,
-		"accounts":  len(accounts),
+		"accounts":  len(allAccounts),
 		"refreshed": refreshed,
 		"models":    models,
 		"catalog":   catalog,
 		"errors":    errorList,
 		"message": fmt.Sprintf(
 			"已检查 %d 个账号，续期 %d 个，模型 %d 个",
-			len(accounts), refreshed, models,
+			len(allAccounts), refreshed, models,
 		),
 	}, nil
 }

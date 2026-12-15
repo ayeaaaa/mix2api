@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/checkinpacing"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/reasoningrules"
@@ -202,6 +204,9 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"codearts_pricing_estimate":        boolTrue(data["codearts_pricing_estimate"]),
 		"raccoon_pricing_estimate":         boolTrue(data["raccoon_pricing_estimate"]),
 		"stats_model_aliases":              statsModelAliasesView(data["stats_model_aliases"]),
+		"checkin_delay_min":                checkinDelayRange(data).Min,
+		"checkin_delay_max":                checkinDelayRange(data).Max,
+		"checkin_jitter_minutes":           checkinpacing.JitterMinutesFromSettings(data),
 		"credits_refresh_hours":            creditsRefreshHours(data),
 		"section_max_height":               sectionMaxHeight(data),
 		"site_title":                       siteTitleValue(data["site_title"]),
@@ -577,6 +582,49 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		reasoningPatch = value
 		reasoningTouched = true
+	}
+	_, hasMin := patch[checkinpacing.SettingKeyDelayMin]
+	_, hasMax := patch[checkinpacing.SettingKeyDelayMax]
+	if hasMin || hasMax {
+		current, err := s.Store.Load()
+		if err != nil {
+			return nil, fmt.Errorf("settings: load: %w", err)
+		}
+		effective := checkinpacing.DelayRangeFromSettings(current)
+		if raw, present := patch[checkinpacing.SettingKeyDelayMin]; present {
+			value, err := checkinpacing.ValidateDelayMin(raw)
+			if err != nil {
+				return nil, err
+			}
+			effective.Min = value
+			if _, hasMax := patch[checkinpacing.SettingKeyDelayMax]; !hasMax {
+				if _, storedMaxOK := checkinpacing.ParseDelay(current[checkinpacing.SettingKeyDelayMax], checkinpacing.MaxDelayMax); !storedMaxOK {
+					effective.Max = math.Max(checkinpacing.DefaultDelayMax, value)
+				}
+			}
+			platformPatch[checkinpacing.SettingKeyDelayMin] = value
+			reply[checkinpacing.SettingKeyDelayMin] = value
+		}
+		if raw, present := patch[checkinpacing.SettingKeyDelayMax]; present {
+			value, err := checkinpacing.ValidateDelayMax(raw)
+			if err != nil {
+				return nil, err
+			}
+			effective.Max = value
+			platformPatch[checkinpacing.SettingKeyDelayMax] = value
+			reply[checkinpacing.SettingKeyDelayMax] = value
+		}
+		if err := checkinpacing.ValidateDelayRange(effective); err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := patch[checkinpacing.SettingKeyJitterMinutes]; present {
+		value, err := checkinpacing.ValidateJitterMinutes(raw)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch[checkinpacing.SettingKeyJitterMinutes] = value
+		reply[checkinpacing.SettingKeyJitterMinutes] = value
 	}
 
 	boolFields := []string{
@@ -1387,6 +1435,10 @@ func capValue(value any) int64 {
 		return int64(typed)
 	}
 	return 0
+}
+
+func checkinDelayRange(data map[string]any) checkinpacing.DelayRange {
+	return checkinpacing.DelayRangeFromSettings(data)
 }
 
 func pricingRefreshMinutes(data map[string]any) float64 {

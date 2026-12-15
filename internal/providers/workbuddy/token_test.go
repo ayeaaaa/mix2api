@@ -135,6 +135,7 @@ func newTokenTestProvider(
 	provider, pool := newPoolProvider(t, realm, dir)
 	provider.tokenBaseURL = server.URL
 	provider.tokenNow = func() time.Time { return now }
+	provider.tasksSleep = func(time.Duration) {}
 	return provider, pool, dir, server
 }
 

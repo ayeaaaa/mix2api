@@ -38,6 +38,7 @@ const SUITES = [
   '_test_settings_update_ui.js',
   '_test_update_rollback_ui.js',
   '_test_model_reasoning_controls.js',
+  '_test_checkin_pacing.js',
 ];
 
 if (!process.env.DASHBOARD_HTML) {

@@ -93,6 +93,11 @@ type Pool struct {
 	// production always keeps the NewPool default.
 	now func() time.Time
 
+	// Check-in pacing seams for batch daily-active/keepalive sweeps.
+	pacingSleep   func(context.Context, time.Duration) error
+	pacingFloat64 func() float64
+	pacingIntN    func(int) int
+
 	// Collection of fake/real clocks and test seams for chat token-manager races.
 	// creditLookbackDisabled is set by tests that do not model bills; production
 	// keeps v1's per-request credit look-back enabled.

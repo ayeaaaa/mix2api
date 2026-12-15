@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
@@ -49,6 +50,9 @@ type TokenManagerOptions struct {
 	// ProxyURL resolves the outbound proxy for an account. Nil uses the
 	// account's currently resolved proxy slot.
 	ProxyURL func(*Account) string
+
+	// Store supplies the shared check-in delay settings for Keepalive pacing.
+	Store *config.Store
 }
 
 // TokenManager refreshes CodeArts access tokens. Refresh tokens are one-time
@@ -63,6 +67,7 @@ type TokenManager struct {
 	now      func() time.Time
 	proxyURL func(*Account) string
 	pool     *Pool
+	store    *config.Store
 
 	mu      sync.Mutex
 	flights map[*Account]*tokenRefreshFlight
@@ -70,6 +75,11 @@ type TokenManager struct {
 	// flightJoinHook is a test seam invoked after a caller joins an existing
 	// refresh flight and before it waits for the result. Nil in production.
 	flightJoinHook func()
+
+	// Check-in pacing seams for Keepalive.
+	pacingSleep   func(context.Context, time.Duration) error
+	pacingFloat64 func() float64
+	pacingIntN    func(int) int
 }
 
 type tokenRefreshFlight struct {
@@ -117,6 +127,7 @@ func NewTokenManager(client *transport.Client, opts TokenManagerOptions) *TokenM
 		now:      now,
 		proxyURL: proxyURL,
 		pool:     opts.Pool,
+		store:    opts.Store,
 		flights:  make(map[*Account]*tokenRefreshFlight),
 	}
 }
@@ -676,7 +687,12 @@ func (m *TokenManager) Keepalive(ctx context.Context) (int, error) {
 	}
 
 	accounts := m.pool.Accounts()
+	pacer := m.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
 	refreshed := 0
+	attempted := 0
 	var errs []error
 	for _, account := range accounts {
 		if err := ctx.Err(); err != nil {
@@ -690,6 +706,13 @@ func (m *TokenManager) Keepalive(ctx context.Context) (int, error) {
 		if !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
 			continue
 		}
+		if attempted > 0 {
+			if err := pacer.Pause(ctx, m.checkinDelayRange()); err != nil {
+				errs = append(errs, err)
+				break
+			}
+		}
+		attempted++
 
 		if err := m.Ensure(ctx, account); err != nil {
 			uid := snapshot.uid

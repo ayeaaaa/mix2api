@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
@@ -73,6 +74,8 @@ type Provider struct {
 
 	oauthMu       sync.Mutex
 	oauthSessions map[string]*oauthSession
+
+	hourJitter checkinpacing.JitterCache
 }
 
 type healthCacheEntry struct {
