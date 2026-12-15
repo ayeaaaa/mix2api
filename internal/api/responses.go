@@ -130,8 +130,13 @@ func translateResponsesObject(payload map[string]any, opts responseTranslateOpti
 		}
 	}
 	if choice := payload["tool_choice"]; choice != nil && !compaction {
-		if _, ok := chat["tool_choice"]; !ok {
-			chat["tool_choice"] = choice
+		if _, ok := chat["tool_choice"]; !ok && !passiveToolChoiceValue(choice) {
+			// When the client declared only passive server tools, there are no
+			// Chat tools left for a choice to reference; drop it as well.
+			_, hasChatTools := chat["tools"]
+			if len(rawTools) == 0 || hasChatTools {
+				chat["tool_choice"] = choice
+			}
 		}
 	}
 	if value := payload["parallel_tool_calls"]; value != nil && !compaction {
@@ -1506,6 +1511,9 @@ func (s *Server) serveResponses(w http.ResponseWriter, r *http.Request) {
 	request.realm = realm
 	request.explicitRealm = explicitRealm
 	delete(payload, "realm")
+	delete(payload, "client_metadata")
+	delete(payload, "store")
+	delete(payload, "prompt_cache_retention")
 
 	compaction := isCompactPath || rawObjectHasCompactionTrigger(payload)
 	if rawPrevious, ok := decodeJSONString(payload["previous_response_id"]); ok && strings.TrimSpace(rawPrevious) != "" && !compaction {

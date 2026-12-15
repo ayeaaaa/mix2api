@@ -34,6 +34,7 @@ type chatHTTPRequest struct {
 	explicitRealm  bool
 	sessionKey     string
 	headers        http.Header
+	legacyComplete bool
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -165,6 +166,7 @@ func (s *Server) HandleChat(w http.ResponseWriter, r *http.Request, provider pro
 			return
 		}
 	}
+	stripPassiveChatServerTools(request.payload)
 	stream, err := provider.OpenChat(r.Context(), chatRequest)
 	if err != nil {
 		if stream != nil {
@@ -188,7 +190,13 @@ func (s *Server) HandleChat(w http.ResponseWriter, r *http.Request, provider pro
 	printed := chatPrintedToolRecovery(request.payload)
 	forceModel := request.exit != ""
 	if request.stream {
-		result = writeChatStreamFor(w, r, tracked, request.requestedModel, forceModel, printed)
+		if request.legacyComplete {
+			result = writeLegacyChatStreamFor(w, r, tracked, request.requestedModel, forceModel, printed)
+		} else {
+			result = writeChatStreamFor(w, r, tracked, request.requestedModel, forceModel, printed)
+		}
+	} else if request.legacyComplete {
+		result = writeLegacyChatCompletionFor(w, tracked, request.requestedModel, forceModel, printed)
 	} else if forceModel {
 		result = writeChatCompletionFor(w, tracked, request.requestedModel, true, printed)
 	} else {
@@ -281,11 +289,29 @@ func parseChatHTTPRequest(w http.ResponseWriter, r *http.Request) (*chatHTTPRequ
 	// override is applied.
 	model, _ := decodeJSONString(payload["model"])
 
+	legacy := isLegacyCompletionsPath(r.URL.Path)
 	rawMessages, hasMessages := payload["messages"]
 	var messages []json.RawMessage
-	if !hasMessages || json.Unmarshal(rawMessages, &messages) != nil || len(messages) == 0 {
+	if legacy {
+		rawPrompt, hasPrompt := payload["prompt"]
+		if !hasPrompt {
+			return nil, localFailure(http.StatusBadRequest, "prompt is required")
+		}
+		converted, err := legacyPromptMessages(rawPrompt)
+		if err != nil {
+			return nil, localFailure(http.StatusBadRequest, err.Error())
+		}
+		messages = converted
+		encoded, err := json.Marshal(messages)
+		if err != nil {
+			return nil, localFailure(http.StatusBadRequest, "prompt is invalid")
+		}
+		payload["messages"] = encoded
+		delete(payload, "prompt")
+	} else if !hasMessages || json.Unmarshal(rawMessages, &messages) != nil || len(messages) == 0 {
 		return nil, localFailure(http.StatusBadRequest, "messages is empty")
 	}
+	stripCompatibilityRequestFields(payload)
 
 	stream := false
 	if raw, ok := payload["stream"]; ok {
@@ -307,14 +333,15 @@ func parseChatHTTPRequest(w http.ResponseWriter, r *http.Request) (*chatHTTPRequ
 	delete(payload, "realm")
 
 	return &chatHTTPRequest{
-		payload:       payload,
-		model:         model,
-		messages:      messages,
-		stream:        stream,
-		realm:         realm,
-		explicitRealm: explicitRealm,
-		sessionKey:    chatSessionKey(r, payload),
-		headers:       r.Header.Clone(),
+		payload:        payload,
+		model:          model,
+		messages:       messages,
+		stream:         stream,
+		realm:          realm,
+		explicitRealm:  explicitRealm,
+		sessionKey:     chatSessionKey(r, payload),
+		headers:        r.Header.Clone(),
+		legacyComplete: legacy,
 	}, nil
 }
 
@@ -680,10 +707,29 @@ func writeChatStream(w http.ResponseWriter, r *http.Request, stream providers.Ch
 // forceModel pins every client-visible chunk model to model (the canonical
 // requested ID); bare requests keep the upstream echo.
 func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers.ChatStream, model string, forceModel bool, printed ...*printedToolRecovery) chatStreamResult {
+	return writeChatStreamMode(w, r, stream, model, forceModel, false, printed...)
+}
+
+// writeLegacyChatStreamFor normalizes provider frames and emits legacy
+// text_completion chunks with choices[].text instead of delta.content.
+func writeLegacyChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers.ChatStream, model string, forceModel bool, printed ...*printedToolRecovery) chatStreamResult {
+	return writeChatStreamMode(w, r, stream, model, forceModel, true, printed...)
+}
+
+func writeChatStreamMode(w http.ResponseWriter, r *http.Request, stream providers.ChatStream, model string, forceModel, legacy bool, printed ...*printedToolRecovery) chatStreamResult {
 	result := chatStreamResult{Outcome: "completed", Status: http.StatusOK}
 	writer := newSSEWriter(w)
 	defer writer.Close()
 	normalizer := newStreamNormalizerForModel(model, forceModel, printed...)
+	writeFrame := func(frame []byte) error {
+		if legacy {
+			frame = legacyCompletionStreamFrame(frame)
+			if len(frame) == 0 {
+				return nil
+			}
+		}
+		return writer.Write(frame)
+	}
 
 	for {
 		frame, err := stream.Next()
@@ -691,7 +737,7 @@ func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers
 			if errors.Is(err, io.EOF) {
 				final := normalizer.finalize()
 				for _, out := range final {
-					if writeErr := writer.Write(out); writeErr != nil {
+					if writeErr := writeFrame(out); writeErr != nil {
 						result.Outcome = "client_aborted"
 						return result
 					}
@@ -704,7 +750,7 @@ func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers
 					writeFailure(w, localFailure(http.StatusBadGateway, result.Message))
 					return result
 				}
-				if err := writer.Write([]byte("data: [DONE]\n\n")); err != nil {
+				if err := writeFrame([]byte("data: [DONE]\n\n")); err != nil {
 					result.Outcome = "client_aborted"
 				}
 				return result
@@ -720,7 +766,7 @@ func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers
 			// A read failure is not a completed tool call. Release buffered
 			// candidate text verbatim before the error, without finish/[DONE].
 			if text, _ := normalizer.printed.flush(true, ""); text != "" {
-				if writeErr := writer.Write(normalizer.chunk(map[string]any{"content": text}, nil)); writeErr != nil {
+				if writeErr := writeFrame(normalizer.chunk(map[string]any{"content": text}, nil)); writeErr != nil {
 					result.Outcome = "client_aborted"
 					return result
 				}
@@ -750,12 +796,12 @@ func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers
 		parsed := protocol.ParseFrame(frame)
 		if parsed.Valid && parsed.Fields["error"] != nil {
 			if text, _ := normalizer.printed.flush(true, ""); text != "" {
-				if writeErr := writer.Write(normalizer.chunk(map[string]any{"content": text}, nil)); writeErr != nil {
+				if writeErr := writeFrame(normalizer.chunk(map[string]any{"content": text}, nil)); writeErr != nil {
 					result.Outcome = "client_aborted"
 					return result
 				}
 			}
-			if writeErr := writer.Write(frame); writeErr != nil {
+			if writeErr := writeFrame(frame); writeErr != nil {
 				result.Outcome = "client_aborted"
 				return result
 			}
@@ -767,23 +813,23 @@ func writeChatStreamFor(w http.ResponseWriter, r *http.Request, stream providers
 		}
 		if sseFrameDone(frame) {
 			for _, out := range normalizer.finalize() {
-				if writeErr := writer.Write(out); writeErr != nil {
+				if writeErr := writeFrame(out); writeErr != nil {
 					result.Outcome = "client_aborted"
 					return result
 				}
 			}
-			if writeErr := writer.Write([]byte("data: [DONE]\n\n")); writeErr != nil {
+			if writeErr := writeFrame([]byte("data: [DONE]\n\n")); writeErr != nil {
 				result.Outcome = "client_aborted"
 				return result
 			}
-			forwardPostDone(writer, r, stream, normalizer)
+			forwardPostDoneMode(writer, r, stream, normalizer, legacy)
 			return result
 		}
 		for _, out := range normalizer.absorb(frame) {
 			if len(out) == 0 {
 				continue
 			}
-			if writeErr := writer.Write(out); writeErr != nil {
+			if writeErr := writeFrame(out); writeErr != nil {
 				result.Outcome = "client_aborted"
 				return result
 			}
@@ -799,6 +845,10 @@ type postDoneResult struct {
 // forwardPostDone reads after [DONE] with a bounded idle timeout. The upstream
 // account slot stays held until the stream closes, matching v1's stream scope.
 func forwardPostDone(writer *sseWriter, r *http.Request, stream providers.ChatStream, normalizer *streamNormalizer) {
+	forwardPostDoneMode(writer, r, stream, normalizer, false)
+}
+
+func forwardPostDoneMode(writer *sseWriter, r *http.Request, stream providers.ChatStream, normalizer *streamNormalizer, legacy bool) {
 	// Do not use r.Context() here. Raccoon emits its credit usage frame after
 	// [DONE]; clients commonly close the stream at [DONE], which cancels the
 	// request context. Keep draining with a detached bounded timer so the
@@ -821,8 +871,13 @@ func forwardPostDone(writer *sseWriter, r *http.Request, stream providers.ChatSt
 			}
 			if len(result.frame) > 0 {
 				if out := normalizer.rewritePostDoneFrame(result.frame); len(out) > 0 {
-					if err := writer.Write(out); err != nil {
-						return
+					if legacy {
+						out = legacyCompletionStreamFrame(out)
+					}
+					if len(out) > 0 {
+						if err := writer.Write(out); err != nil {
+							return
+						}
 					}
 				}
 			}
@@ -845,6 +900,16 @@ func writeChatCompletion(w http.ResponseWriter, stream providers.ChatStream, mod
 // the client-visible model the canonical requested ID even when the upstream
 // reports an alias; bare requests keep the existing upstream echo.
 func writeChatCompletionFor(w http.ResponseWriter, stream providers.ChatStream, model string, forceModel bool, printed ...*printedToolRecovery) chatStreamResult {
+	return writeChatCompletionMode(w, stream, model, forceModel, false, printed...)
+}
+
+// writeLegacyChatCompletionFor aggregates one non-stream response and rewrites
+// it into the legacy text_completion shape with choices[].text.
+func writeLegacyChatCompletionFor(w http.ResponseWriter, stream providers.ChatStream, model string, forceModel bool, printed ...*printedToolRecovery) chatStreamResult {
+	return writeChatCompletionMode(w, stream, model, forceModel, true, printed...)
+}
+
+func writeChatCompletionMode(w http.ResponseWriter, stream providers.ChatStream, model string, forceModel, legacy bool, printed ...*printedToolRecovery) chatStreamResult {
 	completion, err := aggregateChatStream(stream, model, printed...)
 	if err != nil {
 		status := providerFailure(err).Status
@@ -869,6 +934,9 @@ func writeChatCompletionFor(w http.ResponseWriter, stream providers.ChatStream, 
 		if first := tracker.FirstChunkAt(); !first.IsZero() {
 			completion["first_chunk_at"] = float64(first.UnixNano()) / float64(time.Second)
 		}
+	}
+	if legacy {
+		completion = legacyCompletionFromChat(completion)
 	}
 	writeJSONResponse(w, http.StatusOK, completion)
 	return chatStreamResult{Outcome: "completed", Status: http.StatusOK, Usage: usage}

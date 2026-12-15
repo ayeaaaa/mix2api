@@ -1483,6 +1483,11 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 	if body == nil {
 		body = map[string]any{}
 	}
+	// Compatibility-only request fields are accepted at the API edge but have
+	// no WorkBuddy upstream meaning; do not forward them as unknown Chat fields.
+	for _, key := range []string{"store", "prompt_cache_retention", "client_metadata"} {
+		delete(body, key)
+	}
 	if _, exists := body["messages"]; !exists && len(req.Messages) > 0 {
 		var messages []any
 		for _, raw := range req.Messages {

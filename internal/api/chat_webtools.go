@@ -143,6 +143,9 @@ func (s *Server) handleChatWithWebTools(
 		Stream: false, Outcome: "completed", Status: http.StatusOK,
 		Usage: usage, ElapsedMS: time.Since(started).Milliseconds(),
 	})
+	if request.legacyComplete {
+		final = legacyCompletionFromChat(final)
+	}
 	writeJSONResponse(w, http.StatusOK, final)
 	return true
 }
@@ -172,7 +175,12 @@ func (s *Server) handleChatWithWebToolsStream(
 	}
 	stream := newUsageTracker(chatCompletionStream(final), started)
 	defer func() { _ = stream.Close() }()
-	result := writeChatStreamFor(w, r, stream, request.requestedModel, request.exit != "")
+	var result chatStreamResult
+	if request.legacyComplete {
+		result = writeLegacyChatStreamFor(w, r, stream, request.requestedModel, request.exit != "")
+	} else {
+		result = writeChatStreamFor(w, r, stream, request.requestedModel, request.exit != "")
+	}
 	usage, _ := final["usage"].(map[string]any)
 	observation := ProtocolObservation{
 		Protocol: "chat", Model: request.model, RequestedModel: request.requestedModel,
