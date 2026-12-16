@@ -350,6 +350,7 @@ func newCreditsProvider(t *testing.T, fake *creditFake) (*Provider, string) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	provider.pacingSleep = func(context.Context, time.Duration) error { return nil }
 	return provider, server.URL
 }
 

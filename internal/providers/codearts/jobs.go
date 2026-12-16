@@ -96,7 +96,7 @@ func (j *codeartsCheckinJob) Due(now time.Time) bool {
 }
 
 func (j *codeartsCheckinJob) due(now time.Time) bool {
-	latest, ok := latestCheckinSlot(j.provider.checkinScheduleSlots(), now)
+	latest, ok := latestCheckinSlot(j.effectiveSchedule(now), now)
 	if !ok {
 		return false
 	}
@@ -136,7 +136,8 @@ func (j *codeartsCheckinJob) NextRun(now time.Time) time.Time {
 	slots := j.provider.checkinScheduleSlots()
 	var next time.Time
 	for _, slot := range slots {
-		candidate := time.Date(now.Year(), now.Month(), now.Day(), slot.Hour, slot.Minute, 0, 0, now.Location())
+		effective := j.effectiveSlot(slot, now)
+		candidate := time.Date(now.Year(), now.Month(), now.Day(), effective.Hour, effective.Minute, 0, 0, now.Location())
 		if candidate.After(now) {
 			next = candidate
 			break
@@ -144,8 +145,9 @@ func (j *codeartsCheckinJob) NextRun(now time.Time) time.Time {
 	}
 	if next.IsZero() && len(slots) > 0 {
 		tomorrow := now.AddDate(0, 0, 1)
+		first := j.effectiveSlot(slots[0], tomorrow)
 		next = time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(),
-			slots[0].Hour, slots[0].Minute, 0, 0, now.Location())
+			first.Hour, first.Minute, 0, 0, now.Location())
 	}
 	j.mu.Lock()
 	retryAt, retryUntil := j.retryAt, j.retryUntil
@@ -199,7 +201,7 @@ func (j *codeartsCheckinJob) LastRun() time.Time {
 }
 
 func (j *codeartsCheckinJob) markSlot(now time.Time) {
-	latest, ok := latestCheckinSlot(j.provider.checkinScheduleSlots(), now)
+	latest, ok := latestCheckinSlot(j.effectiveSchedule(now), now)
 	if !ok {
 		return
 	}
@@ -213,6 +215,7 @@ func (j *codeartsCheckinJob) markSlot(now time.Time) {
 type checkinSlot struct {
 	Hour   int
 	Minute int
+	Hourly bool
 }
 
 func (s checkinSlot) String() string {
@@ -220,7 +223,33 @@ func (s checkinSlot) String() string {
 }
 
 func (s checkinSlot) key(now time.Time) string {
+	if s.Hourly {
+		return now.Format("2006-01-02") + " " + fmt.Sprintf("%02d:00", s.Hour)
+	}
 	return now.Format("2006-01-02") + " " + s.String()
+}
+
+func (j *codeartsCheckinJob) effectiveSlot(slot checkinSlot, now time.Time) checkinSlot {
+	if !slot.Hourly || j == nil || j.provider == nil {
+		return slot
+	}
+	jitter := j.provider.checkinJitterMinutes()
+	if jitter <= 0 {
+		return slot
+	}
+	local := now.In(time.Local)
+	at := time.Date(local.Year(), local.Month(), local.Day(), slot.Hour, 0, 0, 0, local.Location())
+	slot.Minute = j.provider.hourJitter.Minute(at, jitter)
+	return slot
+}
+
+func (j *codeartsCheckinJob) effectiveSchedule(now time.Time) []checkinSlot {
+	slots := j.provider.checkinScheduleSlots()
+	out := make([]checkinSlot, len(slots))
+	for i, slot := range slots {
+		out[i] = j.effectiveSlot(slot, now)
+	}
+	return out
 }
 
 func latestCheckinSlot(slots []checkinSlot, now time.Time) (checkinSlot, bool) {
@@ -265,7 +294,7 @@ func (p *Provider) checkinScheduleSlots() []checkinSlot {
 	hours := p.checkinScheduleHours()
 	out := make([]checkinSlot, 0, len(hours))
 	for _, hour := range hours {
-		out = append(out, checkinSlot{Hour: hour})
+		out = append(out, checkinSlot{Hour: hour, Hourly: true})
 	}
 	return out
 }

@@ -534,6 +534,7 @@ func (p *Pool) timeNow() time.Time {
 func catalogHeaders(auth Auth) http.Header {
 	headers := make(http.Header)
 	headers.Set("Accept", "application/json")
+	headers.Set("User-Agent", raccoonUserAgent())
 	if token := cleanToken(auth.AccessToken); token != "" {
 		headers.Set("Authorization", "Bearer "+token)
 	}
@@ -719,6 +720,7 @@ func catalogModelEntry(
 	if efforts := raccoonReasoningEfforts[strings.ToLower(id)]; len(efforts) > 0 {
 		entry["reasoning_efforts"] = append([]string(nil), efforts...)
 		entry["reasoning_default_effort"] = "high"
+		entry["reasoning_can_disable"] = containsCatalogTag(efforts, "none")
 	}
 	entry["vision"] = vision
 	entry["multimodal"] = vision

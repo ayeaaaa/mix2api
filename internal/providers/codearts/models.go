@@ -226,6 +226,7 @@ func (p *Provider) wireModels(models []Model) []Model {
 		}
 		if reasoning {
 			entry["reasoning_efforts"] = append([]string(nil), efforts...)
+			entry["reasoning_can_disable"] = chatContainsString(efforts, "none")
 		}
 		if strings.EqualFold(id, "glm-5.3-flash") {
 			entry["reasoning_can_disable"] = false

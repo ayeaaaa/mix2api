@@ -132,6 +132,104 @@ func (p *Provider) tokenRefreshBudget() time.Duration {
 	return defaultTokenRefreshTimeout
 }
 
+const (
+	// token500RefreshDelay and token500RefreshDedup implement the brief's
+	// delayed follow-up OAuth refresh after a business-code-less HTTP 500:
+	// schedule one refresh per account and dedupe repeats for 60 seconds.
+	token500RefreshDelay = 60 * time.Second
+	token500RefreshDedup = 60 * time.Second
+)
+
+// tokenAccountRefreshRevoked reports whether this credential is already known
+// to have a revoked/invalid refresh token, either from the persisted auth
+// diagnostic or an upstream-imported refreshRevoked extra.
+func tokenAccountRefreshRevoked(auth Auth) bool {
+	if isRefreshRevokedError(auth.LastAuthError) {
+		return true
+	}
+	if raw, ok := auth.Extra["refreshRevoked"]; ok {
+		var revoked bool
+		if err := json.Unmarshal(raw, &revoked); err == nil && revoked {
+			return true
+		}
+	}
+	return false
+}
+
+// tokenAccount500RefreshEligible is the shared eligibility check for both
+// scheduling and the timer callback: a refreshable OAuth credential that is
+// still present, not API-key backed, has a refresh token, and is not revoked.
+func tokenAccount500RefreshEligible(snapshot tokenAccountSnapshot) bool {
+	return strings.TrimSpace(snapshot.auth.UID) != "" &&
+		!snapshot.removed &&
+		!tokenAuthIsAPIKey(snapshot.auth) &&
+		!tokenAccountRefreshRevoked(snapshot.auth) &&
+		strings.TrimSpace(snapshot.auth.RefreshToken) != ""
+}
+
+// schedule500TokenRefresh schedules one background OAuth refresh 60 seconds
+// after a business-code-less HTTP 500. Scheduling is deduped per account for
+// 60 seconds and skipped for API keys, missing refresh tokens, revoked
+// accounts, and removed accounts. The returned bool reports whether a new
+// timer was scheduled.
+func (p *Provider) schedule500TokenRefresh(account *Account) bool {
+	if p == nil || account == nil {
+		return false
+	}
+	snapshot := tokenAccountSnapshotOf(account)
+	if !tokenAccount500RefreshEligible(snapshot) {
+		return false
+	}
+	uid := strings.TrimSpace(snapshot.auth.UID)
+	now := p.tokenNowTime()
+	p.token500Mu.Lock()
+	if p.token500Pending == nil {
+		p.token500Pending = make(map[string]time.Time)
+	}
+	if until := p.token500Pending[uid]; until.After(now) {
+		p.token500Mu.Unlock()
+		return false
+	}
+	p.token500Pending[uid] = now.Add(token500RefreshDedup)
+	p.token500Mu.Unlock()
+
+	after := p.token500After
+	if after == nil {
+		after = func(delay time.Duration, fn func()) {
+			time.AfterFunc(delay, fn)
+		}
+	}
+	after(token500RefreshDelay, func() {
+		p.run500TokenRefresh(account, snapshot)
+	})
+	return true
+}
+
+func (p *Provider) run500TokenRefresh(account *Account, scheduled tokenAccountSnapshot) {
+	if p == nil || account == nil {
+		return
+	}
+	current := tokenAccountSnapshotOf(account)
+	if !tokenAccount500RefreshEligible(current) {
+		return
+	}
+	// If the credential was replaced/re-imported while the timer was pending,
+	// leave the new credential alone instead of spending its refresh token.
+	if strings.TrimSpace(current.auth.UID) != strings.TrimSpace(scheduled.auth.UID) ||
+		current.auth.AccessToken != scheduled.auth.AccessToken ||
+		strings.TrimSpace(current.auth.RefreshToken) != strings.TrimSpace(scheduled.auth.RefreshToken) {
+		return
+	}
+	refreshed, _ := p.ensureToken(context.Background(), account, tokenRefreshForced)
+	revoked := tokenAccountRefreshRevoked(tokenAccountSnapshotOf(account).auth)
+	if refreshed || revoked {
+		// applyRefreshedToken/noteTokenTerminal already persist in the normal
+		// path; save explicitly so a success or confirmed revocation always
+		// reaches disk even if the caller joined a concurrent flight.
+		_ = p.persistRefreshedToken(account)
+	}
+}
+
 // EnsureToken refreshes a's access token when it is expired or expires within
 // v1's 120-second skew. API-key accounts, valid tokens, and tokens with no
 // known expiry are no-ops. Concurrent calls for the same account share one
@@ -324,7 +422,7 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 	refreshToken := strings.TrimSpace(auth.RefreshToken)
 	if refreshToken == "" {
 		message := tokenTerminalMessage(auth.UID, "no refresh token; sign in again")
-		if p.noteTokenTerminal(a, snapshot, message) {
+		if p.noteTokenTerminal(a, snapshot, message, false) {
 			return false, errors.New(message)
 		}
 		return false, nil
@@ -355,21 +453,42 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 
 	response, err := p.transport.Do(requestCtx, request, strings.TrimSpace(auth.ProxyURL))
 	if err != nil {
+		if isRefreshRevokedError(err.Error()) {
+			message := tokenTerminalMessage(auth.UID,
+				"token refresh rejected (refresh token revoked / invalid_grant); sign in again")
+			if p.noteTokenTerminal(a, snapshot, message, true) {
+				return false, errors.New(message)
+			}
+			return false, nil
+		}
 		return p.noteTokenTransient(a, snapshot, err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-		drainTokenResponse(response.Body)
-		message := tokenTerminalMessage(auth.UID,
-			fmt.Sprintf("token refresh rejected (HTTP %d); sign in again", response.StatusCode))
-		if p.noteTokenTerminal(a, snapshot, message) {
+		body := readTokenResponseBody(response.Body)
+		revoked := isRefreshRevokedError(body)
+		detail := fmt.Sprintf("token refresh rejected (HTTP %d); sign in again", response.StatusCode)
+		if revoked {
+			detail = fmt.Sprintf("token refresh rejected (HTTP %d: refresh token revoked / invalid_grant); sign in again", response.StatusCode)
+		}
+		message := tokenTerminalMessage(auth.UID, detail)
+		recordAuthError := response.StatusCode == http.StatusUnauthorized || revoked
+		if p.noteTokenTerminal(a, snapshot, message, recordAuthError) {
 			return false, errors.New(message)
 		}
 		return false, nil
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		drainTokenResponse(response.Body)
+		body := readTokenResponseBody(response.Body)
+		if isRefreshRevokedError(body) {
+			message := tokenTerminalMessage(auth.UID,
+				"token refresh rejected (refresh token revoked / invalid_grant); sign in again")
+			if p.noteTokenTerminal(a, snapshot, message, true) {
+				return false, errors.New(message)
+			}
+			return false, nil
+		}
 		return p.noteTokenTransient(a, snapshot,
 			fmt.Errorf("token refresh HTTP %d", response.StatusCode))
 	}
@@ -389,9 +508,13 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 	data := tokenRefreshData(payload)
 	accessToken := strings.TrimSpace(decodeAuthString(data["accessToken"]))
 	if accessToken == "" {
-		message := tokenTerminalMessage(auth.UID,
-			"token refresh returned no access token; sign in again")
-		if p.noteTokenTerminal(a, snapshot, message) {
+		revoked := isRefreshRevokedError(string(raw))
+		detail := "token refresh returned no access token; sign in again"
+		if revoked {
+			detail = "token refresh rejected (refresh token revoked / invalid_grant); sign in again"
+		}
+		message := tokenTerminalMessage(auth.UID, detail)
+		if p.noteTokenTerminal(a, snapshot, message, revoked) {
 			return false, errors.New(message)
 		}
 		return false, nil
@@ -419,6 +542,33 @@ func drainTokenResponse(body io.Reader) {
 		return
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxAuthBody))
+}
+
+// readTokenResponseBody consumes a bounded non-2xx body for revoked-token
+// classification. Its text is never surfaced or logged.
+func readTokenResponseBody(body io.Reader) string {
+	if body == nil {
+		return ""
+	}
+	raw, _ := io.ReadAll(io.LimitReader(body, maxAuthBody))
+	return string(raw)
+}
+
+// isRefreshRevokedError mirrors v1's is_refresh_revoked_error: only a confirmed
+// revoked/invalid refresh grant is terminal, not an arbitrary 400 response.
+func isRefreshRevokedError(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	if strings.Contains(low, "invalid_grant") ||
+		strings.Contains(low, "refresh_token_revoked") ||
+		strings.Contains(low, "refresh token revoked") ||
+		strings.Contains(low, "token has been revoked") {
+		return true
+	}
+	return strings.Contains(low, "revoked") &&
+		(strings.Contains(low, "refresh") || strings.Contains(low, "grant") || strings.Contains(low, "token"))
 }
 
 // tokenRefreshData accepts the one- and two-level data envelopes used by the
@@ -495,6 +645,8 @@ func (p *Provider) applyRefreshedToken(
 	if !expiry.IsZero() {
 		a.Auth.ExpiresAt = expiry
 	}
+	a.Auth.LastAuthError = ""
+	a.Auth.LastAuthErrorAt = 0
 	a.tokenExpired = false
 	a.State.LastError = ""
 	a.State.LastErrorAt = time.Time{}
@@ -549,25 +701,60 @@ func (p *Provider) persistRefreshedToken(a *Account) error {
 // still installed, so a concurrent re-import is never disabled by a stale 401.
 // It marks the runtime token expired and last error, and auto-disables the
 // account unless the operator already disabled it. Auth.Enabled and task
-// participation are never changed here.
-func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, message string) bool {
+// participation are never changed here. Confirmed auth failures (HTTP 401 or a
+// revoked refresh token) also persist lastAuthError/lastAuthErrorAt.
+func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, message string, recordAuthError bool) bool {
 	if a == nil {
 		return false
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if !tokenCredentialsCurrentLocked(a, snapshot) {
+		a.mu.Unlock()
 		return false
 	}
 	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	now := p.tokenNowTime()
 	a.tokenExpired = true
 	a.State.LastError = message
-	a.State.LastErrorAt = p.tokenNowTime()
+	a.State.LastErrorAt = now
+	if recordAuthError {
+		a.Auth.LastAuthError = message
+		a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	}
 	if !a.State.ManualDisabled && !tokenAuthIsAPIKey(a.Auth) {
 		a.State.Disabled = true
 		a.State.Reason = message
 		a.State.DisabledBy = "auth"
 	}
+	a.mu.Unlock()
+	if recordAuthError {
+		// Best effort, matching v1: the terminal auth state must still be
+		// reported even if the credential file cannot be written.
+		_ = p.persistRefreshedToken(a)
+	}
+	return true
+}
+
+// recordAccountAuthError persists a confirmed HTTP 401/revoked-auth diagnostic
+// without changing runtime error/cooldown state. It only writes while the
+// credential snapshot captured when the request started is still installed, so
+// a delayed 401 from a replaced credential never marks the new credential. It
+// is best effort so callers can preserve their existing error response shape.
+func (p *Provider) recordAccountAuthError(a *Account, snapshot tokenAccountSnapshot, message string) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	if !tokenCredentialsCurrentLocked(a, snapshot) {
+		a.mu.Unlock()
+		return false
+	}
+	message = truncateText(redactAccountText(message, accountSecretValuesLocked(a)), tokenErrorLimit)
+	now := p.tokenNowTime()
+	a.Auth.LastAuthError = message
+	a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	a.mu.Unlock()
+	_ = p.persistRefreshedToken(a)
 	return true
 }
 
@@ -647,6 +834,10 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 	}
 
 	accounts := pool.Accounts()
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
 	var failures []error
 	canceled := func() bool {
 		if err := ctx.Err(); err != nil {
@@ -655,6 +846,7 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 		}
 		return false
 	}
+	didRefresh := false
 	for _, account := range accounts {
 		if canceled() {
 			break
@@ -678,10 +870,17 @@ func (p *Provider) Keepalive(ctx context.Context) (KeepaliveResult, error) {
 			continue
 		}
 
+		if didRefresh {
+			if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
+				failures = append(failures, err)
+				break
+			}
+		}
 		// Keepalive applies the 48-hour scheduled lead and re-checks it under
 		// the same single flight so a concurrent re-import is not refreshed
 		// again with a stale due decision.
 		refreshed, err := p.ensureToken(ctx, account, tokenRefreshScheduled)
+		didRefresh = true
 		if err != nil {
 			result.Failed++
 			uid := strings.TrimSpace(snapshot.auth.UID)

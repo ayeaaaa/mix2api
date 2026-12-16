@@ -163,6 +163,7 @@ func (p *Provider) runRaccoonImage(
 		attempts = 2
 	}
 	var lastErr *providers.MediaError
+	rateRetries := 0
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -189,7 +190,7 @@ func (p *Provider) runRaccoonImage(
 		result, callErr := p.sendRaccoonImage(ctx, account, client, tokens, path, raw, contentType)
 		p.pool.Release(account)
 		if callErr == nil {
-			_ = p.pool.NoteSuccess(account)
+			_ = p.pool.NoteSuccess(account, raccoonImageModelID)
 			if current, _ := account.currentUID(); current != "" {
 				uid = current
 			}
@@ -206,12 +207,22 @@ func (p *Provider) runRaccoonImage(
 		if mediaErr.Code == "invalid_request" {
 			return providers.MediaImageResult{}, mediaErr
 		}
-		p.noteMediaFailure(account, mediaErr)
+		if mediaErr.Code == "rate_limit" {
+			_ = p.pool.NoteRateLimit(account, mediaErr.Message, raccoonImageModelID)
+			rateRetries++
+		} else {
+			p.noteMediaFailure(account, mediaErr)
+		}
 		if current, _ := account.currentUID(); current != "" {
 			uid = current
 		}
 		if uid != "" {
 			exclude[uid] = true
+		}
+		if mediaErr.Code == "rate_limit" && attempt < attempts-1 && len(exclude) < len(accounts) {
+			if _, sleepErr := p.pool.rateRetryBackoff(ctx, rateRetries); sleepErr != nil {
+				return providers.MediaImageResult{}, sleepErr
+			}
 		}
 	}
 	if lastErr != nil {
@@ -261,7 +272,7 @@ func (p *Provider) noteMediaFailure(account *Account, mediaErr *providers.MediaE
 	switch mediaErr.Code {
 	case "auth":
 		_ = p.pool.NoteError(account, mediaErr.Message, false, true)
-	case "no_credit", "rate_limit":
+	case "no_credit":
 		_ = p.pool.NoteError(account, mediaErr.Message, true, false)
 	case "upstream":
 		soft := mediaErr.Status == 0 || mediaErr.Status >= http.StatusInternalServerError

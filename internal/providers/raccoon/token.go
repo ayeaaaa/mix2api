@@ -445,6 +445,7 @@ func (m *TokenManager) requestRefresh(ctx context.Context, a *Account, oldAuth A
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "application/json")
+	headers.Set("User-Agent", raccoonUserAgent())
 	if accessToken != "" {
 		headers.Set("Authorization", "Bearer "+accessToken)
 	}

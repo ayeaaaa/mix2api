@@ -2671,7 +2671,12 @@ func (p *Provider) handleAccountsRefresh(w http.ResponseWriter, r *http.Request)
 		providersList = []*Provider{provider}
 	}
 	group := wbAdminText(payload["group"])
-	results := make([]map[string]any, 0)
+	type refreshTask struct {
+		index    int
+		provider *Provider
+		account  *Account
+	}
+	tasks := make([]refreshTask, 0)
 	for _, provider := range providersList {
 		provider.refreshSettings()
 		targets := provider.Pool().Accounts()
@@ -2686,21 +2691,61 @@ func (p *Provider) handleAccountsRefresh(w http.ResponseWriter, r *http.Request)
 			if group != "" && accountGroupOf(account) != group {
 				continue
 			}
-			auth := taskAuthSnapshot(account)
-			row := map[string]any{"uid": auth.UID, "ok": false, "error": ""}
-			if taskIsAPIKey(auth) || strings.TrimSpace(auth.RefreshToken) == "" {
-				row["error"] = "account has no refresh token"
-				results = append(results, row)
-				continue
+			tasks = append(tasks, refreshTask{
+				index:    len(tasks),
+				provider: provider,
+				account:  account,
+			})
+		}
+	}
+	pacer := p.newCheckinPacer()
+	order := append([]refreshTask(nil), tasks...)
+	if uid == "" {
+		pacer.Shuffle(len(order), func(i, j int) {
+			order[i], order[j] = order[j], order[i]
+		})
+	}
+	rows := make([]map[string]any, len(tasks))
+	didRefresh := false
+	ctx := r.Context()
+	for _, task := range order {
+		if ctx.Err() != nil {
+			break
+		}
+		auth := taskAuthSnapshot(task.account)
+		row := map[string]any{"uid": auth.UID, "ok": false, "error": ""}
+		if taskIsAPIKey(auth) || strings.TrimSpace(auth.RefreshToken) == "" {
+			row["error"] = "account has no refresh token"
+			rows[task.index] = row
+			continue
+		}
+		if didRefresh {
+			if err := pacer.Pause(ctx, task.provider.checkinDelayRange()); err != nil {
+				break
 			}
-			if err := provider.ForceRefresh(r.Context(), account); err != nil {
-				row["error"] = provider.redactTokenErrorText(account, err.Error())
-			} else {
-				row["ok"] = true
-				row["error"] = ""
-			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if err := task.provider.ForceRefresh(ctx, task.account); err != nil {
+			row["error"] = task.provider.redactTokenErrorText(task.account, err.Error())
+		} else {
+			row["ok"] = true
+			row["error"] = ""
+		}
+		didRefresh = true
+		rows[task.index] = row
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	results := make([]map[string]any, 0, len(tasks))
+	for _, row := range rows {
+		if row != nil {
 			results = append(results, row)
 		}
+	}
+	for _, provider := range providersList {
 		provider.invalidateHealth()
 	}
 	writeWBAdminJSON(w, http.StatusOK, map[string]any{"results": results})

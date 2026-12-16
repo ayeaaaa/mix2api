@@ -27,6 +27,9 @@ const (
 	defaultMaxConcurrent        = 1
 	minMaxConcurrent            = 1
 	maxMaxConcurrent            = 10
+	defaultSoftCooldownMaxSec   = 600.0
+	minSoftCooldownMaxSeconds   = 0.0
+	maxSoftCooldownMaxSeconds   = 86400.0
 
 	// defaultMinOutputTokens mirrors v1's min_output_tokens floor. It only
 	// raises an output-token value the client already sent; it never invents
@@ -55,11 +58,14 @@ type Config struct {
 	DailyActive      bool   `json:"daily_active"`
 	DailyActiveModel string `json:"daily_active_model"`
 	DailyActiveTime  string `json:"daily_active_time"`
+	// SoftCooldownMaxSeconds bounds the repeated-429 account backoff.
+	SoftCooldownMaxSeconds float64 `json:"soft_cooldown_max_seconds"`
 
 	// protocolDefaults distinguishes a zero-value Config (tests/embedders)
 	// from a normalized settings document that explicitly set these fields.
 	minOutputSet        bool
 	stripTemperatureSet bool
+	softCooldownMaxSet  bool
 }
 
 // effectiveMinOutputTokens applies the v1 default when a zero-value Config was
@@ -78,21 +84,30 @@ func (c Config) effectiveStripTemperature() bool {
 	return c.StripTemperature
 }
 
+func (c Config) effectiveSoftCooldownMaxSeconds() float64 {
+	if !c.softCooldownMaxSet && c.SoftCooldownMaxSeconds <= 0 {
+		return defaultSoftCooldownMaxSec
+	}
+	return c.SoftCooldownMaxSeconds
+}
+
 func defaultConfig() Config {
 	return Config{
-		Enabled:              false,
-		TimeoutSeconds:       defaultTimeoutSeconds,
-		StreamTimeoutSeconds: defaultStreamTimeoutSeconds,
-		ModelsTTLSeconds:     defaultModelsTTLSeconds,
-		MaxConcurrent:        defaultMaxConcurrent,
-		AutoClaimLogin:       false,
-		MediaEnabled:         false,
-		MinOutputTokens:      defaultMinOutputTokens,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
-		DailyActive:          false,
-		DailyActiveModel:     "",
+		Enabled:                false,
+		TimeoutSeconds:         defaultTimeoutSeconds,
+		StreamTimeoutSeconds:   defaultStreamTimeoutSeconds,
+		ModelsTTLSeconds:       defaultModelsTTLSeconds,
+		MaxConcurrent:          defaultMaxConcurrent,
+		AutoClaimLogin:         false,
+		MediaEnabled:           false,
+		MinOutputTokens:        defaultMinOutputTokens,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		DailyActive:            false,
+		DailyActiveModel:       "",
+		SoftCooldownMaxSeconds: defaultSoftCooldownMaxSec,
+		softCooldownMaxSet:     true,
 	}
 }
 
@@ -126,7 +141,8 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 		case "enabled", "timeout_seconds", "stream_timeout_seconds",
 			"models_ttl_seconds", "max_concurrent", "auto_claim_login",
 			"media_enabled", "min_output_tokens", "strip_temperature",
-			"daily_active", "daily_active_model", "daily_active_time":
+			"daily_active", "daily_active_model", "daily_active_time",
+			"soft_cooldown_max_seconds":
 			raw[key] = value
 		}
 	}
@@ -140,18 +156,19 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 
 func configValues(cfg Config) map[string]any {
 	return map[string]any{
-		"enabled":                cfg.Enabled,
-		"timeout_seconds":        cfg.TimeoutSeconds,
-		"stream_timeout_seconds": cfg.StreamTimeoutSeconds,
-		"models_ttl_seconds":     cfg.ModelsTTLSeconds,
-		"max_concurrent":         cfg.MaxConcurrent,
-		"auto_claim_login":       cfg.AutoClaimLogin,
-		"media_enabled":          cfg.MediaEnabled,
-		"min_output_tokens":      cfg.MinOutputTokens,
-		"strip_temperature":      cfg.StripTemperature,
-		"daily_active":           cfg.DailyActive,
-		"daily_active_model":     cfg.DailyActiveModel,
-		"daily_active_time":      cfg.DailyActiveTime,
+		"enabled":                   cfg.Enabled,
+		"timeout_seconds":           cfg.TimeoutSeconds,
+		"stream_timeout_seconds":    cfg.StreamTimeoutSeconds,
+		"models_ttl_seconds":        cfg.ModelsTTLSeconds,
+		"max_concurrent":            cfg.MaxConcurrent,
+		"auto_claim_login":          cfg.AutoClaimLogin,
+		"media_enabled":             cfg.MediaEnabled,
+		"min_output_tokens":         cfg.MinOutputTokens,
+		"strip_temperature":         cfg.StripTemperature,
+		"daily_active":              cfg.DailyActive,
+		"daily_active_model":        cfg.DailyActiveModel,
+		"daily_active_time":         cfg.DailyActiveTime,
+		"soft_cooldown_max_seconds": cfg.SoftCooldownMaxSeconds,
 	}
 }
 
@@ -186,6 +203,11 @@ func normalizeConfig(raw map[string]any) Config {
 	cfg.DailyActive = isTrue(raw["daily_active"])
 	cfg.DailyActiveModel = strings.TrimSpace(pointsText(raw["daily_active_model"]))
 	cfg.DailyActiveTime = normalizeClockTime(raw["daily_active_time"])
+	cfg.SoftCooldownMaxSeconds = boundedFloat(
+		raw["soft_cooldown_max_seconds"], defaultSoftCooldownMaxSec,
+		minSoftCooldownMaxSeconds, maxSoftCooldownMaxSeconds,
+	)
+	cfg.softCooldownMaxSet = true
 	return cfg
 }
 

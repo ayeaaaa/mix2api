@@ -1616,7 +1616,7 @@ func TestCreditsApplyLimitsRealmOverridesAndDefaultWindow(t *testing.T) {
 		t.Fatalf("usage projection = %+v %+v %+v",
 			account.DailyTokensToday, account.DailyCreditsToday, account.ModelDailyTokens)
 	}
-	if !account.FreeModels["hy3"] {
+	if !account.FreeModels["hy4flash-free"] {
 		t.Fatalf("intl free models = %+v", account.FreeModels)
 	}
 	account.mu.RUnlock()
@@ -1701,9 +1701,9 @@ func TestCreditsPoolGuardHookBlocksOnlyPaidModels(t *testing.T) {
 	}
 	counts := map[string]int{}
 	for i := 0; i < 8; i++ {
-		account, err := pool.Pick("hy3", "", nil)
+		account, err := pool.Pick("hy4flash-free", "", nil)
 		if err != nil {
-			t.Fatalf("Pick hy3: %v", err)
+			t.Fatalf("Pick hy4flash-free: %v", err)
 		}
 		counts[account.Auth.UID]++
 	}
@@ -1720,9 +1720,9 @@ func TestCreditsPoolGuardHookBlocksOnlyPaidModels(t *testing.T) {
 	})
 	counts = map[string]int{}
 	for i := 0; i < 8; i++ {
-		account, err := pool.Pick("hy3", "", nil)
+		account, err := pool.Pick("hy4flash-free", "", nil)
 		if err != nil {
-			t.Fatalf("Pick hy3 after credit cap: %v", err)
+			t.Fatalf("Pick hy4flash-free after credit cap: %v", err)
 		}
 		counts[account.Auth.UID]++
 	}
@@ -1738,7 +1738,7 @@ func TestCreditsPoolGuardHookBlocksOnlyPaidModels(t *testing.T) {
 	}, map[string]any{
 		"tokens": map[string]any{"a": 10},
 	})
-	if _, err := pool.Pick("hy3", "", map[string]bool{"b": true}); !errors.Is(err, ErrNoAccount) {
+	if _, err := pool.Pick("hy4flash-free", "", map[string]bool{"b": true}); !errors.Is(err, ErrNoAccount) {
 		t.Fatalf("daily token guard exempted a free model: %v", err)
 	}
 }

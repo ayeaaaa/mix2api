@@ -155,6 +155,13 @@ type Account struct {
 	activeConcurrent int
 	maxConcurrent    int
 	lastUsed         time.Time
+
+	// Runtime scheduling/rate-limit state. These fields are in-memory only,
+	// matching upstream v2.5.2 (not persisted in state.json), and guarded by mu.
+	rateErrCount   int
+	recentRequests []time.Time
+	recent429s     []time.Time
+	modelCoolUntil map[string]time.Time
 }
 
 // AccountView is the v1-compatible public account row. It intentionally
@@ -329,15 +336,16 @@ func (a *Account) healthyLocked(now time.Time) bool {
 		!a.Auth.SessionCapped && !a.State.CoolUntil.After(now)
 }
 
-// Ready reports whether the account is healthy and every active guard allows
-// model.
+// Ready reports whether the account is healthy, the model is not cooling, and
+// every active guard allows model.
 func (a *Account) Ready(now time.Time, model string) bool {
 	if a == nil {
 		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.healthyLocked(now) && a.guardBlockedLocked(model) == ""
+	return a.healthyLocked(now) && !a.modelCoolingLocked(model, now) &&
+		a.guardBlockedLocked(model) == ""
 }
 
 // ReserveBlocked reports the v1 low-credit guard. An unknown balance never
@@ -759,21 +767,168 @@ func (a *Account) markAuthFailureLocked(message string) bool {
 	return stateChanged
 }
 
-// hasSelectionState snapshots the scheduler fields used by Pick. live is false
+const (
+	rateWindowSeconds        = 60 * time.Second
+	ratePenaltyWindowSeconds = 10 * time.Minute
+	rateErrCap               = 6
+)
+
+// selectionState snapshots the scheduler fields used by Pick. live is false
 // once Remove has tombstoned the account.
-func (a *Account) hasSelectionState() (uid string, active, max int, lastUsed time.Time, live bool) {
+type accountSelectionState struct {
+	uid          string
+	active       int
+	max          int
+	lastUsed     time.Time
+	live         bool
+	credit       float64
+	creditKnown  bool
+	rpm          int
+	recent429    int
+	modelCooling bool
+}
+
+func (a *Account) selectionState(now time.Time, model string) accountSelectionState {
 	if a == nil {
-		return "", 0, 1, time.Time{}, false
+		return accountSelectionState{max: 1}
 	}
 	a.credentialMu.Lock()
 	defer a.credentialMu.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	uid = strings.TrimSpace(a.Auth.UID)
+	uid := strings.TrimSpace(a.Auth.UID)
 	if uid == "" {
 		uid = strings.TrimSpace(a.State.UID)
 	}
-	return uid, a.activeConcurrent, normalizedMaxConcurrent(a.maxConcurrent), a.lastUsed, !a.Deleted
+	credit, creditKnown := a.availableCreditsLocked()
+	return accountSelectionState{
+		uid:          uid,
+		active:       a.activeConcurrent,
+		max:          normalizedMaxConcurrent(a.maxConcurrent),
+		lastUsed:     a.lastUsed,
+		live:         !a.Deleted,
+		credit:       credit,
+		creditKnown:  creditKnown,
+		rpm:          a.recentRequestCountLocked(now),
+		recent429:    a.recent429CountLocked(now),
+		modelCooling: a.modelCoolingLocked(model, now),
+	}
+}
+
+func (a *Account) availableCreditsLocked() (float64, bool) {
+	if a.Credits != nil {
+		for _, value := range []any{a.Credits.Remain, a.Credits.Available} {
+			if number, ok := numericValue(value); ok {
+				return number, true
+			}
+		}
+	}
+	if raw, ok := a.Auth.extraFields["credit"]; ok {
+		var value any
+		if json.Unmarshal(raw, &value) == nil {
+			if number, ok := numericValue(value); ok {
+				return number, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func normalizeModelID(model string) string {
+	return strings.ToLower(strings.TrimSpace(model))
+}
+
+func (a *Account) recordRequestLocked(now time.Time) {
+	cutoff := now.Add(-rateWindowSeconds)
+	kept := a.recentRequests[:0]
+	for _, ts := range a.recentRequests {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.recentRequests = append(kept, now)
+}
+
+func (a *Account) recentRequestCountLocked(now time.Time) int {
+	cutoff := now.Add(-rateWindowSeconds)
+	kept := a.recentRequests[:0]
+	for _, ts := range a.recentRequests {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.recentRequests = kept
+	return len(a.recentRequests)
+}
+
+func (a *Account) record429Locked(now time.Time) {
+	cutoff := now.Add(-ratePenaltyWindowSeconds)
+	kept := a.recent429s[:0]
+	for _, ts := range a.recent429s {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.recent429s = append(kept, now)
+}
+
+func (a *Account) recent429CountLocked(now time.Time) int {
+	cutoff := now.Add(-ratePenaltyWindowSeconds)
+	kept := a.recent429s[:0]
+	for _, ts := range a.recent429s {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.recent429s = kept
+	return len(a.recent429s)
+}
+
+func (a *Account) modelCoolingLocked(model string, now time.Time) bool {
+	mid := normalizeModelID(model)
+	if mid == "" || len(a.modelCoolUntil) == 0 {
+		return false
+	}
+	until, ok := a.modelCoolUntil[mid]
+	if !ok {
+		return false
+	}
+	if now.Before(until) {
+		return true
+	}
+	delete(a.modelCoolUntil, mid)
+	return false
+}
+
+func (a *Account) setModelCooldownLocked(model string, delay time.Duration, now time.Time) {
+	mid := normalizeModelID(model)
+	if mid == "" || delay <= 0 {
+		return
+	}
+	if a.modelCoolUntil == nil {
+		a.modelCoolUntil = make(map[string]time.Time)
+	}
+	until := now.Add(delay)
+	if existing, ok := a.modelCoolUntil[mid]; !ok || until.After(existing) {
+		a.modelCoolUntil[mid] = until
+	}
+}
+
+func (a *Account) clearModelCooldownLocked(model string) {
+	if len(a.modelCoolUntil) == 0 {
+		return
+	}
+	if strings.TrimSpace(model) == "" {
+		a.modelCoolUntil = nil
+		return
+	}
+	delete(a.modelCoolUntil, normalizeModelID(model))
+}
+
+func (a *Account) clearRateStateLocked() {
+	a.rateErrCount = 0
+	a.recent429s = nil
+	a.modelCoolUntil = nil
 }
 
 func (a *Account) setMaxConcurrent(max int) {

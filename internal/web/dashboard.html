@@ -2938,6 +2938,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '思考': 'Reasoning',
     '思考 Token：DeepSeek/R1 等推理模型的思考量': 'Reasoning tokens: how much reasoning models such as DeepSeek/R1 think',
     '思考档位': 'Reasoning levels',
+    '跟随客户端': 'Follow client',
+    '关闭思考 (none)': 'Disable reasoning (none)',
+    '强制覆盖': 'Override client',
     '总 Token': 'Total tokens',
     '总 Token 占比进度条': 'Total-token share bar',
     '总 token': 'Total tokens',
@@ -3633,6 +3636,36 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '账号当日消费的积分达到该值后，只允许请求免费模型（目录中标记为 x0.00 的模型），需要花费积分的模型自动切到其他账号；本地时间 0 点后自动恢复。填 0 表示关闭（默认）。': 'Once the credit spend of an account for the day reaches this, only free models are allowed (those marked x0.00 in the catalog) and models that cost credits switch to other accounts; it recovers after local midnight. 0 turns it off (default).',
     '账号，之后相关请求都会走该账号': 'account; requests will then go through it',
     '定时自动打卡': 'scheduled check-in',
+    '签到平滑': 'Check-in pacing',
+    '最小延时': 'Min delay',
+    '最大延时': 'Max delay',
+    '整点错峰': 'Hourly jitter',
+    '保存签到平滑': 'Save check-in pacing',
+    '保存失败: 签到平滑设置必须是有效数字': 'Save failed: check-in pacing values must be valid numbers',
+    '保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数': 'Save failed: delays must be 0-300/0-600 with min <= max, and hourly jitter must be an integer from 0 to 59',
+    '签到平滑设置已保存': 'Check-in pacing settings saved',
+    '用量明细保留策略': 'Usage detail retention policy',
+    '最近请求上限': 'Recent request limit',
+    '按天保留': 'Keep by days',
+    '按行保留': 'Keep by rows',
+    '条（0 = 不限）': 'rows (0 = unlimited)',
+    '天（0 = 不限）': 'days (0 = unlimited)',
+    '行（0 = 不限）': 'rows (0 = unlimited)',
+    '保存保留策略': 'Save retention policy',
+    '立即裁剪': 'Prune now',
+    '尚无裁剪记录': 'No prune runs yet',
+    '保留天数': 'Retention days',
+    '保留行数': 'Retention rows',
+    '没有符合条件的记录': 'no rows matched retention',
+    '裁剪失败': 'Prune failed',
+    '裁剪任务正在运行，请稍后再试': 'Prune is already running; please try again later',
+    '上限：1000 条/页（在设置中调整）': 'Limit: 1000 rows/page (adjust in settings)',
+    '上限：不限（在设置中调整）': 'Limit: unlimited (adjust in settings)',
+    '(默认：最近 1000 条，不裁剪明细)': '(Default: recent 1000 rows, no detail pruning)',
+    '用量明细保留策略已保存': 'Usage detail retention policy saved',
+    '原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。': 'Raw detail rows (usage.jsonl) can be pruned by age and row count: before pruning, rows are aggregated per hour into usage.jsonl.pruned.gz and the rollup buckets are kept; the background job checks every 6 hours.',
+    '最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。': 'The recent request limit only caps the recent-request page size; 0 = unlimited. Retention days and retention rows set to 0 disable that rule. Defaults: recent limit 1000 rows and no detail pruning.',
+    '批量/定时签到与保活在相邻账号的真实上游调用间随机延时，0 = 不延时；整点任务按日期+小时确定性错峰 0~N 分钟，0 = 整点准时。单账号手动操作不等待。': 'Batch/scheduled check-in and keep-alive sleep a random delay between consecutive real upstream calls; 0 = no delay. Hourly jobs jitter deterministically by date+hour within 0~N minutes; 0 = exact hour. Single-account manual actions do not wait.',
     '关闭后调度器不再自动打卡（定时、启动补跑、立即巡检保活都跳过）；账号上的手动打卡不受影响': 'When off, the scheduler no longer runs the check-in (scheduled slots, startup catch-up and the keep-alive check-now all skip it); the manual check-in on each account still works',
     '走网页通道': 'use the web channel',
     '证书失败改走活跃上报': 'report activity when the certificate fails',
@@ -3864,6 +3897,10 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '端口必须是整数': 'Port must be an integer'
   };
   var HANT_PHRASES = {
+    "思考档位": "思考檔位",
+    "跟随客户端": "跟隨用戶端",
+    "关闭思考 (none)": "關閉思考 (none)",
+    "强制覆盖": "強制覆寫",
     "模型受限": "模型受限",
     "入站 IP 黑名单": "入站 IP 黑名單",
     "保存 IP 访问控制": "儲存 IP 存取控制",
@@ -4644,7 +4681,31 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "粘贴 auth.json 导入账号": "貼上 auth.json 匯入帳號",
     "导入小浣熊账号": "匯入小浣熊帳號",
     "需要重新登录": "需要重新登入",
-    "会话已达 30 天上限，请重新导入 auth.json": "會話已達 30 天上限，請重新匯入 auth.json"
+    "会话已达 30 天上限，请重新导入 auth.json": "會話已達 30 天上限，請重新匯入 auth.json",
+    "用量明细保留策略": "用量明細保留策略",
+    "最近请求上限": "最近請求上限",
+    "按天保留": "按天保留",
+    "按行保留": "按行保留",
+    "条（0 = 不限）": "條（0 = 不限）",
+    "天（0 = 不限）": "天（0 = 不限）",
+    "行（0 = 不限）": "行（0 = 不限）",
+    "保存保留策略": "儲存保留策略",
+    "立即裁剪": "立即裁剪",
+    "尚无裁剪记录": "尚無裁剪記錄",
+    "保留天数": "保留天數",
+    "保留行数": "保留行數",
+    "没有符合条件的记录": "沒有符合條件的記錄",
+    "裁剪失败": "裁剪失敗",
+    "裁剪任务正在运行，请稍后再试": "裁剪任務正在執行，請稍後再試",
+    "上限：1000 条/页（在设置中调整）": "上限：1000 條/頁（在設定中調整）",
+    "上限：不限（在设置中调整）": "上限：不限（在設定中調整）",
+    "(默认：最近 1000 条，不裁剪明细)": "(預設：最近 1000 條，不裁剪明細)",
+    "用量明细保留策略已保存": "用量明細保留策略已儲存",
+    "保存失败: 签到平滑设置必须是有效数字": "儲存失敗: 簽到平滑設定必須是有效數字",
+    "保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数": "儲存失敗: 延時範圍 0-300/0-600 且最小<=最大，整點錯峰為 0-59 整數",
+    "签到平滑设置已保存": "簽到平滑設定已儲存",
+    "原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。": "原始明細（usage.jsonl）可按天數與行數自動裁剪：裁剪前按小時聚合歸檔到 usage.jsonl.pruned.gz，rollup 聚合桶保留不動；後台每 6 小時檢查一次。",
+    "最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。": "最近請求上限只限制最近請求的分頁大小，0 = 不限；保留天數和保留行數填 0 = 不按該規則裁剪。預設最近請求上限 1000 條、不裁剪明細。"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -4902,7 +4963,37 @@ html[data-console-layout="on"] #classicTitle {display:none}
     [/含失败共 ([\d,]+) 次/, function(m, n){ return n + ' calls including failures'; }],
     [/失败 ([\d,]+) 次/, function(m, n){ return n + ' failed'; }],
     [/已绑定 (\d+) 个账号/, function(m, n){ return n + ' accounts bound'; }],
-    [/^(\d+) 个账号，(\d+) 个健康；账号在「账号」页的小浣熊视图管理。$/, function(m, a, b){ return a + ' accounts, ' + b + ' healthy; manage accounts in the Raccoon view on the Accounts page.'; }]
+    [/^(\d+) 个账号，(\d+) 个健康；账号在「账号」页的小浣熊视图管理。$/, function(m, a, b){ return a + ' accounts, ' + b + ' healthy; manage accounts in the Raccoon view on the Accounts page.'; }],
+    [/^上限：(\d+) 条\/页（在设置中调整）$/, function(m, n){ return 'Limit: ' + n + ' rows/page (adjust in settings)'; }],
+    [/^\(最近 (\d+) 条 \/ 按天 (\d+) \/ 按行 (\d+)\)$/, function(m, a, b, c){ return '(recent ' + a + ' rows / keep ' + b + ' days / keep ' + c + ' rows)'; }],
+    [/^(.+)必须是 0-(\d+) 的整数$/, function(m, label, max){ return translate(label) + ' must be an integer between 0 and ' + max; }],
+    [/^上次裁剪失败：(.+)$/, function(m, reason){ return 'Last prune failed: ' + translate(reason); }],
+    [/^上次裁剪：跳过（(.+)）$/, function(m, reason){ return 'Last prune: skipped (' + translate(reason) + ')'; }],
+    [/^上次裁剪：删除 (\d+) 条 \/ 保留 (\d+) 条 \/ 总计 (\d+) 条(?:（耗时 (\d+) ms）)?(?: · (.+))?$/, function(m, pruned, kept, total, duration, at){
+      var out = 'Last prune: removed ' + pruned + ' rows / kept ' + kept + ' rows / total ' + total + ' rows';
+      if(duration != null) out += ' (took ' + duration + ' ms)';
+      if(at != null) out += ' · ' + at;
+      return out;
+    }],
+    [/^裁剪失败: ?(.*)$/, function(m, reason){ return 'Prune failed' + (reason ? ': ' + translate(reason) : ''); }],
+    [/^未裁剪：(.+)$/, function(m, reason){ return 'Not pruned: ' + translate(reason); }],
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return 'Prune complete: removed ' + pruned + ' rows, kept ' + kept + ' rows'; }]
+  ];
+  var HANT_RULES = [
+    [/^上限：(\d+) 条\/页（在设置中调整）$/, function(m, n){ return '上限：' + n + ' 條/頁（在設定中調整）'; }],
+    [/^\(最近 (\d+) 条 \/ 按天 (\d+) \/ 按行 (\d+)\)$/, function(m, a, b, c){ return '(最近 ' + a + ' 條 / 按天 ' + b + ' / 按行 ' + c + ')'; }],
+    [/^(.+)必须是 0-(\d+) 的整数$/, function(m, label, max){ return translateHant(label) + '必須是 0-' + max + ' 的整數'; }],
+    [/^上次裁剪失败：(.+)$/, function(m, reason){ return '上次裁剪失敗：' + translateHant(reason); }],
+    [/^上次裁剪：跳过（(.+)）$/, function(m, reason){ return '上次裁剪：跳過（' + translateHant(reason) + '）'; }],
+    [/^上次裁剪：删除 (\d+) 条 \/ 保留 (\d+) 条 \/ 总计 (\d+) 条(?:（耗时 (\d+) ms）)?(?: · (.+))?$/, function(m, pruned, kept, total, duration, at){
+      var out = '上次裁剪：刪除 ' + pruned + ' 條 / 保留 ' + kept + ' 條 / 總計 ' + total + ' 條';
+      if(duration != null) out += '（耗時 ' + duration + ' ms）';
+      if(at != null) out += ' · ' + at;
+      return out;
+    }],
+    [/^裁剪失败: ?(.*)$/, function(m, reason){ return '裁剪失敗' + (reason ? ': ' + translateHant(reason) : ''); }],
+    [/^未裁剪：(.+)$/, function(m, reason){ return '未裁剪：' + translateHant(reason); }],
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return '裁剪完成：刪除 ' + pruned + ' 條，保留 ' + kept + ' 條'; }]
   ];
   var KEYS = Object.keys(DICT);
   KEYS.sort(function(a, b){ return b.length - a.length; });
@@ -4960,6 +5051,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
   function translateHant(text){
     var s = String(text == null ? '' : text);
     var whole = Object.prototype.hasOwnProperty.call(HANT_PHRASES, s) ? HANT_PHRASES[s] : null;
+    if(whole != null) return whole;
+    for(var r = 0; r < HANT_RULES.length; r++) s = s.replace(HANT_RULES[r][0], HANT_RULES[r][1]);
+    whole = Object.prototype.hasOwnProperty.call(HANT_PHRASES, s) ? HANT_PHRASES[s] : null;
     if(whole != null) return whole;
     var out = '';
     var i = 0;
@@ -6229,12 +6323,14 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
       <h2 style="margin:0">最近请求<em id="recentRealmTag" style="color:var(--dim);font-weight:500"></em><em id="recentCount"></em></h2>
       <div style="display:inline-flex;align-items:center;gap:8px">
         <span style="font-size:12px;color:var(--dim)">显示条数:</span>
-        <div style="display:inline-flex;gap:3px;background:var(--panel2);padding:3px;border-radius:8px;border:1px solid var(--line)">
+        <div id="recentLimitButtons" style="display:inline-flex;gap:3px;background:var(--panel2);padding:3px;border-radius:8px;border:1px solid var(--line)">
           <button class="range-btn" id="btnRecentLimit10" onclick="setRecentLimit(10)">10</button>
           <button class="range-btn" id="btnRecentLimit20" onclick="setRecentLimit(20)">20</button>
           <button class="range-btn" id="btnRecentLimit50" onclick="setRecentLimit(50)">50</button>
           <button class="range-btn" id="btnRecentLimit100" onclick="setRecentLimit(100)">100</button>
         </div>
+        <span id="recentLimitExtra" style="display:none;gap:3px"></span>
+        <span id="recentLimitHint" style="font-size:11px;color:var(--dim)">上限：1000 条/页（在设置中调整）</span>
       </div>
     </div>
     <div id="recent" class="table-wrap"></div>
@@ -6616,6 +6712,28 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         </div>
         <div style="font-size:11px;color:var(--dim);margin:4px 0 10px">失败重试 0 = 关闭；重试截止当天 23:59。</div>
         <button class="sec mini" onclick="saveDoubaoSettings(this)">保存豆包调度</button>
+      </div>
+      <div class="card schedule-provider-card" id="scheduleCardCheckinPacing">
+        <div class="k">签到平滑</div>
+        <div style="display:flex;align-items:center;gap:8px;margin:4px 0 10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            最小延时
+            <input id="setCheckinDelayMin" type="number" min="0" max="300" step="0.1" placeholder="3" style="width:72px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            秒
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            最大延时
+            <input id="setCheckinDelayMax" type="number" min="0" max="600" step="0.1" placeholder="8" style="width:72px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            秒
+          </label>
+          <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim)">
+            整点错峰
+            <input id="setCheckinJitterMinutes" type="number" min="0" max="59" step="1" placeholder="0" style="width:64px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;color:var(--fg)">
+            分钟
+          </label>
+        </div>
+        <div style="font-size:11px;color:var(--dim);margin:4px 0 10px">批量/定时签到与保活在相邻账号的真实上游调用间随机延时，0 = 不延时；整点任务按日期+小时确定性错峰 0~N 分钟，0 = 整点准时。单账号手动操作不等待。</div>
+        <button class="sec mini" onclick="saveCheckinPacing(this)">保存签到平滑</button>
       </div>
     </div>
   </section>
@@ -8595,6 +8713,39 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
             <button onclick="saveUsageKeep(this)">保存</button>
           </div>
         </div>
+      </section>
+      <section data-settings-group="system" data-cat="system">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:10px">
+          <div>
+            <h2 style="margin:0">用量明细保留策略 <em id="setUsageRetentionState"></em></h2>
+            <div style="font-size:12px;color:var(--dim);margin-top:4px">
+              原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。
+            </div>
+            <div style="font-size:12px;color:var(--dim);margin-top:4px">
+              最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
+              最近请求上限
+              <input id="setUsageRecentMaxRows" type="number" min="0" max="100000" step="1" placeholder="1000" style="width:100px">
+              条（0 = 不限）
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
+              按天保留
+              <input id="setUsageRetentionDays" type="number" min="0" max="3650" step="1" placeholder="0" style="width:90px">
+              天（0 = 不限）
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;min-height:40px">
+              按行保留
+              <input id="setUsageRetentionMaxRows" type="number" min="0" max="2000000" step="1" placeholder="0" style="width:110px">
+              行（0 = 不限）
+            </label>
+            <button onclick="saveUsageRetention(this)">保存保留策略</button>
+            <button class="sec" onclick="pruneUsageNow(this)">立即裁剪</button>
+          </div>
+        </div>
+        <div id="setUsageRetentionPruneState" style="font-size:12px;color:var(--dim);margin-top:8px">尚无裁剪记录</div>
       </section>
       <section data-cat="limits">
         <h2>单请求体上限</h2>
@@ -12246,8 +12397,9 @@ async function initRealm(){
   if(viewFromUrl === 'codearts-intl' && (window.REALM_OPTIONS || []).includes('codearts-intl')) window.VIEW_REALM = viewFromUrl;
   if(viewFromUrl === 'raccoon' && (window.REALM_OPTIONS || []).includes('raccoon')) window.VIEW_REALM = viewFromUrl;
   if(viewFromUrl === 'doubao' && (window.REALM_OPTIONS || []).includes('doubao')) window.VIEW_REALM = viewFromUrl;
-  const limitFromUrl = new URLSearchParams(window.location.search).get('limit');
-  if(limitFromUrl && [10, 20, 50, 100].includes(parseInt(limitFromUrl, 10))) RECENT_LIMIT = parseInt(limitFromUrl, 10);
+  const limitFromUrl = parseInt(new URLSearchParams(window.location.search).get('limit'), 10);
+  if(limitFromUrl && recentLimitOptions().includes(limitFromUrl)) RECENT_LIMIT = limitFromUrl;
+  updateRecentLimitButtons();
   window.updateUI();
   // 两个 CodeArts 站都在 /realm 里上报时各拉一份概览：顶部的两张卡片要能同
   // 时显示各自的账号/配额数字，而不是等用户切过去才有。拉哪个站都只渲染
@@ -12594,6 +12746,89 @@ function renderModelsSourceLine(meta){
     + ' · 建议点击「刷新模型清单」获取最新数据</span>';
 }
 
+function normalizeModelReasoningEffortRules(raw){
+  const out = {};
+  if(!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  Object.keys(raw).forEach(function(key){
+    const id = String(key || '').trim().toLowerCase();
+    if(!id) return;
+    const rule = raw[key];
+    if(!rule || typeof rule !== 'object' || Array.isArray(rule)) return;
+    const effort = typeof rule.effort === 'string' ? rule.effort.trim().toLowerCase() : '';
+    if(!effort) return;
+    out[id] = {effort: effort, override: rule.override === true};
+  });
+  return out;
+}
+
+const modelEffortSaves = new Set();
+
+function renderModelReasoningControl(model){
+  if(!model || typeof model !== 'object') return '';
+  const levels = [...new Set((model.reasoning_efforts || [])
+    .map(level => String(level).trim().toLowerCase())
+    .filter(level => level && level !== 'none'))];
+  const canDisable = model.reasoning_can_disable === true;
+  if(model.reasoning_fixed_effort || (levels.length <= 1 && !canDisable)) return '';
+  const id = String(model.id || '').trim().toLowerCase();
+  if(!id) return '';
+  const rules = normalizeModelReasoningEffortRules(window.MODEL_REASONING_EFFORTS || {});
+  const rule = Object.prototype.hasOwnProperty.call(rules, id) ? rules[id] : null;
+  const value = rule ? rule.effort : '';
+  const disabled = modelEffortSaves.has(id) ? ' disabled' : '';
+  const options = [['', '跟随客户端'], ...levels.map(level => [level, level])];
+  if(canDisable) options.push(['none', '关闭思考 (none)']);
+  const selected = options.some(([level]) => level === value);
+  return '<div data-model-effort-id="' + esc(id) + '" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:4px">'
+    + '<select aria-label="思考档位" style="max-width:100%;font-size:12px" onchange="saveModelReasoningControl(this)"' + disabled + '>'
+    + (selected ? '' : '<option disabled selected>' + esc(value) + '</option>')
+    + options.map(([level, label]) => '<option value="' + esc(level) + '"'
+      + (level === value ? ' selected' : '') + '>' + esc(label) + '</option>').join('')
+    + '</select>'
+    + (value ? '<label style="font-size:11px;white-space:nowrap"><input type="checkbox"'
+      + (rule && rule.override === true ? ' checked' : '') + disabled
+      + ' onchange="saveModelReasoningControl(this)">强制覆盖</label>' : '')
+    + '</div>';
+}
+
+async function saveModelReasoningControl(control){
+  if(!control) return;
+  const row = control.closest ? control.closest('[data-model-effort-id]') : null;
+  if(!row) return;
+  const id = String((row.dataset && row.dataset.modelEffortId) || '').trim().toLowerCase();
+  if(!id || modelEffortSaves.has(id)) return;
+  const select = row.querySelector('select');
+  if(!select) return;
+  const checkbox = row.querySelector('input[type="checkbox"]');
+  const effort = String(select.value || '').trim().toLowerCase();
+  const override = !!(effort && checkbox && checkbox.checked);
+  modelEffortSaves.add(id);
+  control.disabled = true;
+  select.disabled = true;
+  if(checkbox) checkbox.disabled = true;
+  try {
+    const saved = await postJSON('/settings/save', {
+      model_reasoning_efforts: {[id]: {effort, override}}
+    });
+    const rules = normalizeModelReasoningEffortRules(window.MODEL_REASONING_EFFORTS || {});
+    const canonical = normalizeModelReasoningEffortRules(saved && saved.model_reasoning_efforts);
+    if(Object.prototype.hasOwnProperty.call(canonical, id)){
+      window.MODEL_REASONING_EFFORTS = {...rules, [id]: canonical[id]};
+    } else {
+      delete rules[id];
+      window.MODEL_REASONING_EFFORTS = rules;
+    }
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    modelEffortSaves.delete(id);
+    control.disabled = false;
+    select.disabled = false;
+    if(checkbox) checkbox.disabled = false;
+    renderAvailableModels();
+  }
+}
+
 function renderAvailableModels(){
   const tb = document.querySelector('#modelsTable tbody');
   if(!tb) return;
@@ -12736,6 +12971,7 @@ function renderAvailableModels(){
     if(effortNotes.length){
       effort += '<div style="font-size:11px;color:var(--dim);margin-top:2px">' + effortNotes.join(' · ') + '</div>';
     }
+    effort += renderModelReasoningControl(m);
 
     // 6. 名称（默认模型带星标；描述挂在名称的悬浮提示上）
     const nm = String(m.name || '').trim();
@@ -16968,6 +17204,9 @@ async function refreshInner(gen){
     // 取数期间又发起了更新的一轮（例如刚切了区域），这批结果已经过期，
     // 直接扔掉，交给排队的那一轮渲染，免得把旧区域的数字画上去。
     if(gen !== REFRESH_GEN) return;
+    if(recent && recent.recent_max_rows !== undefined && recent.recent_max_rows !== null){
+      applyUsageRecentMaxRows(recent.recent_max_rows);
+    }
     document.getElementById('statusDot').className = 'dot';
   }catch(e){
     if(gen === REFRESH_GEN){
@@ -17137,8 +17376,10 @@ document.addEventListener('DOMContentLoaded', function(){
   initPageNav(document.querySelector('.main-page.active'));
 });
 
+window.USAGE_RECENT_MAX_ROWS = 1000;
+const RECENT_LIMIT_BASE_OPTIONS = [10, 20, 50, 100];
 let RECENT_LIMIT = parseInt(localStorage.getItem('WB_RECENT_LIMIT') || '20', 10);
-if(![10, 20, 50, 100].includes(RECENT_LIMIT)) RECENT_LIMIT = 20;
+if(!RECENT_LIMIT_BASE_OPTIONS.includes(RECENT_LIMIT)) RECENT_LIMIT = 20;
 let RECENT_PAGE = 1;
 let RECENT_TOTAL_PAGES = 1;
 // 最近请求表上次真正画进 DOM 的内容指纹（见 refreshInner 里的 recentFp）。
@@ -17175,17 +17416,66 @@ function renderRecentView(){
   renderConsoleInsights(RECENT_RENDER.rows, window.ACCOUNTS || []);
 }
 
+function usageRecentCap(){
+  const raw = Number(window.USAGE_RECENT_MAX_ROWS);
+  if(!Number.isFinite(raw) || raw < 0) return 1000;
+  return Math.floor(raw);
+}
+
+function recentLimitOptions(){
+  const cap = usageRecentCap();
+  if(cap === 0) return RECENT_LIMIT_BASE_OPTIONS.slice();
+  const opts = RECENT_LIMIT_BASE_OPTIONS.filter(n => n <= cap);
+  if(!opts.length) opts.push(Math.max(1, cap));
+  return opts;
+}
+
+function currentRecentLimit(){
+  return RECENT_LIMIT;
+}
+
+function applyUsageRecentMaxRows(value){
+  const raw = Number(value);
+  window.USAGE_RECENT_MAX_ROWS = (Number.isFinite(raw) && raw >= 0) ? Math.floor(raw) : 1000;
+  updateRecentLimitButtons();
+  return window.USAGE_RECENT_MAX_ROWS;
+}
+
 function updateRecentLimitButtons(){
-  [10, 20, 50, 100].forEach(n => {
+  const opts = recentLimitOptions();
+  if(!opts.includes(RECENT_LIMIT)){
+    const lower = opts.filter(n => n <= RECENT_LIMIT);
+    RECENT_LIMIT = lower.length ? lower[lower.length - 1] : opts[opts.length - 1];
+    RECENT_PAGE = 1;
+  }
+  RECENT_LIMIT_BASE_OPTIONS.forEach(n => {
     const btn = document.getElementById('btnRecentLimit' + n);
-    if(btn) btn.classList.toggle('active', RECENT_LIMIT === n);
+    if(!btn) return;
+    const allowed = opts.includes(n);
+    btn.hidden = !allowed;
+    btn.disabled = !allowed;
+    btn.style.display = allowed ? '' : 'none';
+    btn.classList.toggle('active', RECENT_LIMIT === n);
   });
+  const extra = document.getElementById('recentLimitExtra');
+  if(extra){
+    const extraOpts = opts.filter(n => !RECENT_LIMIT_BASE_OPTIONS.includes(n));
+    extra.innerHTML = extraOpts.map(n => '<button class="range-btn' + (RECENT_LIMIT === n ? ' active' : '') + '" id="btnRecentLimit' + n + '" onclick="setRecentLimit(' + n + ')">' + n + '</button>').join('');
+    extra.style.display = extraOpts.length ? 'inline-flex' : 'none';
+  }
+  const hint = document.getElementById('recentLimitHint');
+  if(hint){
+    const cap = usageRecentCap();
+    hint.textContent = cap === 0 ? '上限：不限（在设置中调整）' : ('上限：' + cap + ' 条/页（在设置中调整）');
+  }
 }
 
 function setRecentLimit(n){
-  RECENT_LIMIT = n;
+  const value = Number(n);
+  if(!recentLimitOptions().includes(value)) return;
+  RECENT_LIMIT = value;
   RECENT_PAGE = 1;
-  try { localStorage.setItem('WB_RECENT_LIMIT', String(n)); } catch(e){}
+  try { localStorage.setItem('WB_RECENT_LIMIT', String(value)); } catch(e){}
   updateRecentLimitButtons();
   refresh();
 }
@@ -18829,6 +19119,7 @@ async function loadSettings(showToast){
         if(gaps) gaps.innerHTML = '';
       }
       window.CURRENT_SETTINGS = data;
+      window.MODEL_REASONING_EFFORTS = normalizeModelReasoningEffortRules(data.model_reasoning_efforts);
 
     const autoSwitch = data.auto_switch_product === true;
       const creditFallback = data.free_model_credit_fallback === true;
@@ -18993,6 +19284,21 @@ async function loadSettings(showToast){
       if(workbuddyCheckinRetry){
         const retryMinutes = Number(scheduleCfg.checkin_retry_minutes);
         workbuddyCheckinRetry.value = String(Number.isFinite(retryMinutes) ? retryMinutes : 30);
+      }
+      const checkinDelayMin = document.getElementById('setCheckinDelayMin');
+      if(checkinDelayMin){
+        const value = Number(data.checkin_delay_min);
+        checkinDelayMin.value = String(Number.isFinite(value) ? value : 3);
+      }
+      const checkinDelayMax = document.getElementById('setCheckinDelayMax');
+      if(checkinDelayMax){
+        const value = Number(data.checkin_delay_max);
+        checkinDelayMax.value = String(Number.isFinite(value) ? value : 8);
+      }
+      const checkinJitter = document.getElementById('setCheckinJitterMinutes');
+      if(checkinJitter){
+        const value = Number(data.checkin_jitter_minutes);
+        checkinJitter.value = String(Number.isFinite(value) ? value : 0);
       }
       const dailyChatTimes = Array.isArray(scheduleCfg.daily_chat) ? scheduleCfg.daily_chat : [];
       renderDailyChatTimes(dailyChatTimes);
@@ -19312,6 +19618,9 @@ async function loadSettings(showToast){
               + (typeof usageDayKeep === 'number' ? usageDayKeep : 32) + ' 天)';
         usageKeepState.style.color = isDefault ? 'var(--dim)' : 'var(--accent2)';
       }
+      // 用量明细保留策略：字段缺失/越界时按后端默认（1000/0/0）显示。
+      applyUsageRetentionView(usageKeep);
+      await loadUsageRetentionStatus();
     await loadNotificationSettings();
     if(showToast) toast('设置已刷新', 'ok');
   } catch(e) {
@@ -20313,6 +20622,42 @@ async function saveDailyChatModule(btn){
   }
 }
 
+async function saveCheckinPacing(btn){
+  const minEl = document.getElementById('setCheckinDelayMin');
+  const maxEl = document.getElementById('setCheckinDelayMax');
+  const jitterEl = document.getElementById('setCheckinJitterMinutes');
+  const minRaw = minEl ? String(minEl.value).trim() : '';
+  const maxRaw = maxEl ? String(maxEl.value).trim() : '';
+  const jitterRaw = jitterEl ? String(jitterEl.value).trim() : '';
+  const min = Number(minRaw);
+  const max = Number(maxRaw);
+  const jitter = Number(jitterRaw);
+  if(minRaw === '' || maxRaw === '' || jitterRaw === ''
+      || !Number.isFinite(min) || !Number.isFinite(max) || !Number.isFinite(jitter)){
+    toast('保存失败: 签到平滑设置必须是有效数字', 'bad');
+    return;
+  }
+  if(min < 0 || min > 300 || max < 0 || max > 600 || min > max
+      || !Number.isInteger(jitter) || jitter < 0 || jitter > 59){
+    toast('保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数', 'bad');
+    return;
+  }
+  if(btn) btn.disabled = true;
+  try {
+    await postJSON('/settings/save', {
+      checkin_delay_min: min,
+      checkin_delay_max: max,
+      checkin_jitter_minutes: jitter
+    });
+    toast('签到平滑设置已保存', 'ok');
+    loadSettings();
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
 async function resetDailyChatModule(btn){
   const budgetEl = document.getElementById('setDailyChatBudget');
   const turnEl = document.getElementById('setDailyChatTurnTimeout');
@@ -21055,6 +21400,150 @@ async function saveUsageKeep(btn){
     if(btn) btn.disabled = false;
   }
 }
+
+/* 用量明细保留策略：最近请求上限 / 按天保留 / 按行保留。
+   后端只接受非负整数且各有上限，先在本地收成整数再提交，避免 400。 */
+let LAST_PRUNE_RESULT = null;
+
+function usageSettingInt(value, fallback, max){
+  if(value === undefined || value === null || value === '') return fallback;
+  const number = Number(value);
+  if(!Number.isInteger(number) || number < 0 || number > max) return fallback;
+  return number;
+}
+
+function applyUsageRetentionView(usage){
+  const source = (usage && typeof usage === 'object') ? usage : {};
+  const recent = usageSettingInt(source.recent_max_rows, 1000, 100000);
+  const days = usageSettingInt(source.retention_days, 0, 3650);
+  const maxRows = usageSettingInt(source.retention_max_rows, 0, 2000000);
+  const recentInput = document.getElementById('setUsageRecentMaxRows');
+  if(recentInput) recentInput.value = String(recent);
+  const daysInput = document.getElementById('setUsageRetentionDays');
+  if(daysInput) daysInput.value = String(days);
+  const maxRowsInput = document.getElementById('setUsageRetentionMaxRows');
+  if(maxRowsInput) maxRowsInput.value = String(maxRows);
+  applyUsageRecentMaxRows(recent);
+  const state = document.getElementById('setUsageRetentionState');
+  if(state){
+    const isDefault = recent === 1000 && days === 0 && maxRows === 0;
+    state.textContent = isDefault
+      ? '(默认：最近 1000 条，不裁剪明细)'
+      : '(最近 ' + recent + ' 条 / 按天 ' + days + ' / 按行 ' + maxRows + ')';
+    state.style.color = isDefault ? 'var(--dim)' : 'var(--accent2)';
+  }
+  return {recent_max_rows: recent, retention_days: days, retention_max_rows: maxRows};
+}
+
+function usageRetentionInputValue(id, label, max){
+  const el = document.getElementById(id);
+  const raw = el ? String(el.value == null ? '' : el.value).trim() : '';
+  if(raw === '' || !/^\d+$/.test(raw)){
+    throw new Error(label + '必须是 0-' + max + ' 的整数');
+  }
+  const value = Number(raw);
+  if(!Number.isSafeInteger(value) || value < 0 || value > max){
+    throw new Error(label + '必须是 0-' + max + ' 的整数');
+  }
+  return value;
+}
+
+function usagePruneSummary(result){
+  if(!result) return '尚无裁剪记录';
+  if(result.error) return '上次裁剪失败：' + result.error;
+  if(result.skipped) return '上次裁剪：跳过（' + (result.reason || '没有符合条件的记录') + '）';
+  const pruned = Number(result.pruned != null ? result.pruned : result.removed) || 0;
+  const kept = Number(result.kept) || 0;
+  const total = Number(result.total) || 0;
+  let text = '上次裁剪：删除 ' + pruned + ' 条 / 保留 ' + kept + ' 条 / 总计 ' + total + ' 条';
+  if(result.duration_ms !== undefined && Number.isFinite(Number(result.duration_ms))){
+    text += '（耗时 ' + Number(result.duration_ms) + ' ms）';
+  }
+  if(result.finished_at) text += ' · ' + result.finished_at;
+  return text;
+}
+
+function renderUsageRetentionStatus(status){
+  const el = document.getElementById('setUsageRetentionPruneState');
+  if(!el) return;
+  const last = (status && status.last_prune) ? status.last_prune : LAST_PRUNE_RESULT;
+  if(status && status.last_prune) LAST_PRUNE_RESULT = status.last_prune;
+  el.textContent = usagePruneSummary(last);
+  el.style.color = (last && last.error) ? 'var(--bad)' : 'var(--dim)';
+}
+
+async function loadUsageRetentionStatus(){
+  try {
+    const status = await getJSON('/usage/retention');
+    renderUsageRetentionStatus(status);
+    return status;
+  } catch(e) {
+    return null;
+  }
+}
+
+async function saveUsageRetention(btn){
+  let recentMax, days, maxRows;
+  try {
+    recentMax = usageRetentionInputValue('setUsageRecentMaxRows', '最近请求上限', 100000);
+    days = usageRetentionInputValue('setUsageRetentionDays', '保留天数', 3650);
+    maxRows = usageRetentionInputValue('setUsageRetentionMaxRows', '保留行数', 2000000);
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+    return;
+  }
+  if(btn) btn.disabled = true;
+  try {
+    const res = await postJSON('/settings/save', {usage: {
+      recent_max_rows: recentMax,
+      retention_days: days,
+      retention_max_rows: maxRows,
+    }});
+    if(res && res.usage && typeof res.usage === 'object'){
+      applyUsageRetentionView(res.usage);
+    } else {
+      applyUsageRecentMaxRows(recentMax);
+    }
+    toast('用量明细保留策略已保存', 'ok');
+    await loadUsageRetentionStatus();
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function pruneUsageNow(btn){
+  if(btn) btn.disabled = true;
+  try {
+    const result = await postJSON('/usage/prune', {});
+    LAST_PRUNE_RESULT = result || null;
+    const state = document.getElementById('setUsageRetentionPruneState');
+    if(state) state.textContent = usagePruneSummary(result);
+    if(result && result.error){
+      toast('裁剪失败: ' + result.error, 'bad');
+    } else if(result && result.skipped){
+      toast('未裁剪：' + (result.reason || '没有符合条件的记录'), 'warn');
+    } else if(result && result.ok === false){
+      toast('裁剪失败', 'bad');
+    } else {
+      const pruned = Number(result && (result.pruned != null ? result.pruned : result.removed)) || 0;
+      const kept = Number(result && result.kept) || 0;
+      toast('裁剪完成：删除 ' + pruned + ' 条，保留 ' + kept + ' 条', 'ok');
+    }
+    await loadUsageRetentionStatus();
+  } catch(e) {
+    if(e && e.status === 409){
+      toast('裁剪任务正在运行，请稍后再试', 'warn');
+    } else {
+      toast('裁剪失败: ' + (e && e.message ? e.message : e), 'bad');
+    }
+    await loadUsageRetentionStatus();
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
 async function saveMaxPayload(btn){
   const el = document.getElementById('setMaxPayloadMB');
   const value = Number(el && el.value);
@@ -26976,7 +27465,7 @@ if (typeof SORT_DENY_TABLES !== 'undefined' && SORT_DENY_TABLES && SORT_DENY_TAB
     system: {
       title: '系统',
       desc: '用量保留、日志、更新、回退和运行信息。',
-      items: ['用量聚合保留窗口', '日志落库', '更新', '版本回退', '运行信息']
+      items: ['用量聚合保留窗口', '用量明细保留策略', '日志落库', '更新', '版本回退', '运行信息']
     }
   };
 

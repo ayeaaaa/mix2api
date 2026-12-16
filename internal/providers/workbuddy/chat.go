@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/settingflags"
@@ -479,7 +480,14 @@ func (p *Provider) openChatDepth(
 				// The machine has no DNS/route. Every credential would fail the
 				// same way, so do not charge this account.
 			default:
-				_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
+				if apiErr.Upstream500NoCode {
+					// A bare upstream 500 is a transient server fault, not an
+					// account failure: rotate without charging or cooling, and
+					// schedule one delayed OAuth refresh for this account.
+					p.schedule500TokenRefresh(account)
+				} else {
+					_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
+				}
 			}
 		}
 		lastErr = attemptErr
@@ -740,6 +748,7 @@ func (p *Provider) sendChatWithAuthRetry(
 ) (*chatStream, error) {
 	attemptedRefresh := false
 	for {
+		requestSnapshot := tokenAccountSnapshotOf(account)
 		stream, err := p.sendChatOnce(ctx, account, baseBody, model, req, cfg, turnRequestID, vscodeConversationID)
 		if err == nil {
 			return stream, nil
@@ -754,14 +763,16 @@ func (p *Provider) sendChatWithAuthRetry(
 			uid = account.UID()
 		}
 		if attemptedRefresh || refreshed[uid] {
+			p.recordAccountAuthError(account, requestSnapshot, apiErr.SafeMessage())
 			apiErr.Terminal = true
 			return nil, apiErr
 		}
 		attemptedRefresh = true
 		refreshed[uid] = true
 
-		snapshot := tokenAccountSnapshotOf(account)
+		snapshot := requestSnapshot
 		if tokenAuthIsAPIKey(snapshot.auth) || strings.TrimSpace(snapshot.auth.RefreshToken) == "" {
+			p.recordAccountAuthError(account, snapshot, apiErr.SafeMessage())
 			apiErr.Terminal = true
 			return nil, apiErr
 		}
@@ -961,7 +972,11 @@ func (p *Provider) sendChatOnce(
 		return nil, p.chatRateLimitError(bodyText, response.Header.Get("Retry-After"), safeMessage)
 	default:
 		if status >= 500 {
-			return nil, newAPIError(KindUpstream, status, safeMessage)
+			apiErr := newAPIError(KindUpstream, status, safeMessage)
+			if status == http.StatusInternalServerError && !chatBodyHasBusinessCode(bodyText) {
+				apiErr.Upstream500NoCode = true
+			}
+			return nil, apiErr
 		}
 		return nil, newAPIError(KindUpstream, http.StatusBadGateway, safeMessage)
 	}
@@ -1203,6 +1218,56 @@ func extractChatErrorMessage(bodyText string) string {
 	return ""
 }
 
+// chatBodyHasBusinessCode mirrors v1's upstream_error_code presence check: a
+// JSON body with a non-zero code (top-level or under error) names a business
+// failure. A bare 500 with no such code is a transient upstream fault.
+func chatBodyHasBusinessCode(bodyText string) bool {
+	text := strings.TrimSpace(bodyText)
+	if text == "" {
+		return false
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &root); err != nil || root == nil {
+		return false
+	}
+	envelopes := []map[string]json.RawMessage{root}
+	if raw, ok := root["error"]; ok {
+		var nested map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &nested); err == nil && nested != nil {
+			envelopes = append(envelopes, nested)
+		}
+	}
+	for _, envelope := range envelopes {
+		for _, key := range []string{"code", "errorCode", "error_code"} {
+			raw, ok := envelope[key]
+			if !ok {
+				continue
+			}
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if trimmed[0] == '"' {
+				var code string
+				if err := json.Unmarshal(trimmed, &code); err == nil {
+					code = strings.TrimSpace(code)
+					if code != "" && code != "0" {
+						return true
+					}
+				}
+				continue
+			}
+			var number json.Number
+			if err := json.Unmarshal(trimmed, &number); err == nil {
+				if value, err := number.Float64(); err == nil && value != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func decodeChatString(raw json.RawMessage) string {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return ""
@@ -1418,6 +1483,11 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 	if body == nil {
 		body = map[string]any{}
 	}
+	// Compatibility-only request fields are accepted at the API edge but have
+	// no WorkBuddy upstream meaning; do not forward them as unknown Chat fields.
+	for _, key := range []string{"store", "prompt_cache_retention", "client_metadata"} {
+		delete(body, key)
+	}
 	if _, exists := body["messages"]; !exists && len(req.Messages) > 0 {
 		var messages []any
 		for _, raw := range req.Messages {
@@ -1427,12 +1497,6 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 			}
 		}
 		body["messages"] = messages
-	}
-
-	for key := range body {
-		if strings.HasPrefix(key, "_") {
-			delete(body, key)
-		}
 	}
 
 	model := strings.TrimSpace(req.Model)
@@ -1446,6 +1510,7 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 		return nil, "", newAPIError(KindInvalid, http.StatusBadRequest, "model is required")
 	}
 	body["model"] = model
+	applyChatReasoningRule(body, model, p.reasoningMetaForModel(model), reasoningrules.ParseSettings(p.settingsSnapshot()))
 
 	messages, _ := body["messages"].([]any)
 	messages = normalizeChatRoles(messages)
@@ -1465,6 +1530,11 @@ func (p *Provider) buildChatBody(req providers.ChatRequest) (map[string]any, str
 
 	if err := p.normalizeChatBody(body, model); err != nil {
 		return nil, "", err
+	}
+	for key := range body {
+		if strings.HasPrefix(key, "_") {
+			delete(body, key)
+		}
 	}
 	if tools, exists := body["tools"]; exists {
 		body["tools"] = sanitizeTools(tools)
@@ -2360,18 +2430,85 @@ func (p *Provider) reasoningMetaForModel(model string) map[string]any {
 	}
 	for _, entry := range entries {
 		if strings.EqualFold(strings.TrimSpace(entry.ID), strings.TrimSpace(model)) {
-			if reasoning, ok := entry.Meta["reasoning"].(map[string]any); ok {
-				return reasoning
-			}
-			return nil
+			return normalizeReasoningMeta(entry.Meta)
 		}
 	}
 	if meta, ok := staticMetaForRealm(p.realm, model); ok {
-		if reasoning, ok := meta["reasoning"].(map[string]any); ok {
-			return reasoning
-		}
+		return normalizeReasoningMeta(meta)
 	}
 	return nil
+}
+
+// normalizeReasoningMeta copies the model metadata's reasoning block and folds
+// in the top-level fields that affect disableability (onlyReasoning and a
+// top-level canDisableThinking). The returned map is safe to inspect without
+// mutating the shared catalog metadata.
+func normalizeReasoningMeta(meta map[string]any) map[string]any {
+	reasoning, ok := meta["reasoning"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := cloneMap(reasoning)
+	if _, exists := out["canDisableThinking"]; !exists {
+		if canDisable, ok := meta["canDisableThinking"].(bool); ok {
+			out["canDisableThinking"] = canDisable
+		}
+	}
+	if onlyReasoning, ok := meta["onlyReasoning"].(bool); ok {
+		if _, exists := out["onlyReasoning"]; !exists {
+			out["onlyReasoning"] = onlyReasoning
+		}
+	}
+	return out
+}
+
+// chatReasoningCanDisable reports whether a model may disable thinking. An
+// explicit canDisableThinking flag wins; otherwise fixed-effort and
+// onlyReasoning models are treated as non-disableable.
+func chatReasoningCanDisable(reasoning map[string]any) bool {
+	if reasoning == nil {
+		return true
+	}
+	if canDisable, ok := reasoning["canDisableThinking"].(bool); ok {
+		return canDisable
+	}
+	if onlyReasoning, ok := reasoning["onlyReasoning"].(bool); ok && onlyReasoning {
+		return false
+	}
+	if chatFixedEffort(reasoning) != "" {
+		return false
+	}
+	return true
+}
+
+// applyChatReasoningRule applies model_reasoning_efforts to a WorkBuddy chat
+// body. Always-thinking models cannot honour effort=none, so the applied none
+// falls back to the first supported effort and the disabled thinking marker is
+// removed.
+func applyChatReasoningRule(body map[string]any, model string, reasoning map[string]any, rules reasoningrules.Rules) {
+	effort, applied := reasoningrules.ApplyAny(body, rules, model)
+	if !applied || effort != "none" || reasoning == nil {
+		return
+	}
+	if chatReasoningCanDisable(reasoning) {
+		return
+	}
+	fallback := chatFirstAllowedEffort(reasoning)
+	if fallback == "" || strings.EqualFold(fallback, "none") {
+		return
+	}
+	body["reasoning_effort"] = fallback
+	delete(body, "thinking")
+}
+
+func chatFirstAllowedEffort(reasoning map[string]any) string {
+	if efforts := chatStringList(reasoning["supportedEfforts"]); len(efforts) > 0 {
+		return efforts[0]
+	}
+	if value, ok := reasoning["effort"].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	return ""
 }
 
 func mapChatReasoningEffort(body map[string]any, reasoning map[string]any) {
@@ -2401,7 +2538,7 @@ func mapChatReasoningEffort(body map[string]any, reasoning map[string]any) {
 	fixed = strings.TrimSpace(fixed)
 	replacement := ""
 	if chatIsThinkingOff(requested) {
-		if canDisable, exists := reasoning["canDisableThinking"].(bool); !exists || canDisable {
+		if chatReasoningCanDisable(reasoning) {
 			return
 		}
 		replacement = chatFallbackEffort(reasoning)

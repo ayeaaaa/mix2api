@@ -22,6 +22,11 @@ type Store struct {
 	// which consulted the live account pool. Keep it immutable once the store
 	// is in use.
 	AccountRealm func(account string) string
+
+	// Test seams (unexported): pruneStage observes/forces failures at named
+	// points, and pruneRename overrides os.Rename during prune.
+	pruneStage  func(stage string) error
+	pruneRename func(oldPath, newPath string) error
 }
 
 // New returns a Store for paths. No files are created until the first append.

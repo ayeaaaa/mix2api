@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/settingflags"
@@ -117,7 +118,7 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 	settings, _ := p.store.Load()
 	egressBackoff := settingflags.DefaultFalse(settings, "egress_backoff_enabled")
 	p.pool.SetEgressBackoff(egressBackoff)
-	build, buildErr := buildChatBodyWithOptions(req, settingflags.DefaultTrue(settings, "reasoning_effort_map"))
+	build, buildErr := buildChatBodyWithOptions(req, settingflags.DefaultTrue(settings, "reasoning_effort_map"), reasoningrules.ParseSettings(settings))
 	if buildErr != nil {
 		return nil, buildErr
 	}
@@ -263,8 +264,9 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 
 		lastErr = attemptErr
 		switch apiErr.Kind {
-		case KindBadRequest:
-			// A rejected request is never retried on another account.
+		case KindBadRequest, KindContentBlocked:
+			// A rejected request or terminal moderation block is never retried
+			// on another account and never cools or strikes the account.
 			p.pool.Release(account)
 			return nil, attemptErr
 		case KindCreditExhausted:
@@ -764,6 +766,11 @@ func otSessionEnabled() bool {
 }
 
 func classifyChatHTTP(status int, raw []byte, auth Auth) *APIError {
+	if status == http.StatusBadRequest || status == http.StatusForbidden {
+		if moderationCodeFromRaw(raw) {
+			return newContentBlockedError(auth)
+		}
+	}
 	message := chatErrorText(raw)
 	if strings.TrimSpace(message) == "" {
 		message = fmt.Sprintf("CodeArts 返回 HTTP %d", status)
@@ -854,7 +861,7 @@ func buildChatBody(req providers.ChatRequest) (*chatBuild, *APIError) {
 	return buildChatBodyWithOptions(req, true)
 }
 
-func buildChatBodyWithOptions(req providers.ChatRequest, mapReasoningEffort bool) (*chatBuild, *APIError) {
+func buildChatBodyWithOptions(req providers.ChatRequest, mapReasoningEffort bool, ruleSets ...reasoningrules.Rules) (*chatBuild, *APIError) {
 	if req.Raw == nil {
 		req.Raw = make(map[string]json.RawMessage, 2)
 		if strings.TrimSpace(req.Model) != "" {
@@ -911,6 +918,23 @@ func buildChatBodyWithOptions(req providers.ChatRequest, mapReasoningEffort bool
 		}
 	}
 	body["model"] = model
+
+	if len(ruleSets) > 0 && len(ruleSets[0]) > 0 {
+		if appliedEffort, applied := reasoningrules.ApplyAny(payload, ruleSets[0], model); applied && appliedEffort == "none" {
+			allowed := reasoningEfforts[strings.ToLower(model)]
+			if len(allowed) > 0 && !chatContainsString(allowed, "none") {
+				payload["reasoning_effort"] = allowed[0]
+				delete(payload, "reasoningEffort")
+				delete(payload, "thinking")
+				delete(payload, "enable_thinking")
+			}
+		}
+	}
+	for key := range body {
+		if strings.HasPrefix(key, "_") {
+			delete(body, key)
+		}
+	}
 
 	effort := requestedChatEffort(payload)
 	if effort != "" {

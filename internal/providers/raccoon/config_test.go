@@ -14,16 +14,18 @@ import (
 
 func TestConfigDefaults(t *testing.T) {
 	want := Config{
-		Enabled:              false,
-		TimeoutSeconds:       60,
-		StreamTimeoutSeconds: 900,
-		ModelsTTLSeconds:     600,
-		MaxConcurrent:        1,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                false,
+		TimeoutSeconds:         60,
+		StreamTimeoutSeconds:   900,
+		ModelsTTLSeconds:       600,
+		MaxConcurrent:          1,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 
 	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
@@ -45,16 +47,18 @@ func TestConfigLoadClampsValues(t *testing.T) {
 
 	got := LoadConfig(config.New(p))
 	want := Config{
-		Enabled:              false,
-		TimeoutSeconds:       1,
-		StreamTimeoutSeconds: 3600,
-		ModelsTTLSeconds:     60,
-		MaxConcurrent:        10,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                false,
+		TimeoutSeconds:         1,
+		StreamTimeoutSeconds:   3600,
+		ModelsTTLSeconds:       60,
+		MaxConcurrent:          10,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -66,16 +70,18 @@ func TestConfigLoadClampsValues(t *testing.T) {
 	}
 	got = LoadConfig(config.New(p))
 	want = Config{
-		Enabled:              false,
-		TimeoutSeconds:       1,
-		StreamTimeoutSeconds: 1,
-		ModelsTTLSeconds:     86400,
-		MaxConcurrent:        1,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                false,
+		TimeoutSeconds:         1,
+		StreamTimeoutSeconds:   1,
+		ModelsTTLSeconds:       86400,
+		MaxConcurrent:          1,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -92,16 +98,18 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 
 	got := LoadConfig(config.New(p))
 	want := Config{
-		Enabled:              false,
-		TimeoutSeconds:       60,
-		StreamTimeoutSeconds: 900,
-		ModelsTTLSeconds:     600,
-		MaxConcurrent:        1,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                false,
+		TimeoutSeconds:         60,
+		StreamTimeoutSeconds:   900,
+		ModelsTTLSeconds:       600,
+		MaxConcurrent:          1,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -156,16 +164,18 @@ func TestConfigSaveClampsAndPreservesUnknownKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		Enabled:              true,
-		TimeoutSeconds:       2,
-		StreamTimeoutSeconds: 3600,
-		ModelsTTLSeconds:     60,
-		MaxConcurrent:        10,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                true,
+		TimeoutSeconds:         2,
+		StreamTimeoutSeconds:   3600,
+		ModelsTTLSeconds:       60,
+		MaxConcurrent:          10,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)
@@ -238,16 +248,18 @@ func TestConfigSaveInvalidValuesFallBackToDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		Enabled:              false,
-		TimeoutSeconds:       60,
-		StreamTimeoutSeconds: 900,
-		ModelsTTLSeconds:     600,
-		MaxConcurrent:        1,
-		AutoClaimLogin:       false,
-		MinOutputTokens:      2048,
-		StripTemperature:     true,
-		minOutputSet:         true,
-		stripTemperatureSet:  true,
+		Enabled:                false,
+		TimeoutSeconds:         60,
+		StreamTimeoutSeconds:   900,
+		ModelsTTLSeconds:       600,
+		MaxConcurrent:          1,
+		AutoClaimLogin:         false,
+		MinOutputTokens:        2048,
+		StripTemperature:       true,
+		minOutputSet:           true,
+		stripTemperatureSet:    true,
+		SoftCooldownMaxSeconds: 600,
+		softCooldownMaxSet:     true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)

@@ -94,6 +94,8 @@ func translateResponsesObject(payload map[string]any, opts responseTranslateOpti
 	effort := responsesReasoningEffort(payload)
 	if effort != "" {
 		chat["reasoning_effort"] = effort
+	} else if responsesHasExplicitReasoning(payload) {
+		chat["_explicit_reasoning"] = true
 	}
 
 	rawTools := responsesTools(payload)
@@ -128,8 +130,13 @@ func translateResponsesObject(payload map[string]any, opts responseTranslateOpti
 		}
 	}
 	if choice := payload["tool_choice"]; choice != nil && !compaction {
-		if _, ok := chat["tool_choice"]; !ok {
-			chat["tool_choice"] = choice
+		if _, ok := chat["tool_choice"]; !ok && !passiveToolChoiceValue(choice) {
+			// When the client declared only passive server tools, there are no
+			// Chat tools left for a choice to reference; drop it as well.
+			_, hasChatTools := chat["tools"]
+			if len(rawTools) == 0 || hasChatTools {
+				chat["tool_choice"] = choice
+			}
 		}
 	}
 	if value := payload["parallel_tool_calls"]; value != nil && !compaction {
@@ -183,6 +190,19 @@ func responsesReasoningEffort(payload map[string]any) string {
 		text, _ = payload["reasoning_effort"].(string)
 	}
 	return strings.TrimSpace(text)
+}
+
+// responsesHasExplicitReasoning reports whether the client supplied a
+// reasoning object or reasoning_effort field even when it did not translate to
+// a concrete Chat reasoning_effort value.
+func responsesHasExplicitReasoning(payload map[string]any) bool {
+	if _, exists := payload["reasoning_effort"]; exists {
+		return true
+	}
+	if value, exists := payload["reasoning"]; exists && value != nil {
+		return true
+	}
+	return false
 }
 
 func responsesTools(payload map[string]any) []any {
@@ -1491,6 +1511,9 @@ func (s *Server) serveResponses(w http.ResponseWriter, r *http.Request) {
 	request.realm = realm
 	request.explicitRealm = explicitRealm
 	delete(payload, "realm")
+	delete(payload, "client_metadata")
+	delete(payload, "store")
+	delete(payload, "prompt_cache_retention")
 
 	compaction := isCompactPath || rawObjectHasCompactionTrigger(payload)
 	if rawPrevious, ok := decodeJSONString(payload["previous_response_id"]); ok && strings.TrimSpace(rawPrevious) != "" && !compaction {

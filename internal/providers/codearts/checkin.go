@@ -231,12 +231,12 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 	}
 	total := float64(0)
 	now := p.nowTime()
+	accounts := make([]*Account, 0)
 	for _, account := range p.pool.Accounts() {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr
 		}
-		uid, live := account.currentUID()
-		if !live {
+		if _, live := account.currentUID(); !live {
 			continue
 		}
 		account.mu.Lock()
@@ -252,8 +252,35 @@ func (p *Provider) checkinAccounts(ctx context.Context, pendingOnly bool) (Check
 		if pendingOnly && checkinIsToday(prior, now) {
 			continue
 		}
+		accounts = append(accounts, account)
+	}
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(accounts), func(i, j int) {
+		accounts[i], accounts[j] = accounts[j], accounts[i]
+	})
+	didCall := false
+	var pauseErr error
+	beforeUpstream := func(ctx context.Context) error {
+		if !didCall {
+			didCall = true
+			return nil
+		}
+		pauseErr = pacer.Pause(ctx, p.checkinDelayRange())
+		return pauseErr
+	}
+	for _, account := range accounts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		uid, live := account.currentUID()
+		if !live {
+			continue
+		}
 
-		row, err := p.runCheckin(ctx, account)
+		row, err := p.runCheckin(ctx, account, beforeUpstream)
+		if pauseErr != nil {
+			return result, pauseErr
+		}
 		errorOnly := false
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -310,7 +337,11 @@ func (p *Provider) hasPendingCheckins(now time.Time) bool {
 // runCheckin serializes one account's check-in. The per-account lock is
 // intentionally non-blocking: a second panel click or the automatic path must
 // observe "already running" rather than issuing a second claim.
-func (p *Provider) runCheckin(ctx context.Context, account *Account) (CheckinResult, error) {
+func (p *Provider) runCheckin(
+	ctx context.Context,
+	account *Account,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
 	if account == nil {
 		return CheckinResult{}, ErrAccountNotFound
 	}
@@ -326,6 +357,14 @@ func (p *Provider) runCheckin(ctx context.Context, account *Account) (CheckinRes
 		}, nil
 	}
 	defer account.checkinMu.Unlock()
+	for _, hook := range beforeUpstream {
+		if hook == nil {
+			continue
+		}
+		if err := hook(ctx); err != nil {
+			return CheckinResult{}, err
+		}
+	}
 
 	if p.tokenManager != nil {
 		if err := p.tokenManager.Ensure(ctx, account); err != nil {

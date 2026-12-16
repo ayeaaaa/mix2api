@@ -207,6 +207,8 @@ func dashboardRoutes() []dashboardRoute {
 		get("/usage/perf", false),
 		get("/usage/recent", false),
 		get("/usage/remaining", false),
+		get("/usage/retention", false),
+		post("/usage/prune"),
 		get("/usage/timeseries", false),
 
 		get("/v1/media/models", false),

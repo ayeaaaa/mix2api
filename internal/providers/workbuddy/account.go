@@ -150,6 +150,8 @@ type AccountView struct {
 	HasRefreshToken bool     `json:"hasRefreshToken"`
 	LastError       string   `json:"lastError"`
 	LastErrorDetail any      `json:"lastErrorDetail"`
+	LastAuthError   any      `json:"lastAuthError"`
+	LastAuthErrorAt any      `json:"lastAuthErrorAt"`
 	InCooldown      bool     `json:"inCooldown"`
 	CooldownFor     any      `json:"cooldownFor"`
 	AccountBanned   bool     `json:"accountBanned"`
@@ -702,6 +704,14 @@ func (a *Account) viewAt(now time.Time) AccountView {
 	secretsToRedact := accountSecretValuesLocked(a)
 	lastError := redactAccountText(a.State.LastError, secretsToRedact)
 	note := redactAccountText(a.Auth.Note, secretsToRedact)
+	var lastAuthError any
+	if text := strings.TrimSpace(a.Auth.LastAuthError); text != "" {
+		lastAuthError = truncateText(redactAccountText(text, secretsToRedact), tokenErrorLimit)
+	}
+	var lastAuthErrorAt any
+	if a.Auth.LastAuthErrorAt > 0 {
+		lastAuthErrorAt = int64(a.Auth.LastAuthErrorAt)
+	}
 
 	enabled := a.Auth.Enabled && !a.State.Disabled
 	expiry := a.Auth.ExpiresAt
@@ -807,6 +817,8 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		HasRefreshToken:      strings.TrimSpace(a.Auth.RefreshToken) != "",
 		LastError:            lastError,
 		LastErrorDetail:      nil,
+		LastAuthError:        lastAuthError,
+		LastAuthErrorAt:      lastAuthErrorAt,
 		InCooldown:           cooling,
 		CooldownFor:          cooldownFor,
 		AccountBanned:        banned,

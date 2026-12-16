@@ -120,6 +120,12 @@ type Service struct {
 	StatsModelAliases     map[string]string
 	StatsModelAliasesFunc func() map[string]string
 
+	// RecentMaxRowsFunc and RetentionSettingsFunc read the live usage
+	// settings table. Nil uses the v1 defaults (1000-row recent page cap and
+	// retention disabled).
+	RecentMaxRowsFunc     func() int
+	RetentionSettingsFunc func() RetentionSettings
+
 	Accounts       map[string]AccountInfo
 	CurrentAccount AccountInfo
 	// AccountsFunc and CurrentAccountFunc make the panel summary follow the
@@ -158,6 +164,9 @@ type Service struct {
 	keyCreditsMu sync.Mutex
 	keyCreditsAt time.Time
 	keyCredits   map[string]float64
+
+	pruneStatusMu sync.Mutex
+	lastPrune     *PruneResult
 }
 
 type cachedResult struct {

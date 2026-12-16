@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 )
 
 const (
@@ -100,6 +103,10 @@ type CheckinResult struct {
 	Credits  *CreditSnapshot `json:"credits,omitempty"`
 	Checkin  *CheckinStatus  `json:"checkin,omitempty"`
 	Activity *ActivityEvent  `json:"activity,omitempty"`
+
+	// httpStatus preserves the upstream HTTP status for transient retry
+	// classification even when the JSON body carries its own message.
+	httpStatus int
 }
 
 // CheckinStatusResult is the read-only checkin-activity-status payload used by
@@ -140,16 +147,32 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	if ctx == nil {
 		return nil, errors.New("workbuddy: check-in requires a context")
 	}
-	results := make([]CheckinResult, 0)
+	eligible := make([]*Account, 0)
 	for _, account := range p.allTaskAccounts() {
-		if err := ctx.Err(); err != nil {
-			return results, err
-		}
 		auth := taskAuthSnapshot(account)
 		if auth.Realm != realmCN || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
 			continue
 		}
-		result, err := p.runCheckin(ctx, account, taskTriggerScheduler)
+		eligible = append(eligible, account)
+	}
+	pacer := p.newCheckinPacer()
+	pacer.Shuffle(len(eligible), func(i, j int) {
+		eligible[i], eligible[j] = eligible[j], eligible[i]
+	})
+	results := make([]CheckinResult, 0, len(eligible))
+	didCall := false
+	beforeUpstream := func(ctx context.Context) error {
+		if !didCall {
+			didCall = true
+			return nil
+		}
+		return pacer.Pause(ctx, p.checkinDelayRange())
+	}
+	for _, account := range eligible {
+		if err := ctx.Err(); err != nil {
+			return results, err
+		}
+		result, err := p.runScheduledCheckin(ctx, account, taskTriggerScheduler, beforeUpstream)
 		if err != nil {
 			return results, err
 		}
@@ -158,7 +181,67 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	return results, nil
 }
 
-func (p *Provider) runCheckin(ctx context.Context, account *Account, trigger string) (CheckinResult, error) {
+const (
+	checkinTransientBackoffMin = 5 * time.Second
+	checkinTransientBackoffMax = 10 * time.Second
+)
+
+// runScheduledCheckin performs one scheduled/batch check-in and retries once
+// after a sampled 5-10s backoff when the upstream answer is transient. The
+// inter-account pacing hook is only used for the first attempt so the retry is
+// separated solely by the transient backoff.
+func (p *Provider) runScheduledCheckin(
+	ctx context.Context,
+	account *Account,
+	trigger string,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
+	result, err := p.runCheckin(ctx, account, trigger, beforeUpstream...)
+	if err != nil {
+		return result, err
+	}
+	if result.OK || !isTransientCheckinResult(result) {
+		return result, nil
+	}
+	pacer := p.newCheckinPacer()
+	if err := pacer.Pause(ctx, checkinpacing.DelayRange{
+		Min: float64(checkinTransientBackoffMin / time.Second),
+		Max: float64(checkinTransientBackoffMax / time.Second),
+	}); err != nil {
+		return result, err
+	}
+	return p.runCheckin(ctx, account, trigger)
+}
+
+func isTransientCheckinResult(result CheckinResult) bool {
+	if result.OK {
+		return false
+	}
+	if result.httpStatus == http.StatusTooManyRequests {
+		return true
+	}
+	text := strings.ToLower(result.Error + "\n" + result.Msg)
+	for _, marker := range []string{
+		"请求处理中",
+		"稍后重试",
+		"temporary failure",
+		"http 429",
+		"timeout",
+		"超时",
+	} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Provider) runCheckin(
+	ctx context.Context,
+	account *Account,
+	trigger string,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
 	auth := taskAuthSnapshot(account)
 	uid := strings.TrimSpace(auth.UID)
 	result := CheckinResult{UID: uid, Nickname: strings.TrimSpace(auth.Nickname), Realm: auth.Realm}
@@ -192,6 +275,14 @@ func (p *Provider) runCheckin(ctx context.Context, account *Account, trigger str
 		result.State = "checked"
 		result.Msg = "今日已签到，跳过本轮"
 		return result, nil
+	}
+	for _, hook := range beforeUpstream {
+		if hook == nil {
+			continue
+		}
+		if err := hook(ctx); err != nil {
+			return result, err
+		}
 	}
 
 	if !taskIsAPIKey(auth) && strings.TrimSpace(auth.RefreshToken) != "" {
@@ -244,6 +335,7 @@ func (p *Provider) runCheckin(ctx context.Context, account *Account, trigger str
 		// v1 only treats an HTTP error as success when its body says "already";
 		// a transport/HTTP failure carrying code 0 is still a failed attempt.
 		if state != "already" {
+			result.httpStatus = response.Status
 			if msg == "" {
 				msg = fmt.Sprintf("HTTP %d", response.Status)
 			}
@@ -803,6 +895,59 @@ func (p *Provider) taskDo(ctx context.Context, account *Account, method, endpoin
 	return result, nil
 }
 
+type taskTransportError struct {
+	kind  string
+	cause error
+}
+
+func (e *taskTransportError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return "workbuddy: task request failed: " + e.kind
+}
+
+func (e *taskTransportError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
+}
+
+// classifyTaskTransportError recognizes timeout/temporary/DNS transport
+// failures before taskDoRaw masks them into a generic error. The returned
+// error keeps the classification in its safe message and preserves the cause
+// for errors.Is/As without exposing raw transport details on the wire.
+func classifyTaskTransportError(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &taskTransportError{kind: "timeout", cause: err}
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr != nil {
+		if dnsErr.IsTimeout || dnsErr.Timeout() {
+			return &taskTransportError{kind: "timeout", cause: err}
+		}
+		if dnsErr.IsTemporary || dnsErr.Temporary() ||
+			strings.Contains(strings.ToLower(dnsErr.Err), "temporary failure") ||
+			strings.Contains(strings.ToLower(dnsErr.Error()), "temporary failure") {
+			return &taskTransportError{kind: "temporary failure", cause: err}
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr != nil {
+		if netErr.Timeout() {
+			return &taskTransportError{kind: "timeout", cause: err}
+		}
+		if netErr.Temporary() {
+			return &taskTransportError{kind: "temporary failure", cause: err}
+		}
+	}
+	return nil
+}
+
 // taskDoRaw performs the request without assuming a JSON response. The daily
 // desktop chat is text/event-stream even in v1's urllib flow (it only reads the
 // body), so it must not be forced through taskDo's JSON decoder.
@@ -838,11 +983,17 @@ func (p *Provider) taskDoRaw(ctx context.Context, account *Account, method, endp
 	}
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if classified := classifyTaskTransportError(err); classified != nil {
+			return 0, "", classified
+		}
 		return 0, "", errors.New("workbuddy: task request failed")
 	}
 	defer response.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, tasksMaxBodyBytes+1))
 	if err != nil {
+		if classified := classifyTaskTransportError(err); classified != nil {
+			return response.StatusCode, "", classified
+		}
 		return response.StatusCode, "", errors.New("workbuddy: task response read failed")
 	}
 	if len(raw) > tasksMaxBodyBytes {

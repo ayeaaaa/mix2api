@@ -103,6 +103,10 @@ type Auth struct {
 	LastCheckin        string `json:"lastCheckin"`
 	LastDailyChat      string `json:"lastDailyChat"`
 	LastActivityReport string `json:"lastActivityReport"`
+	// LastAuthError/LastAuthErrorAt persist the last terminal auth diagnostic
+	// (HTTP 401 or revoked refresh token) until a refresh or request succeeds.
+	LastAuthError   string  `json:"lastAuthError"`
+	LastAuthErrorAt float64 `json:"lastAuthErrorAt"`
 
 	// ReserveCreditsOverride is the per-account low-credit reserve. nil means
 	// inherit the global/realm setting, 0 disables the reserve, and a positive
@@ -161,6 +165,8 @@ var knownAuthJSONKeys = map[string]struct{}{
 	"lastCheckin":        {},
 	"lastDailyChat":      {},
 	"lastActivityReport": {},
+	"lastAuthError":      {},
+	"lastAuthErrorAt":    {},
 	"lastError":          {},
 	"lastErrorDetail":    {},
 	"cooldownUntil":      {},
@@ -217,6 +223,8 @@ func (a Auth) MarshalJSON() ([]byte, error) {
 		{"lastCheckin", a.LastCheckin},
 		{"lastDailyChat", a.LastDailyChat},
 		{"lastActivityReport", a.LastActivityReport},
+		{"lastAuthError", a.LastAuthError},
+		{"lastAuthErrorAt", a.LastAuthErrorAt},
 	}
 	for _, field := range fields {
 		if err := appendAuthJSONField(&buf, &first, field.name, field.value); err != nil {
@@ -316,6 +324,8 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 		LastCheckin:        decodeAuthString(raw["lastCheckin"]),
 		LastDailyChat:      decodeAuthString(raw["lastDailyChat"]),
 		LastActivityReport: decodeAuthString(raw["lastActivityReport"]),
+		LastAuthError:      decodeAuthString(raw["lastAuthError"]),
+		LastAuthErrorAt:    decodeAuthEpochSeconds(raw["lastAuthErrorAt"]),
 	}
 	next.ReserveCreditsOverride = decodeReserveCreditsOverride(raw["reserveCreditsOverride"])
 	next.Enabled = true
@@ -620,6 +630,32 @@ func epochTime(seconds int64) time.Time {
 	return time.Unix(seconds, 0)
 }
 
+// decodeAuthEpochSeconds parses the float epoch-seconds auth diagnostic
+// timestamp. Missing, null, malformed, negative, and non-finite values become
+// zero so a corrupt file never shows a bogus auth failure time.
+func decodeAuthEpochSeconds(raw json.RawMessage) float64 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
+	}
+	var number float64
+	if err := json.Unmarshal(trimmed, &number); err != nil {
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return 0
+		}
+		parsed, parseErr := strconv.ParseFloat(strings.TrimSpace(text), 64)
+		if parseErr != nil {
+			return 0
+		}
+		number = parsed
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+		return 0
+	}
+	return number
+}
+
 // decodeEpochTime follows v1's normalize_epoch: numeric values and numeric
 // strings are seconds unless they exceed 1e11, in which case they are
 // milliseconds. Malformed values become the zero time.
@@ -872,6 +908,10 @@ func normalizeAuth(a Auth) (Auth, error) {
 	}
 	a.Note = truncateRunes(strings.TrimSpace(a.Note), 200)
 	a.Group = truncateRunes(strings.TrimSpace(a.Group), 64)
+	a.LastAuthError = truncateRunes(strings.TrimSpace(a.LastAuthError), tokenErrorLimit)
+	if math.IsNaN(a.LastAuthErrorAt) || math.IsInf(a.LastAuthErrorAt, 0) || a.LastAuthErrorAt < 0 {
+		a.LastAuthErrorAt = 0
+	}
 	if a.DisabledModels == nil {
 		a.DisabledModels = []string{}
 	}
@@ -1327,7 +1367,9 @@ var importKnownKeys = map[string]struct{}{
 	"group": {}, "disabledModels": {}, "disabled_models": {}, "tier": {},
 	"lastCheckin": {}, "last_checkin": {}, "lastDailyChat": {},
 	"last_daily_chat": {}, "lastActivityReport": {},
-	"last_activity_report": {}, "lastError": {}, "last_error": {},
+	"last_activity_report": {}, "lastAuthError": {}, "last_auth_error": {},
+	"lastAuthErrorAt": {}, "last_auth_error_at": {},
+	"lastError": {}, "last_error": {},
 	"cooldownUntil": {}, "cooldown_until": {}, "credits": {},
 	"modelCaps": {}, "model_caps": {}, "restrictedUntil": {},
 	"restricted_until": {}, "auth": {}, "account": {}, "format": {},
@@ -1336,6 +1378,7 @@ var importKnownKeys = map[string]struct{}{
 
 var importVolatileKeys = map[string]struct{}{
 	"lastError": {}, "last_error": {}, "cooldownUntil": {}, "cooldown_until": {},
+	"lastAuthError": {}, "last_auth_error": {}, "lastAuthErrorAt": {}, "last_auth_error_at": {},
 	"credits": {}, "modelCaps": {}, "model_caps": {}, "restrictedUntil": {},
 	"restricted_until": {}, "tier": {}, "lastCheckin": {}, "last_checkin": {},
 	"lastDailyChat": {}, "last_daily_chat": {}, "lastActivityReport": {},

@@ -85,12 +85,28 @@ func (p *Pool) DailyActive(ctx context.Context, uid string, force bool) (DailyAc
 		Accounts: len(targets),
 		Results:  make([]DailyActiveResult, 0, len(targets)),
 	}
+	batch := uid == ""
+	pacer := p.newCheckinPacer()
+	if batch {
+		pacer.Shuffle(len(targets), func(i, j int) {
+			targets[i], targets[j] = targets[j], targets[i]
+		})
+	}
+	attempted := 0
 	for _, account := range targets {
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
+		if batch && dailyActiveEligible(account) {
+			if attempted > 0 {
+				if err := pacer.Pause(ctx, p.checkinDelayRange()); err != nil {
+					return summary, err
+				}
+			}
+		}
 		result := p.dailyActiveAccount(ctx, account)
 		if !result.Skipped {
+			attempted++
 			summary.Checked++
 			summary.Points += result.Points
 			if result.Granted {
@@ -104,6 +120,16 @@ func (p *Pool) DailyActive(ctx context.Context, uid string, force bool) (DailyAc
 	}
 	summary.Message = fmt.Sprintf("已处理 %d 个账号，到账 %d 个，共 %d 积分", summary.Checked, summary.Granted, summary.Points)
 	return summary, nil
+}
+
+func dailyActiveEligible(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	account.mu.Lock()
+	defer account.mu.Unlock()
+	return !(account.State.Disabled || account.State.ManualDisabled ||
+		!account.State.TasksEnabled || account.Deleted)
 }
 
 func (p *Pool) dailyActiveAccount(ctx context.Context, account *Account) DailyActiveResult {
@@ -269,6 +295,7 @@ func dailyActiveWebHeaders(auth Auth) http.Header {
 	headers := make(http.Header)
 	headers.Set("Accept", "*/*")
 	headers.Set("Content-Type", "application/json")
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("Referer", dailyActiveWorkHome)
 	headers.Set("Origin", dailyActiveOrigin)
 	headers.Set("X-Client-Platform", dailyActivePlatform)

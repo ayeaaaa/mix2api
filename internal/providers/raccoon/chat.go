@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers/settingflags"
@@ -96,7 +97,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 	route := providers.ResolveAffinity(req, options)
 	req.SessionKey = route.Key
 
-	body, model, err := buildChatBody(req)
+	body, model, err := buildChatBody(req, reasoningrules.ParseSettings(settings))
 	if err != nil {
 		return nil, err
 	}
@@ -131,6 +132,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 		route.Mode = "prefix"
 	}
 	var lastErr error
+	rateRetries := 0
 
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -162,7 +164,7 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			if egressBackoff {
 				transport.NoteEgressSuccess(account.ProxyURL())
 			}
-			_ = p.NoteSuccess(account)
+			_ = p.NoteSuccess(account, model)
 			// A refresh may have rotated the JWT subject while the request
 			// was in flight; bind the session to the live UID.
 			boundUID, _ := account.currentUID()
@@ -173,6 +175,9 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 				p.BindSession(req.SessionKey, boundUID)
 			}
 			return stream, nil
+		}
+		if s, ok := stream.(*chatStream); ok && s != nil {
+			s.abort()
 		}
 		p.Release(account)
 		// Use the current UID for exclusion too: a failed refresh may have
@@ -205,9 +210,15 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			exclude[uid] = true
 			lastErr = attemptErr
 		case KindRateLimited:
-			_ = p.NoteError(account, attemptErr.Error(), true, false)
+			_ = p.NoteRateLimit(account, attemptErr.Error(), model)
 			exclude[uid] = true
 			lastErr = attemptErr
+			rateRetries++
+			if attempt < attempts-1 && len(exclude) < len(accounts) {
+				if _, sleepErr := p.rateRetryBackoff(ctx, rateRetries); sleepErr != nil {
+					return nil, sleepErr
+				}
+			}
 		case KindUpstream:
 			soft := apiErr.Status == 0 ||
 				apiErr.Status == http.StatusTooManyRequests ||
@@ -470,6 +481,7 @@ func (p *Pool) sendChatRequest(
 		return nil, &APIError{Kind: KindTransient, Message: "raccoon: build chat request failed"}
 	}
 	request.Header = headers.Clone()
+	applyRaccoonUserAgent(request.Header)
 
 	type headerResult struct {
 		response *http.Response
@@ -594,6 +606,7 @@ func (p *Pool) noAccountError(model string) error {
 
 		disabled := account.State.Disabled || account.State.ManualDisabled
 		cooling := !disabled && now.Before(account.State.CoolUntil)
+		modelCooling := !disabled && !cooling && account.modelCoolingLocked(model, now)
 		guard := ""
 		if !disabled && !cooling {
 			guard = account.guardBlockedLocked(model)
@@ -612,6 +625,8 @@ func (p *Pool) noAccountError(model string) error {
 			if reason == "" {
 				reason = "稍后重试"
 			}
+		case modelCooling:
+			reason = fmt.Sprintf("模型 %s 冷却中", model)
 		case guard == "reserve":
 			reason = fmt.Sprintf(
 				"积分低于预留阈值（%s <= %d）",
@@ -715,7 +730,7 @@ func applyReasoningEffortMap(body map[string]json.RawMessage, model string) {
 
 // buildChatBody reduces an OpenAI chat payload to the v1 allowlist. When Raw
 // is missing it falls back to the contract's Model/Messages fields.
-func buildChatBody(req providers.ChatRequest) (map[string]json.RawMessage, string, error) {
+func buildChatBody(req providers.ChatRequest, ruleSets ...reasoningrules.Rules) (map[string]json.RawMessage, string, error) {
 	raw := req.Raw
 	if raw == nil {
 		raw = make(map[string]json.RawMessage, 2)
@@ -800,6 +815,25 @@ func buildChatBody(req providers.ChatRequest) (map[string]json.RawMessage, strin
 		}
 	}
 	body["model"] = mustRawJSON(modelName)
+
+	if len(ruleSets) > 0 && len(ruleSets[0]) > 0 {
+		if rawMarker, ok := raw["_explicit_reasoning"]; ok && json.Valid(rawMarker) {
+			body["_explicit_reasoning"] = append(json.RawMessage(nil), rawMarker...)
+		}
+		if appliedEffort, applied := reasoningrules.ApplyRaw(body, ruleSets[0], modelName); applied && appliedEffort == "none" {
+			allowed := raccoonReasoningEfforts[strings.ToLower(strings.TrimSpace(modelName))]
+			if len(allowed) > 0 && !containsCatalogTag(allowed, "none") {
+				body["reasoning_effort"] = mustRawJSON(allowed[0])
+				delete(body, "thinking")
+				delete(body, "enable_thinking")
+			}
+		}
+	}
+	for key := range body {
+		if strings.HasPrefix(key, "_") {
+			delete(body, key)
+		}
+	}
 
 	rawMessages, ok := body["messages"]
 	if !ok {
@@ -1197,6 +1231,7 @@ func chatHeaders(auth Auth, title string) http.Header {
 	headers.Set("Authorization", "Bearer "+cleanToken(auth.AccessToken))
 	headers.Set("Content-Type", "application/json")
 	headers.Set("Accept", "text/event-stream")
+	headers.Set("User-Agent", raccoonUserAgent())
 	headers.Set("X-Client-Platform", ClientPlatform)
 	headers.Set("X-Client-Version", ClientVersion)
 	headers.Set("X-Raccoon-Language", ClientLanguage)

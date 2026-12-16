@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
@@ -121,6 +122,14 @@ type Provider struct {
 	tokenNow      func() time.Time
 	tokenJoinHook func()
 
+	// token500Mu guards token500Pending, the 5-minute dedup table for the
+	// delayed OAuth refresh scheduled after a business-code-less HTTP 500.
+	// token500After is a test seam for the 60-second timer; nil uses
+	// time.AfterFunc.
+	token500Mu      sync.Mutex
+	token500Pending map[string]time.Time
+	token500After   func(time.Duration, func())
+
 	// catalogMu serializes catalog refreshes for this provider. The state and
 	// manual-refresh cooldown are guarded separately so read paths never wait
 	// behind an upstream request. catalogStateMu guards both catalogState and
@@ -203,6 +212,9 @@ type Provider struct {
 	tasksTimeout         time.Duration
 	tasksNow             func() time.Time
 	tasksSleep           func(time.Duration)
+	tasksSleepContext    func(context.Context, time.Duration) error
+	tasksRandFloat       func() float64
+	tasksRandInt         func(int) int
 	tasksGap             time.Duration
 	tasksBackoff         time.Duration
 	tasksBackoffMax      time.Duration
@@ -224,6 +236,7 @@ type Provider struct {
 	jobsOnce         sync.Once
 	jobs             []*scheduledJob
 	jobsNow          func() time.Time
+	hourJitter       checkinpacing.JitterCache
 	schedulerMu      sync.Mutex
 	schedulerEnabled *bool
 	schedulerLastRun time.Time

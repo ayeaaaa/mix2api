@@ -48,6 +48,11 @@ const (
 	// status is passed through to the client instead of being flattened to
 	// 502, and OpenChat retries it exactly once without cooling the account.
 	KindServer
+
+	// KindContentBlocked is a terminal upstream moderation rejection (81011).
+	// The request itself is blocked for every credential, so it is never
+	// retried, rotated, or charged to the account.
+	KindContentBlocked
 )
 
 // APIError is a classified CodeArts failure. Message is already redacted and
@@ -98,6 +103,8 @@ func (e *APIError) HTTPStatus() int {
 	switch e.Kind {
 	case KindBadRequest, KindCreditExhausted:
 		return http.StatusBadRequest
+	case KindContentBlocked:
+		return http.StatusForbidden
 	case KindRateLimited, KindConcurrency:
 		return http.StatusTooManyRequests
 	case KindRealmDisabled:

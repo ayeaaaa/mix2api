@@ -418,6 +418,14 @@ func (s *Server) mountPlatformRoutes() {
 		usageService = s.opts.UsageSvc
 	}
 	if usageService != nil {
+		if s.settings != nil {
+			if usageService.RecentMaxRowsFunc == nil {
+				usageService.RecentMaxRowsFunc = s.settings.UsageRecentMaxRows
+			}
+			if usageService.RetentionSettingsFunc == nil {
+				usageService.RetentionSettingsFunc = s.settings.UsageRetention
+			}
+		}
 		NewUsageHandlers(usageService, nil).Register(s.mux)
 	}
 	logStore := s.opts.LogStore

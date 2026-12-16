@@ -12,6 +12,10 @@ func (s *Service) Recent(ctx context.Context, opts RecentOptions) (RecentPage, e
 	if s == nil || s.Store == nil {
 		return RecentPage{}, fmt.Errorf("usage: nil service")
 	}
+	if opts.MaxRows == nil {
+		maxRows := s.RecentMaxRows()
+		opts.MaxRows = &maxRows
+	}
 	page, err := s.Store.Recent(opts)
 	if err != nil {
 		return RecentPage{}, err

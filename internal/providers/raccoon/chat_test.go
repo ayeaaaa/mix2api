@@ -1337,9 +1337,14 @@ func TestChatFailoverOnTransient(t *testing.T) {
 			second := p.Get("u-fail-b")
 			first.mu.Lock()
 			cooling := first.State.CoolUntil.After(time.Now())
+			modelCooling := first.modelCoolingLocked("raccoon-090dd3", time.Now())
 			lastError := first.State.LastError
 			first.mu.Unlock()
-			if !cooling {
+			if status == http.StatusTooManyRequests {
+				if cooling || !modelCooling {
+					t.Fatalf("429 cooling = account %v model %v, want model-only", cooling, modelCooling)
+				}
+			} else if !cooling {
 				t.Fatal("transient failure did not cool the first account")
 			}
 			if lastError == "" {

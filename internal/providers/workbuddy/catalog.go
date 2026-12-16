@@ -92,18 +92,19 @@ var (
 // entry outside its realm's table is a legacy model and is only advertised
 // when the live desktop catalogue still lists it.
 var intlUIOrder = []string{
-	"deepseek-v4.1-flash", "deepseek-v4.1-flash-sg", "hy4-preview", "hy3",
-	"gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
-	"gpt-5.6-terra", "gpt-5.6-luna", "grok-4.7", "gemini-3.8-flash",
-	"glm-5.3", "glm-5.3-flash", "kimi-k3.1-pro",
-	"kimi-k3.1-pro-highspeed", "kimi-k3", "minimax-m3.1-flash",
+	"deepseek-v4.1-flash", "deepseek-v4.1-flash-sg", "hy4std", "hy4flash",
+	"hy4flash-free", "hy4-preview", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol",
+	"gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "grok-4.7",
+	"gemini-3.8-flash", "glm-5.4", "glm-5.3", "glm-5.3-flash",
+	"kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "minimax-m4",
+	"minimax-m3.1-flash",
 }
 
 var cnUIOrder = []string{
-	"hy4-preview-f", "hy3", "deepseek-v4.1-flash", "glm-5.3",
-	"glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-5v-turbo", "minimax-m3",
-	"kimi-k3-1", "kimi-k2.8-preview", "kimi-k2.7", "kimi-k2.6",
-	"deepseek-v4-pro",
+	"hy4-preview-f", "hy4std", "hy4flash", "hy4flash-free",
+	"deepseek-v4.1-flash", "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2",
+	"glm-5.1", "glm-5v-turbo", "minimax-m4", "minimax-m3", "kimi-k3-1",
+	"kimi-k2.8-preview", "kimi-k2.7", "kimi-k2.6", "deepseek-v4-pro",
 }
 
 // v1's virtual aliases and non-chat entries are picker shorthands, helper

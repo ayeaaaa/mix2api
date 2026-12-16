@@ -39,7 +39,29 @@ const (
 
 	// maxErrorMessageBytes caps upstream-derived reasons, matching v1.
 	maxErrorMessageBytes = 500
+
+	// DefaultUserAgent is the Raccoon desktop client identity sent upstream.
+	DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) RaccoonDesktop/1.1.0 Chrome/130.0.6723.118 Electron/33.2.0 Safari/537.36"
 )
+
+// raccoonUserAgent returns the desktop User-Agent, allowing
+// WB_RACCOON_USER_AGENT to override it. Empty/whitespace overrides fall back
+// to the upstream default.
+func raccoonUserAgent() string {
+	if value := strings.TrimSpace(os.Getenv("WB_RACCOON_USER_AGENT")); value != "" {
+		return value
+	}
+	return DefaultUserAgent
+}
+
+func applyRaccoonUserAgent(headers http.Header) {
+	if headers == nil {
+		return
+	}
+	if strings.TrimSpace(headers.Get("User-Agent")) == "" {
+		headers.Set("User-Agent", raccoonUserAgent())
+	}
+}
 
 // ErrorKind classifies an upstream Raccoon failure.
 type ErrorKind int
@@ -294,6 +316,7 @@ func (c *HTTPClient) doJSON(
 	if headers != nil {
 		request.Header = headers.Clone()
 	}
+	applyRaccoonUserAgent(request.Header)
 	if request.Header.Get("Accept") == "" {
 		request.Header.Set("Accept", "application/json")
 	}

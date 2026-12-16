@@ -43,6 +43,7 @@ type raccoonAuthFake struct {
 	iamConfirmed bool
 
 	deviceAlreadyBound bool
+	deviceStatus       int
 	deviceID           string
 }
 
@@ -175,8 +176,13 @@ func (f *raccoonAuthFake) serveDeviceBind(w http.ResponseWriter, r *http.Request
 	f.mu.Lock()
 	f.deviceBindCalls++
 	already := f.deviceAlreadyBound
+	status := f.deviceStatus
 	deviceID := f.deviceID
 	f.mu.Unlock()
+	if status != 0 {
+		writeCatalogJSON(w, status, map[string]any{"message": "device bind rejected"})
+		return
+	}
 	if already {
 		writeCatalogJSON(w, http.StatusBadRequest, map[string]any{
 			"code": 100002, "message": "device already bound mismatch",

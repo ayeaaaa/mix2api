@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -17,8 +18,10 @@ import (
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/checkinpacing"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/keys"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/media"
+	"github.com/ayeaaaa/mix2api-v2/internal/platform/reasoningrules"
 	"github.com/ayeaaaa/mix2api-v2/internal/platform/usage"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
@@ -36,6 +39,10 @@ const (
 	defaultLogMaxDays            = 7
 	maxLogMaxRows                = 100000000
 	maxLogMaxDays                = 36500
+	defaultUsageRecentMaxRows    = 1000
+	maxUsageRecentMaxRows        = 100000
+	maxUsageRetentionDays        = 3650
+	maxUsageRetentionMaxRows     = 2000000
 	siteTitleMaxRunes            = 80
 	siteIconMaxBytes             = 512 * 1024
 	siteIconURLMaxRunes          = 2048
@@ -201,6 +208,9 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"codearts_pricing_estimate":        boolTrue(data["codearts_pricing_estimate"]),
 		"raccoon_pricing_estimate":         boolTrue(data["raccoon_pricing_estimate"]),
 		"stats_model_aliases":              statsModelAliasesView(data["stats_model_aliases"]),
+		"checkin_delay_min":                checkinDelayRange(data).Min,
+		"checkin_delay_max":                checkinDelayRange(data).Max,
+		"checkin_jitter_minutes":           checkinpacing.JitterMinutesFromSettings(data),
 		"credits_refresh_hours":            creditsRefreshHours(data),
 		"section_max_height":               sectionMaxHeight(data),
 		"site_title":                       siteTitleValue(data["site_title"]),
@@ -246,6 +256,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"enable_anthropic_messages":        boolTrue(data["enable_anthropic_messages"]),
 		"filter_models_by_key":             boolTrue(data["filter_models_by_key"]),
 		"reasoning_effort_map":             boolDefaultTrue(data["reasoning_effort_map"]),
+		"model_reasoning_efforts":          reasoningrules.ParseSettings(data).ToMap(),
 		"models_only_available":            boolTrue(data["models_only_available"]),
 		"free_model_credit_fallback":       boolTrue(data["free_model_credit_fallback"]),
 		"model_fallback":                   modelFallbackView(data),
@@ -492,6 +503,8 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 
 	// Validate and build the platform-owned patch before any non-key write.
 	platformPatch := map[string]any{}
+	var reasoningPatch reasoningrules.Rules
+	reasoningTouched := false
 	affinityPatch, affinityErr := providers.ValidateAffinityPatch(patch)
 	if affinityErr != nil {
 		return nil, affinityErr
@@ -565,6 +578,57 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		}
 		platformPatch["stats_model_aliases"] = value
 		reply["stats_model_aliases"] = value
+	}
+	if raw, present := patch[reasoningrules.SettingKey]; present {
+		value, err := reasoningrules.ValidatePatch(raw)
+		if err != nil {
+			return nil, err
+		}
+		reasoningPatch = value
+		reasoningTouched = true
+	}
+	_, hasMin := patch[checkinpacing.SettingKeyDelayMin]
+	_, hasMax := patch[checkinpacing.SettingKeyDelayMax]
+	if hasMin || hasMax {
+		current, err := s.Store.Load()
+		if err != nil {
+			return nil, fmt.Errorf("settings: load: %w", err)
+		}
+		effective := checkinpacing.DelayRangeFromSettings(current)
+		if raw, present := patch[checkinpacing.SettingKeyDelayMin]; present {
+			value, err := checkinpacing.ValidateDelayMin(raw)
+			if err != nil {
+				return nil, err
+			}
+			effective.Min = value
+			if _, hasMax := patch[checkinpacing.SettingKeyDelayMax]; !hasMax {
+				if _, storedMaxOK := checkinpacing.ParseDelay(current[checkinpacing.SettingKeyDelayMax], checkinpacing.MaxDelayMax); !storedMaxOK {
+					effective.Max = math.Max(checkinpacing.DefaultDelayMax, value)
+				}
+			}
+			platformPatch[checkinpacing.SettingKeyDelayMin] = value
+			reply[checkinpacing.SettingKeyDelayMin] = value
+		}
+		if raw, present := patch[checkinpacing.SettingKeyDelayMax]; present {
+			value, err := checkinpacing.ValidateDelayMax(raw)
+			if err != nil {
+				return nil, err
+			}
+			effective.Max = value
+			platformPatch[checkinpacing.SettingKeyDelayMax] = value
+			reply[checkinpacing.SettingKeyDelayMax] = value
+		}
+		if err := checkinpacing.ValidateDelayRange(effective); err != nil {
+			return nil, err
+		}
+	}
+	if raw, present := patch[checkinpacing.SettingKeyJitterMinutes]; present {
+		value, err := checkinpacing.ValidateJitterMinutes(raw)
+		if err != nil {
+			return nil, err
+		}
+		platformPatch[checkinpacing.SettingKeyJitterMinutes] = value
+		reply[checkinpacing.SettingKeyJitterMinutes] = value
 	}
 
 	boolFields := []string{
@@ -805,11 +869,12 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		reply["quota_scan_models"] = models
 	}
 
-	if len(platformPatch) > 0 {
+	var savedReasoning map[string]any
+	if len(platformPatch) > 0 || reasoningTouched {
 		var err error
 		_, affinityTouched := platformPatch["affinity_model_pool_sizes"]
 		_, aliasesTouched := platformPatch["stats_model_aliases"]
-		if affinityTouched || aliasesTouched {
+		if affinityTouched || aliasesTouched || reasoningTouched {
 			_, err = s.Store.Update(func(current map[string]any) error {
 				merged := mergeMaps(current, platformPatch)
 				if affinityTouched {
@@ -829,6 +894,14 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 					// would keep removed aliases alive forever.
 					merged["stats_model_aliases"] = platformPatch["stats_model_aliases"]
 				}
+				if reasoningTouched {
+					// Merge over the stored usable rules and replace the whole
+					// table so empty-effort deletions and malformed-entry cleanup
+					// cannot be undone by a deep merge.
+					rules := reasoningrules.Merge(reasoningrules.ParseSettings(current), reasoningPatch)
+					savedReasoning = rules.ToMap()
+					merged[reasoningrules.SettingKey] = savedReasoning
+				}
 				for key, value := range merged {
 					current[key] = value
 				}
@@ -840,6 +913,9 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 		if err != nil {
 			return nil, fmt.Errorf("settings: save: %w", err)
 		}
+	}
+	if reasoningTouched {
+		reply[reasoningrules.SettingKey] = savedReasoning
 	}
 
 	// Provider contributors own their sections and ignore unknown patch keys.
@@ -862,6 +938,17 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 	view, err := s.View(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if clean, ok := reply["usage"].(map[string]any); ok {
+		full, _ := view["usage"].(map[string]any)
+		merged := make(map[string]any, len(full)+len(clean))
+		for key, value := range full {
+			merged[key] = value
+		}
+		for key, value := range clean {
+			merged[key] = value
+		}
+		reply["usage"] = merged
 	}
 	if _, ok := reply["limits"]; ok {
 		reply["limits"] = view["limits"]
@@ -1365,6 +1452,10 @@ func capValue(value any) int64 {
 	return 0
 }
 
+func checkinDelayRange(data map[string]any) checkinpacing.DelayRange {
+	return checkinpacing.DelayRangeFromSettings(data)
+}
+
 func pricingRefreshMinutes(data map[string]any) float64 {
 	if raw, present := data["pricing_refresh_minutes"]; present {
 		if value, err := nonNegativeFloat(raw, false, "pricing_refresh_minutes"); err == nil {
@@ -1542,7 +1633,14 @@ func statsModelAliasesView(value any) map[string]string {
 }
 
 func usageView(data map[string]any) map[string]any {
-	out := map[string]any{"hour_keep_hours": 48, "day_keep_days": 32}
+	recentMaxRows, retentionDays, retentionMaxRows := usageRetentionValues(data)
+	out := map[string]any{
+		"hour_keep_hours":    48,
+		"day_keep_days":      32,
+		"recent_max_rows":    recentMaxRows,
+		"retention_days":     retentionDays,
+		"retention_max_rows": retentionMaxRows,
+	}
 	raw, _ := data["usage"].(map[string]any)
 	if raw == nil {
 		return out
@@ -1560,7 +1658,61 @@ func usageView(data map[string]any) map[string]any {
 			out["day_keep_days"] = number
 		}
 	}
+	out["recent_max_rows"] = recentMaxRows
+	out["retention_days"] = retentionDays
+	out["retention_max_rows"] = retentionMaxRows
 	return out
+}
+
+func usageRetentionValues(data map[string]any) (recentMaxRows, retentionDays, retentionMaxRows int) {
+	recentMaxRows = defaultUsageRecentMaxRows
+	raw, _ := data["usage"].(map[string]any)
+	if raw == nil {
+		return recentMaxRows, 0, 0
+	}
+	if value, present := raw["recent_max_rows"]; present {
+		if number, err := wholeNumber(value, "recent_max_rows"); err == nil && number >= 0 && number <= maxUsageRecentMaxRows {
+			recentMaxRows = number
+		}
+	}
+	if value, present := raw["retention_days"]; present {
+		if number, err := wholeNumber(value, "retention_days"); err == nil && number >= 0 && number <= maxUsageRetentionDays {
+			retentionDays = number
+		}
+	}
+	if value, present := raw["retention_max_rows"]; present {
+		if number, err := wholeNumber(value, "retention_max_rows"); err == nil && number >= 0 && number <= maxUsageRetentionMaxRows {
+			retentionMaxRows = number
+		}
+	}
+	return recentMaxRows, retentionDays, retentionMaxRows
+}
+
+// UsageRecentMaxRows returns the configured /usage/recent page cap. Zero means
+// unlimited; missing or invalid stored values fall back to the v1 default.
+func (s *Service) UsageRecentMaxRows() int {
+	if s == nil || s.Store == nil {
+		return defaultUsageRecentMaxRows
+	}
+	data, err := s.Store.Load()
+	if err != nil {
+		return defaultUsageRecentMaxRows
+	}
+	recent, _, _ := usageRetentionValues(data)
+	return recent
+}
+
+// UsageRetention returns the live usage retention settings.
+func (s *Service) UsageRetention() usage.RetentionSettings {
+	if s == nil || s.Store == nil {
+		return usage.RetentionSettings{}
+	}
+	data, err := s.Store.Load()
+	if err != nil {
+		return usage.RetentionSettings{}
+	}
+	_, days, maxRows := usageRetentionValues(data)
+	return usage.RetentionSettings{Days: days, MaxRows: maxRows}
 }
 
 func validateUsage(patch map[string]any) (map[string]any, error) {
@@ -1589,6 +1741,42 @@ func validateUsage(patch map[string]any) (map[string]any, error) {
 			}
 			if number > 366 {
 				return nil, fmt.Errorf("%s cannot be more than %d", key, 366)
+			}
+			out[key] = number
+		case "recent_max_rows":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRecentMaxRows {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRecentMaxRows)
+			}
+			out[key] = number
+		case "retention_days":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRetentionDays {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRetentionDays)
+			}
+			out[key] = number
+		case "retention_max_rows":
+			number, err := wholeNumber(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if number < 0 {
+				return nil, fmt.Errorf("%s cannot be less than 0", key)
+			}
+			if number > maxUsageRetentionMaxRows {
+				return nil, fmt.Errorf("%s cannot be more than %d", key, maxUsageRetentionMaxRows)
 			}
 			out[key] = number
 		default:
