@@ -516,3 +516,16 @@ unreachable. Published as `v2.14.0` at `8a76cb2`; evidence:
 | Security review | evidence | 2026-11-11 | PASS (no reachable vulns; 1 unreachable module finding) |
 | Release owner | ayeaaaa | 2026-11-11 | APPROVED final v2.0.0; accepts real Windows SCM gap |
 | Release owner | ayeaaaa | 2026-11-11 | APPROVED v2.0.2 patch (dashboard total quota + Raccoon daily activity) |
+
+**v2.15.0 addendum:** upstream v2.7.3 priority parity adds per-model reasoning
+effort rules + panel selector, check-in pacing/auth diagnostics/transient retry,
+Raccoon desktop UA/admin 502/dynamic scheduling/429 backoff, WorkBuddy bare-500
+handling, CodeArts 81011 moderation guard, static catalog updates, usage recent
+cap/retention/prune with rollup crash recovery, and legacy completions/request
+compatibility. All new settings keep safe defaults; no SQLite main-ledger
+migration. `make check` and `make race` pass; release workflow verify/container/
+publish pass. Local 58788 and US deployments are healthy on `v2.15.0` with 51/40
+accounts and schedulers enabled; local real-account chat smoke passed. Raccoon
+accounts on 58788 were already expired before deployment. `58675` and `58678`
+remain stopped; DH remains unreachable. Published as `v2.15.0` at `ed9bc32`;
+evidence: `docs/smoke/2026-12-16-release-2.15.0.md`. No Windows SCM gate change.
