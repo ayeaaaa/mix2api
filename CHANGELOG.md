@@ -3,6 +3,95 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.15.0] - 2026-12-16
+
+### 中文
+
+#### 新增
+
+- 按模型思考强度 `model_reasoning_efforts`：支持为每个模型配置默认档位和“强制覆盖”
+  客户端思考参数，覆盖 WorkBuddy（Chat/Responses/Messages）、CodeArts 与 Raccoon；
+  未配置规则时请求体保持不变，模型目录增加档位选择器与强制覆盖复选框。
+- 签到平滑：新增 `checkin_delay_min/max`（默认 3–8 秒）与 `checkin_jitter_minutes`
+  （默认 0），批量/定时签到与 keepalive 支持账号乱序、随机延时和整点错峰；单账号
+  手动操作保持即时。
+- WorkBuddy CN 定时签到遇到瞬时错误（429、超时、DNS 临时失败、请求处理中等）
+  单次 5–10 秒退避重试；批量 `/accounts/refresh` 支持乱序/延时并按原顺序返回。
+- WorkBuddy 持久化 `lastAuthError` / `lastAuthErrorAt`（401 或 refresh token 吊销时
+  写入，成功恢复后清除），账号视图暴露诊断信息。
+- Raccoon：统一 `@raccoon/office-desktop` 桌面 UA（支持 `WB_RACCOON_USER_AGENT`
+  覆盖）；管理接口上游认证失败统一返回 502，避免误退面板登录；选号改为动态调度
+  （负载比、零积分沉底、429 防乒乓、按剩余积分加权 RPM），首次 429 模型冷却、
+  连续 429 整号指数退避并带抖动。
+- WorkBuddy Chat 对无业务码 HTTP 500 不记账号错误/不冷却，换号继续并在 60 秒后
+  去重安排一次后台 OAuth 刷新；CodeArts 识别 `81011` 审核拒答并返回终止 403，
+  不换号、不冷却。
+- 用量：新增 `usage.recent_max_rows`（默认 1000，0 不限）和
+  `usage.retention_days` / `usage.retention_max_rows`（默认 0 不裁剪），裁剪前按小时
+  聚合写入 `usage.jsonl.pruned.gz` 并原子替换；新增 `GET /usage/retention`、
+  `POST /usage/prune`、6 小时后台检查与面板设置/手动裁剪。
+- 协议兼容：Legacy `/v1/completions` 支持 `prompt` → `choices[].text`（含流式）；
+  Responses 接受 `client_metadata` 与被动 `web_search`/`web_search_preview`；
+  Chat/Responses 接受 `store` 布尔与 `prompt_cache_retention` 而不返回 400。
+- 静态模型目录移除已下线的 `hy3`/`hy3-x`，补充 `hy4std`、`hy4flash`、
+  `hy4flash-free`、`minimax-m4`、`glm-5.4`。
+
+#### 修复
+
+- 修复 WorkBuddy 定时签到 429 响应带 JSON 消息时未触发瞬时重试的问题。
+- 修复用量裁剪在账本替换后、rollup 位置更新前进程中断可能丢失历史 rollup 的窗口，
+  增加持久化 pending-prune 恢复。
+- 修复 WorkBuddy fixed-effort/only-reasoning 模型配置 `none` 时的回退。
+- 补齐签到平滑提示与用量保留面板的英文/正體中文翻译。
+
+### English
+
+#### Added
+
+- Per-model reasoning effort rules `model_reasoning_efforts`: configure a default
+  level and optional “override client” for each model across WorkBuddy
+  (Chat/Responses/Messages), CodeArts, and Raccoon; unconfigured requests remain
+  unchanged, and the model catalog adds a level selector and override checkbox.
+- Check-in smoothing: `checkin_delay_min/max` (default 3–8s) and
+  `checkin_jitter_minutes` (default 0); batch/scheduled check-in and keepalive
+  shuffle accounts, sample delays, and apply hourly jitter; single-account
+  manual actions stay immediate.
+- WorkBuddy CN scheduled check-in retries once after 5–10s on transient errors
+  (429, timeout, temporary DNS failure, pending request, etc.); batch
+  `/accounts/refresh` shuffles/delays and returns results in original order.
+- WorkBuddy persists `lastAuthError` / `lastAuthErrorAt` on 401 or revoked
+  refresh failures and clears them on recovery; the account view exposes them.
+- Raccoon: unified `@raccoon/office-desktop` desktop UA (overridable via
+  `WB_RACCOON_USER_AGENT`); admin auth failures return 502 instead of logging
+  out the panel; dynamic account scheduling (load ratio, zero-credit sink, 429
+  anti-ping-pong, credit-weighted RPM), model-scoped first 429, and account-level
+  exponential backoff with jitter on repeated 429s.
+- WorkBuddy Chat treats bare HTTP 500 (no business code) as transient without
+  account penalty/cooldown, rotates accounts, and schedules one deduped
+  background OAuth refresh after 60s; CodeArts treats `81011` moderation
+  rejection as terminal 403 without rotation/cooldown.
+- Usage: `usage.recent_max_rows` (default 1000, 0 unlimited) and
+  `usage.retention_days` / `usage.retention_max_rows` (default 0 = no pruning);
+  pruned rows are aggregated hourly into `usage.jsonl.pruned.gz` before atomic
+  ledger replacement; adds `GET /usage/retention`, `POST /usage/prune`, a 6-hour
+  background check, and panel settings/manual prune.
+- Protocol compatibility: legacy `/v1/completions` supports `prompt` →
+  `choices[].text` (including streaming); Responses accepts `client_metadata`
+  and passive `web_search`/`web_search_preview`; Chat/Responses accept `store`
+  booleans and `prompt_cache_retention` without returning 400.
+- Static catalogs remove retired `hy3`/`hy3-x` and add `hy4std`, `hy4flash`,
+  `hy4flash-free`, `minimax-m4`, and `glm-5.4`.
+
+#### Fixed
+
+- WorkBuddy scheduled check-in now retries HTTP 429 with a JSON message body.
+- Usage pruning recovers the rollup position after an interrupted prune between
+  ledger replacement and rollup update, preserving historical rollup data.
+- WorkBuddy fixed-effort/only-reasoning models now fall back when `none` is
+  configured.
+- Completed English/zh-Hant translations for check-in pacing toasts and the
+  usage retention panel.
+
 ## [2.14.0] - 2026-12-10
 
 ### 中文
