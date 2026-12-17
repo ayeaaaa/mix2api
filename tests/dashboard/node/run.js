@@ -34,6 +34,7 @@ const SUITES = [
   '_test_notifications.js',
   '_test_site_icon.js',
   '_test_daily_chat_pending.js',
+  '_test_intl_checkin.js',
   '_test_buddy_checkin_status.js',
   '_test_settings_update_ui.js',
   '_test_update_rollback_ui.js',

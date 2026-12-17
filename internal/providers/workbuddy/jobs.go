@@ -19,6 +19,7 @@ import (
 
 const (
 	jobNameCheckin        = "workbuddy-checkin"
+	jobNameIntlCheckin    = "workbuddy-intl-checkin"
 	jobNameDailyActivity  = "workbuddy-daily-activity"
 	jobNameReportActivity = "workbuddy-report-activity"
 	jobNameGrowth         = "workbuddy-growth"
@@ -32,6 +33,7 @@ type jobKind uint8
 
 const (
 	jobKindCheckin jobKind = iota
+	jobKindIntlCheckin
 	jobKindDaily
 	jobKindReport
 	jobKindGrowth
@@ -40,6 +42,10 @@ const (
 	jobKindKeepalive
 	jobKindCatalog
 )
+
+func isCheckinJob(kind jobKind) bool {
+	return kind == jobKindCheckin || kind == jobKindIntlCheckin
+}
 
 type jobRealmMode uint8
 
@@ -151,6 +157,9 @@ func (j *scheduledJob) Due(now time.Time) bool {
 	if !j.provider.schedulerIsEnabled() {
 		return false
 	}
+	if j.kind == jobKindIntlCheckin && !j.provider.intlCheckinEnabled() {
+		return false
+	}
 	slots := j.effectiveSchedule(now)
 	latest, ok := latestJobSlot(slots, now)
 	if !ok {
@@ -163,7 +172,7 @@ func (j *scheduledJob) Due(now time.Time) bool {
 	}
 	// The slot already ran, but a failed check-in may have a same-day retry
 	// pending. Retries stop at local midnight.
-	if j.kind == jobKindCheckin && j.provider.checkinRetryMinutes() <= 0 {
+	if isCheckinJob(j.kind) && j.provider.checkinRetryMinutes() <= 0 {
 		// 0 disables automatic retries, including an already scheduled one.
 		j.state.retryAt = time.Time{}
 		j.state.retryUntil = time.Time{}
@@ -172,10 +181,14 @@ func (j *scheduledJob) Due(now time.Time) bool {
 	if !j.state.retryAt.IsZero() {
 		return !now.Before(j.state.retryAt) && now.Before(j.state.retryUntil)
 	}
-	if j.kind != jobKindCheckin {
+	if !isCheckinJob(j.kind) {
 		return false
 	}
-	if !j.provider.checkinHasPending(now) {
+	if j.kind == jobKindIntlCheckin {
+		if !j.provider.intlCheckinHasPending(now) {
+			return false
+		}
+	} else if !j.provider.checkinHasPending(now) {
 		return false
 	}
 	return j.state.lastCatchupKey != hourlyJobKey(now)
@@ -204,7 +217,7 @@ func (j *scheduledJob) NextRun(now time.Time) time.Time {
 		first := j.effectiveSlot(slots[0], tomorrow)
 		next = time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), first.Hour, first.Minute, 0, 0, now.Location())
 	}
-	if j.kind == jobKindCheckin {
+	if isCheckinJob(j.kind) {
 		j.state.mu.Lock()
 		retryAt, retryUntil := j.state.retryAt, j.state.retryUntil
 		j.state.mu.Unlock()
@@ -231,6 +244,8 @@ func (j *scheduledJob) schedule(now time.Time) []jobSlot {
 	switch j.kind {
 	case jobKindCheckin:
 		return j.provider.checkinSlots()
+	case jobKindIntlCheckin:
+		return jobSlotsFromHours(j.provider.scheduleHours("checkin", defaultHours(9, 21)))
 	case jobKindDaily:
 		if times := normalizeScheduleTimes(j.provider.scheduleRaw("daily_chat")); len(times) > 0 {
 			return jobSlotsFromTimes(times)
@@ -254,7 +269,7 @@ func (j *scheduledJob) schedule(now time.Time) []jobSlot {
 }
 
 func (j *scheduledJob) jitterEligible() bool {
-	return j != nil && (j.kind == jobKindCheckin || j.kind == jobKindKeepalive)
+	return j != nil && (isCheckinJob(j.kind) || j.kind == jobKindKeepalive)
 }
 
 func (j *scheduledJob) effectiveSlot(slot jobSlot, now time.Time) jobSlot {
@@ -341,7 +356,7 @@ func (j *scheduledJob) run(ctx context.Context, force bool) (result JobRunResult
 	}
 	var now time.Time
 	defer func() {
-		if j != nil && result.Ran && j.kind == jobKindCheckin {
+		if j != nil && result.Ran && isCheckinJob(j.kind) {
 			j.updateCheckinRetry(now, result)
 		}
 	}()
@@ -370,11 +385,14 @@ func (j *scheduledJob) run(ctx context.Context, force bool) (result JobRunResult
 	if j.kind == jobKindDaily && !j.provider.dailyActivityEnabled() {
 		return result, nil
 	}
+	if j.kind == jobKindIntlCheckin && !force && !j.provider.intlCheckinEnabled() {
+		return result, nil
+	}
 	slots := j.effectiveSchedule(now)
 	if latest, ok := latestJobSlot(slots, now); ok {
 		j.state.mu.Lock()
 		j.state.lastSlotKey = latest.key(now)
-		if j.kind == jobKindCheckin {
+		if isCheckinJob(j.kind) {
 			j.state.lastCatchupKey = hourlyJobKey(now)
 		}
 		j.state.lastRun = now
@@ -446,16 +464,29 @@ func endOfLocalDay(now time.Time) time.Time {
 // check-in stamped for the provider's local day. It is a local-only check used
 // by the hourly catch-up gate.
 func (p *Provider) checkinHasPending(now time.Time) bool {
+	return p.checkinHasPendingForRealm(now, realmCN)
+}
+
+// intlCheckinHasPending is the Intl counterpart of checkinHasPending. It is
+// gated by the intl_checkin switch so a disabled job never looks pending.
+func (p *Provider) intlCheckinHasPending(now time.Time) bool {
+	if p == nil || !p.intlCheckinEnabled() {
+		return false
+	}
+	return p.checkinHasPendingForRealm(now, realmIntl)
+}
+
+func (p *Provider) checkinHasPendingForRealm(now time.Time, realm string) bool {
 	if p == nil {
 		return false
 	}
-	provider := p.providerForRealm(realmCN)
+	provider := p.providerForRealm(realm)
 	if provider == nil {
 		return false
 	}
 	for _, account := range provider.jobTaskAccounts() {
 		auth := taskAuthSnapshot(account)
-		if auth.Realm != realmCN || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
+		if auth.Realm != realm || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
 			continue
 		}
 		if !jobCheckinActive(account, now) {
@@ -489,7 +520,7 @@ func (j *scheduledJob) realmProviders() []*Provider {
 func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, result *JobRunResult) {
 	accounts := provider.jobTaskAccounts()
 	pacer := provider.newCheckinPacer()
-	if j.kind == jobKindCheckin {
+	if isCheckinJob(j.kind) {
 		pacer.Shuffle(len(accounts), func(i, j int) {
 			accounts[i], accounts[j] = accounts[j], accounts[i]
 		})
@@ -506,7 +537,7 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		if j.kind != jobKindCheckin && index > 0 {
+		if !isCheckinJob(j.kind) && index > 0 {
 			provider.taskSleepFor(provider.taskGapDelay())
 		}
 		auth := taskAuthSnapshot(account)
@@ -514,7 +545,7 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 			continue
 		}
 		result.Checked++
-		if j.kind == jobKindCheckin {
+		if isCheckinJob(j.kind) {
 			if !jobCheckinActive(account, provider.jobsNowTime()) {
 				result.Skipped++
 				continue
@@ -528,7 +559,7 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 			continue
 		}
 		switch j.kind {
-		case jobKindCheckin:
+		case jobKindCheckin, jobKindIntlCheckin:
 			if taskEnterpriseID(auth) != "" {
 				result.Skipped++
 				continue
@@ -827,6 +858,7 @@ func (p *Provider) Jobs() []scheduler.Job {
 	p.jobsOnce.Do(func() {
 		p.jobs = []*scheduledJob{
 			{provider: p, name: jobNameCheckin, kind: jobKindCheckin, realm: jobRealmCN},
+			{provider: p, name: jobNameIntlCheckin, kind: jobKindIntlCheckin, realm: jobRealmIntl},
 			{provider: p, name: jobNameDailyActivity, kind: jobKindDaily, realm: jobRealmIntl},
 			{provider: p, name: jobNameReportActivity, kind: jobKindReport, realm: jobRealmAll},
 			{provider: p, name: jobNameGrowth, kind: jobKindGrowth, realm: jobRealmCN},
@@ -974,7 +1006,12 @@ func (p *Provider) SchedulerStatus() map[string]any {
 	cat := formatScheduleHours(p.scheduleHours("cat", defaultHours(1)))
 	modeCN := fmt.Sprintf("定时排程 (签到 %s · 猫猫旅行 %s · 每日活跃上报 · Token保活 %s · 夜猫 %s) + 模型额度窗口探针",
 		checkin, travel, keepalive, cat)
-	modeIntl := fmt.Sprintf("账号 Token 自动保活与凭证常驻 (每日 %s 集中巡检) + 模型额度窗口探针", keepalive)
+	intlCheckinLabel := "未启用"
+	if p.intlCheckinEnabled() {
+		intlCheckinLabel = formatScheduleHours(p.scheduleHours("checkin", defaultHours(9, 21)))
+	}
+	modeIntl := fmt.Sprintf("国际版每日签到 %s · 账号 Token 自动保活与凭证常驻 (每日 %s 集中巡检) + 模型额度窗口探针",
+		intlCheckinLabel, keepalive)
 
 	times := normalizeScheduleTimes(p.scheduleRaw("daily_chat"))
 	randomSlots := len(times) == 0
@@ -1398,6 +1435,24 @@ func (p *Provider) settingsBool(key string, fallback bool) bool {
 
 func (p *Provider) dailyActivityEnabled() bool {
 	return p.settingsBool("daily_activity", true)
+}
+
+// intlCheckinEnabled defaults on for fresh/upgraded installs, but fails closed
+// when settings are unreadable or corrupt so a broken file never triggers
+// automatic upstream check-ins.
+func (p *Provider) intlCheckinEnabled() bool {
+	if p == nil || p.store == nil {
+		return true
+	}
+	settings, err := p.store.Load()
+	if err != nil {
+		return false
+	}
+	if value, exists := settings["intl_checkin"]; exists {
+		boolean, ok := value.(bool)
+		return ok && boolean
+	}
+	return p.store.LoadError() == nil
 }
 
 func (p *Provider) dailyChatWebEnabled() bool {

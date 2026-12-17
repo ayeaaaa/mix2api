@@ -1666,42 +1666,111 @@ func (p *Provider) handleAccountsCheckin(w http.ResponseWriter, r *http.Request)
 		writeWBAdminError(w, failure)
 		return
 	}
-	provider := p.providerForRealm(realmCN)
-	if provider == nil {
-		writeWBAdminError(w, p.safeAdminRealmError(realmCN))
+	// Batch defaults to the historical CN action; the Intl panel explicitly
+	// sends realm=intl. Empty/omitted realm also means CN.
+	realmFilter := realmCN
+	explicitRealm := false
+	if raw, present := payload["realm"]; present {
+		text := strings.ToLower(strings.TrimSpace(wbAdminText(raw)))
+		if text != "" {
+			normalized, ok := normalizeRealm(text)
+			if !ok {
+				writeWBAdminError(w, wbBadRequest("realm must be cn or intl"))
+				return
+			}
+			realmFilter = normalized
+			explicitRealm = true
+		}
+	}
+	targetProvider := p.providerForRealm(realmFilter)
+	if targetProvider == nil {
+		writeWBAdminError(w, p.safeAdminRealmError(realmFilter))
 		return
 	}
-	provider.refreshSettings()
+	targetProvider.refreshSettings()
 	before := p.accountViewsByUID()
 	uid := wbAdminText(payload["uid"])
 	results := make([]map[string]any, 0)
-	targets := []*Account{}
 	if uid != "" {
-		if account := provider.Pool().Get(uid); account != nil && accountRealmOf(account) == realmCN {
-			targets = []*Account{account}
+		runProvider, account := p.providerForUID(uid, realmFilter)
+		if account == nil {
+			// v1's single pool resolved a uid regardless of the dashboard's
+			// realm filter; keep that fallback, but reject an explicit realm
+			// that disagrees with the account's actual realm.
+			runProvider, account = p.providerForUID(uid, "")
+		}
+		if account != nil {
+			accountRealm := accountRealmOf(account)
+			if explicitRealm && accountRealm != realmFilter {
+				writeWBAdminError(w, wbBadRequest("account realm mismatch"))
+				return
+			}
+			if provider := p.providerForRealm(accountRealm); provider != nil {
+				runProvider = provider
+			}
+			if runProvider == nil {
+				runProvider = targetProvider
+			}
+			runProvider.refreshSettings()
+			result, err := runProvider.runCheckin(r.Context(), account, taskTriggerManual)
+			if err != nil {
+				writeWBAdminError(w, wbAdminErrorFrom(err))
+				return
+			}
+			results = append(results, v1CheckinRow(result))
+			runProvider.recordActivity(result.Activity)
+			runProvider.invalidateHealth()
 		}
 	} else {
-		for _, account := range provider.Pool().TaskAccounts() {
+		force, _ := payload["force"].(bool)
+		targets := make([]*Account, 0)
+		for _, account := range targetProvider.Pool().TaskAccounts() {
 			auth := taskAuthSnapshot(account)
-			if auth.Realm != realmCN || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
+			if auth.Realm != realmFilter || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
 				continue
 			}
 			targets = append(targets, account)
 		}
-	}
-	for index, account := range targets {
-		if index > 0 {
-			provider.taskSleepFor(provider.taskGapDelay())
+		now := targetProvider.taskNowTime()
+		pending := make([]*Account, 0, len(targets))
+		for _, account := range targets {
+			auth := taskAuthSnapshot(account)
+			last := strings.TrimSpace(auth.LastCheckin)
+			if !force && last != "" && strings.HasPrefix(last, now.Format(tasksDayLayout)) {
+				results = append(results, map[string]any{
+					"uid":      strings.TrimSpace(auth.UID),
+					"nickname": strings.TrimSpace(auth.Nickname),
+					"ok":       true,
+					"state":    "already",
+					"msg":      "今天已签到（已跳过）",
+				})
+				continue
+			}
+			pending = append(pending, account)
 		}
-		result, err := provider.runCheckin(r.Context(), account, taskTriggerManual)
-		if err != nil {
-			writeWBAdminError(w, wbAdminErrorFrom(err))
-			return
+		pacer := targetProvider.newCheckinPacer()
+		pacer.Shuffle(len(pending), func(i, j int) {
+			pending[i], pending[j] = pending[j], pending[i]
+		})
+		didCall := false
+		beforeUpstream := func(ctx context.Context) error {
+			if !didCall {
+				didCall = true
+				return nil
+			}
+			return pacer.Pause(ctx, targetProvider.checkinDelayRange())
 		}
-		results = append(results, v1CheckinRow(result))
-		provider.recordActivity(result.Activity)
+		for _, account := range pending {
+			result, err := targetProvider.runCheckinWithForce(r.Context(), account, taskTriggerManual, force, beforeUpstream)
+			if err != nil {
+				writeWBAdminError(w, wbAdminErrorFrom(err))
+				return
+			}
+			results = append(results, v1CheckinRow(result))
+			targetProvider.recordActivity(result.Activity)
+		}
+		targetProvider.invalidateHealth()
 	}
-	provider.invalidateHealth()
 	accounts := p.allAccountViews()
 	// v1's check-in only persisted lastCheckin; it did not refresh the credit
 	// snapshot or expose the newer check-in status in the account row. Keep the
@@ -3343,6 +3412,7 @@ func (p *Provider) settingsView() map[string]any {
 		"workbuddy":                      workbuddy,
 		"schedule":                       p.scheduleView(),
 		"daily_activity":                 p.dailyActivityEnabled(),
+		"intl_checkin":                   p.intlCheckinEnabled(),
 		"daily_chat_web":                 p.dailyChatWebEnabled(),
 		"daily_chat_web_random_prompt":   dailyChatWebRandomPrompt(settings),
 		"daily_chat_web_prompts":         normalizeDailyChatWebPrompts(settings["daily_chat_web_prompts"]),
@@ -3512,6 +3582,15 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		patch["daily_activity"] = value
 		recognized = true
 	}
+	if raw, present := payload["intl_checkin"]; present {
+		value, ok := raw.(bool)
+		if !ok {
+			writeWBAdminError(w, wbBadRequest("intl_checkin must be true or false"))
+			return
+		}
+		patch["intl_checkin"] = value
+		recognized = true
+	}
 	if raw, present := payload["daily_chat_web"]; present {
 		value, ok := wbAdminBool(raw)
 		if !ok {
@@ -3539,7 +3618,7 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		recognized = true
 	}
 	if !recognized {
-		writeWBAdminError(w, wbBadRequest("nothing to update: pass workbuddy, schedule, daily_activity, daily_chat_web or web prompt settings"))
+		writeWBAdminError(w, wbBadRequest("nothing to update: pass workbuddy, schedule, daily_activity, intl_checkin, daily_chat_web or web prompt settings"))
 		return
 	}
 	if p.store != nil {

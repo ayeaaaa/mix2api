@@ -123,11 +123,12 @@ type CheckinStatusResult struct {
 	Data     any            `json:"data,omitempty"`
 }
 
-// Checkin runs one manual CN personal-account sign-in. An explicit uid is the
-// v1 manual action and deliberately forces operator-disabled and task-opted-out
-// accounts. The daily timestamp and a best-effort checkin-activity-status probe
-// prevent a duplicate sign-in across scheduler restarts. Scheduled callers use
-// CheckinAll, which applies enabled/task/restriction filters.
+// Checkin runs one manual personal-account sign-in (CN or Intl). An explicit
+// uid is the v1 manual action and deliberately forces operator-disabled and
+// task-opted-out accounts. The daily timestamp and, for CN only, a best-effort
+// checkin-activity-status probe prevent a duplicate sign-in across scheduler
+// restarts. Scheduled callers use CheckinAll, which applies
+// enabled/task/restriction filters.
 func (p *Provider) Checkin(ctx context.Context, uid string) (CheckinResult, error) {
 	account, err := p.taskAccount(ctx, uid)
 	if err != nil {
@@ -150,7 +151,7 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	eligible := make([]*Account, 0)
 	for _, account := range p.allTaskAccounts() {
 		auth := taskAuthSnapshot(account)
-		if auth.Realm != realmCN || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
+		if auth.Realm != p.realm || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" || taskBanned(auth) {
 			continue
 		}
 		eligible = append(eligible, account)
@@ -242,6 +243,19 @@ func (p *Provider) runCheckin(
 	trigger string,
 	beforeUpstream ...func(context.Context) error,
 ) (CheckinResult, error) {
+	return p.runCheckinWithForce(ctx, account, trigger, false, beforeUpstream...)
+}
+
+// runCheckinWithForce is the shared CN/Intl check-in implementation. force
+// bypasses only the local same-day fast skips (timestamp and the CN status
+// probe); it is used by the panel's explicit batch force action.
+func (p *Provider) runCheckinWithForce(
+	ctx context.Context,
+	account *Account,
+	trigger string,
+	force bool,
+	beforeUpstream ...func(context.Context) error,
+) (CheckinResult, error) {
 	auth := taskAuthSnapshot(account)
 	uid := strings.TrimSpace(auth.UID)
 	result := CheckinResult{UID: uid, Nickname: strings.TrimSpace(auth.Nickname), Realm: auth.Realm}
@@ -249,8 +263,8 @@ func (p *Provider) runCheckin(
 		result.Msg = p.scrubTaskText(account, result.Msg)
 		result.Error = p.scrubTaskText(account, result.Error)
 	}()
-	if auth.Realm != realmCN {
-		result.Error = "checkin is only available for CN realm accounts"
+	if auth.Realm != realmCN && auth.Realm != realmIntl {
+		result.Error = "checkin is not available for this realm"
 		return result, nil
 	}
 	if taskIsAPIKey(auth) {
@@ -261,6 +275,10 @@ func (p *Provider) runCheckin(
 		result.Error = "enterprise accounts do not support check-in"
 		return result, nil
 	}
+	if taskBanned(auth) {
+		result.Error = "account is banned by upstream"
+		return result, nil
+	}
 	if !account.taskMu.TryLock() {
 		result.Busy = true
 		result.Msg = taskBusyMessage
@@ -269,12 +287,14 @@ func (p *Provider) runCheckin(
 	defer account.taskMu.Unlock()
 
 	now := p.taskNowTime()
-	if last := strings.TrimSpace(auth.LastCheckin); last != "" && strings.HasPrefix(last, now.Format(tasksDayLayout)) {
-		result.OK = true
-		result.Skipped = true
-		result.State = "checked"
-		result.Msg = "今日已签到，跳过本轮"
-		return result, nil
+	if !force {
+		if last := strings.TrimSpace(auth.LastCheckin); last != "" && strings.HasPrefix(last, now.Format(tasksDayLayout)) {
+			result.OK = true
+			result.Skipped = true
+			result.State = "checked"
+			result.Msg = "今日已签到，跳过本轮"
+			return result, nil
+		}
 	}
 	for _, hook := range beforeUpstream {
 		if hook == nil {
@@ -305,19 +325,22 @@ func (p *Provider) runCheckin(
 
 	// A concurrent process may have signed in without writing the local
 	// timestamp (or the file was restored from an older backup). The status
-	// endpoint is an authoritative, read-only guard.
-	status, statusData, statusErr := p.fetchCheckinStatus(ctx, account)
-	if statusErr == nil && status != nil && status.TodayCheckedIn {
-		p.persistLastCheckin(account, now)
-		p.mergeCheckinStatus(account, status)
-		result.OK = true
-		result.Skipped = true
-		result.State = "already"
-		result.Msg = "今日已签到，跳过本轮"
-		result.Checkin = status
-		result.Data = statusData
-		result.Credits = creditSnapshotOf(account)
-		return result, nil
+	// endpoint is CN's Buddy gas-station guard and does not exist for Intl, so
+	// only probe it for CN non-forced calls.
+	if auth.Realm == realmCN && !force {
+		status, statusData, statusErr := p.fetchCheckinStatus(ctx, account)
+		if statusErr == nil && status != nil && status.TodayCheckedIn {
+			p.persistLastCheckin(account, now)
+			p.mergeCheckinStatus(account, status)
+			result.OK = true
+			result.Skipped = true
+			result.State = "already"
+			result.Msg = "今日已签到，跳过本轮"
+			result.Checkin = status
+			result.Data = statusData
+			result.Credits = creditSnapshotOf(account)
+			return result, nil
+		}
 	}
 
 	headers := p.taskBillingHeaders(account)
