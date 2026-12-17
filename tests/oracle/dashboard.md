@@ -16,10 +16,10 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `e37414dbe32390e7eedd8d98d63e5dc91d7d4b432c1ea9ad30980954bcb989c3` |
+| v2 SHA-256 | `462f5e1f414f010792bf1efdfb7fea36258b769661cc7bce9eebba13bad8b399` |
 | v1 size | 1,284,387 bytes |
-| v2 size | 1,563,388 bytes |
-| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the check-in pacing settings card (`checkin_delay_min` / `checkin_delay_max` / `checkin_jitter_minutes`), the usage detail retention policy card (`recent_max_rows` / `retention_days` / `retention_max_rows` + manual prune) and recent-request limit hint, the built-in brand icon, and the notification center settings section; otherwise identical to v1.6.5 |
+| v2 size | 1,572,804 bytes |
+| Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the check-in pacing settings card (`checkin_delay_min` / `checkin_delay_max` / `checkin_jitter_minutes`), the usage detail retention policy card (`recent_max_rows` / `retention_days` / `retention_max_rows` + manual prune) and recent-request limit hint, the built-in brand icon, the notification center settings section, and the international daily check-in controls/card (`btnPageIntlCheckin` / `setIntlCheckin` / `cardIntlTodayCheckin`); otherwise identical to v1.6.5 |
 | Embedding | `//go:embed dashboard.html`, `favicon.svg` and `favicon.ico` in `internal/web/assets.go` |
 | License | MIT, preserved from the upstream project |
 

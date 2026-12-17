@@ -148,6 +148,7 @@ func TestJobsRegistrationTwinOwnershipAndNames(t *testing.T) {
 	f := newJobsFixture(t)
 	names := []string{
 		"workbuddy-checkin",
+		"workbuddy-intl-checkin",
 		"workbuddy-daily-activity",
 		"workbuddy-report-activity",
 		"workbuddy-growth",

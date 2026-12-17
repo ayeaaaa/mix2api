@@ -68,6 +68,12 @@ func TestDashboardContract(t *testing.T) {
 		"saveUsageRetention",
 		"pruneUsageNow",
 		"recentLimitHint",
+		"btnPageIntlCheckin",
+		"doIntlCheckin",
+		"saveIntlCheckin",
+		"applyIntlCheckin",
+		"cardIntlTodayCheckin",
+		"intlTodayCheckinState",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("embedded dashboard is missing marker %q", marker)
@@ -84,6 +90,8 @@ func TestDashboardContract(t *testing.T) {
 	tasksEnd += tasksStart
 	for _, id := range []string{
 		"setDailyActivity",
+		"setIntlCheckin",
+		"setIntlCheckinState",
 		"setCodeartsAutoCheckin",
 		"raccoonDailyActive",
 		"setDoubaoCheckinEnabled",
@@ -119,6 +127,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_notifications.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_site_icon.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_daily_chat_pending.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_intl_checkin.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_buddy_checkin_status.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_settings_update_ui.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_update_rollback_ui.js"),

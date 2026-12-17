@@ -2542,6 +2542,24 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '国际版 (Global) · www.workbuddy.ai': 'Global · www.workbuddy.ai',
     '国际版每日活跃': 'Global daily activity',
     '国际版每日活跃打卡': 'Global daily activity check-in',
+    '国际版每日签到': 'Daily check-in (Global)',
+    '一键国际版签到': 'One-click Global check-in',
+    '每日签到领取官方签到积分（Free 25 / Pro 50 / Pro+ 100 / Ultra 200），每天一次。': 'Check in daily for official check-in credits (Free 25 / Pro 50 / Pro+ 100 / Ultra 200), once per day.',
+    '定时自动签到': 'Automatic daily check-in',
+    '默认开启。调度器在签到时段为国际版账号领取每日签到积分。关闭后仍可手动签到。': 'Enabled by default. The scheduler claims daily credits for Global accounts during check-in hours. Manual check-in remains available when disabled.',
+    '今日签到状态': "Today's check-in",
+    '国际版签到': 'Global check-in',
+    '国际版签到:': 'Global check-in: ',
+    '国际版签到失败:': 'Global check-in failed: ',
+    '保存国际版签到设置失败:': 'Failed to save Global check-in setting: ',
+    '今日已签': 'Checked in today',
+    '部分已签': 'Partially checked in',
+    '今日未签': 'Not checked in today',
+    '无国际账号': 'No Global account',
+    '未签到：': 'Not checked in: ',
+    '国际版账号今天都已签到': 'Every Global account has checked in today',
+    '今日签到': "Today's check-in",
+    '今日活跃': 'Today activity',
     // CodeArts 第三出口
     'CodeArts': 'CodeArts',
     'CodeArts (华为云)': 'CodeArts (Huawei Cloud)',
@@ -4609,6 +4627,24 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "，登录后请在「设置」中修改。": "，登入後請在「設定」中修改。",
     "；关闭后不再向 OpenRouter 取价，也不再折算任何金额，相关列、卡片与取价控件一并隐藏（只留这个开关）。": "；關閉後不再向 OpenRouter 取價，也不再折算任何金額，相關列、卡片與取價控制元件一併隱藏（只留這個開關）。",
     "；变体继承当前已关闭": "；變體繼承目前已關閉",
+    "国际版每日签到": "國際版每日簽到",
+    "一键国际版签到": "一鍵國際版簽到",
+    "每日签到领取官方签到积分（Free 25 / Pro 50 / Pro+ 100 / Ultra 200），每天一次。": "每日簽到領取官方簽到積分（Free 25 / Pro 50 / Pro+ 100 / Ultra 200），每天一次。",
+    "定时自动签到": "定時自動簽到",
+    "默认开启。调度器在签到时段为国际版账号领取每日签到积分。关闭后仍可手动签到。": "預設開啟。排程器在簽到時段為國際版帳號領取每日簽到積分。關閉後仍可手動簽到。",
+    "今日签到状态": "今日簽到狀態",
+    "国际版签到": "國際版簽到",
+    "国际版签到:": "國際版簽到: ",
+    "国际版签到失败:": "國際版簽到失敗: ",
+    "保存国际版签到设置失败:": "儲存國際版簽到設定失敗: ",
+    "今日已签": "今日已簽",
+    "部分已签": "部分已簽",
+    "今日未签": "今日未簽",
+    "无国际账号": "無國際帳號",
+    "未签到：": "未簽到：",
+    "国际版账号今天都已签到": "國際版帳號今天都已簽到",
+    "今日签到": "今日簽到",
+    "今日活跃": "今日活躍",
     "未活跃打卡一键打卡": "未活躍打卡一鍵打卡",
     "今日未打卡账号": "今日未打卡帳號",
     "国际版账号今天都已打卡": "國際版帳號今天都已打卡",
@@ -6760,6 +6796,28 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
 
   <!-- 国际版每日活跃福利 -->
   <section id="sectionIntlTasks" style="margin-bottom:24px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:10px">
+      <div>
+        <h3 style="margin:0;font-size:16px">国际版每日签到</h3>
+        <div style="font-size:12px;color:var(--dim)">每日签到领取官方签到积分（Free 25 / Pro 50 / Pro+ 100 / Ultra 200），每天一次。</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="primary" id="btnPageIntlCheckin" onclick="doIntlCheckin(this)">一键国际版签到</button>
+      </div>
+    </div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);margin-bottom:6px">
+      <input type="checkbox" id="setIntlCheckin" style="width:15px;height:15px" onchange="saveIntlCheckin(this)">
+      <span>定时自动签到</span>
+      <em id="setIntlCheckinState" style="font-style:normal;font-size:12px;color:var(--dim)"></em>
+    </label>
+    <div style="font-size:11px;color:var(--dim);margin-bottom:12px">默认开启。调度器在签到时段为国际版账号领取每日签到积分。关闭后仍可手动签到。</div>
+    <div class="cards" style="margin-bottom:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
+      <div class="card accent2" id="cardIntlTodayCheckin">
+        <div class="k">今日签到状态</div>
+        <div class="v" id="intlTodayCheckinState" style="font-size:20px">-</div>
+      </div>
+    </div>
+    <div style="border-top:1px solid var(--line);margin:16px 0"></div>
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;flex-wrap:wrap;gap:10px">
       <div>
         <h2 style="margin:0">国际版每日活跃福利</h2>
@@ -13496,6 +13554,27 @@ async function doCheckin(btn){
   finally { btn.disabled = false; btn.textContent = ot; }
 }
 
+async function doIntlCheckin(btn){
+  const ot = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '签到中...'; }
+  try {
+    const r = await postJSON("/accounts/checkin", {realm: 'intl'});
+    const res = r.results || [];
+    let ok = false;
+    if(!res.length) toast("未发现国际版账号", "warn");
+    else {
+      const summary = res.map(x => (x.nickname||x.uid.slice(0,6)) + ": " + (x.ok ? (x.state === 'already' ? (x.msg || '今日已签到') : '签到成功') : (x.error||x.msg))).join("；");
+      const fresh = res.some(x => x.ok && x.state !== 'already');
+      const anyOk = res.some(x => x.ok);
+      ok = fresh || anyOk;
+      toast("国际版签到: " + summary, fresh ? "ok" : (anyOk ? "info" : "warn"));
+    }
+    await refreshActiveRealm(); window.updateUI(); loadAccounts(); loadModels();
+    return ok;
+  }catch(e){ toast("国际版签到失败: " + e.message, "bad"); return false; }
+  finally { if(btn){ btn.disabled = false; btn.textContent = ot; } }
+}
+
 async function doDailyChat(btn){
   btn.disabled = true; const ot = btn.textContent; btn.textContent = "打卡中...";
   try {
@@ -14447,10 +14526,10 @@ function limitRow(a){
 //
 // 关联键始终是 uid：切区域、刷新账号都只是重画同一份按 uid 建的表，另一个账号的
 // 事件不会画到这一行上。
-let ACTIVITY_TODAY = {byUid: {}, error: '', loaded: false};
+let ACTIVITY_TODAY = {byUid: {}, byUidTask: {}, error: '', loaded: false};
 const ACT_FILTER = {range: '7d', uid: '', task: '', result: ''};
 
-const ACTIVITY_TASKS = {checkin: '国内签到', daily_chat: '国际活跃'};
+const ACTIVITY_TASKS = {checkin: '国内版签到', daily_chat: '国际活跃'};
 const ACTIVITY_TRIGGERS = {scheduler: '定时', manual: '手动',
                            account_add: '添加账号', account_import: '导入账号'};
 
@@ -14461,7 +14540,9 @@ function todayStamp(){
 }
 
 // 一个账号今天的活动状态。
-// 国际版只有一项：今日活跃（daily_chat 流水或 lastDailyChat）。
+// 国际版有两项独立活动：
+//   1. 每日签到（checkin 流水或 lastCheckin）
+//   2. 每日活跃（daily_chat 流水或 lastDailyChat）
 // 国内版有两项独立活动：
 //   1. Buddy 加油站（checkin 流水或 lastCheckin）
 //   2. 成长计划签到（连登活跃上报 lastActivityReport）
@@ -14469,19 +14550,35 @@ function activityStatusOf(a){
   const uid = String((a && a.uid) || '');
   const isCn = (a && a.realm) === 'cn';
   if(!isCn){
+    const events = ACTIVITY_TODAY.byUidTask || {};
+    const checkinEvent = events[uid + '\u0000checkin'];
+    const gasDone = a && a.lastCheckin;
+    let checkin = {kind: 'none', label: '今日签到', state: '无记录', at: '', message: ''};
+    if(gasDone && String(gasDone).startsWith(todayStamp())){
+      checkin = {kind: 'done', label: '今日签到', state: '已签',
+                 at: String(gasDone).replace('T', ' ').slice(0, 19), message: ''};
+    } else if(checkinEvent){
+      checkin = {kind: checkinEvent.ok ? 'ok' : 'failed', label: '今日签到',
+                 state: checkinEvent.ok ? '已签' : '失败',
+                 at: String(checkinEvent.ts || '').replace('T', ' ').slice(0, 19),
+                 message: String(checkinEvent.message || '')};
+    }
+
     const label = '今日活跃';
     const done = a && a.lastDailyChat;
-    const event = ACTIVITY_TODAY.byUid[uid];
+    const event = events[uid + '\u0000daily_chat'];
+    let active = {kind: 'none', label: label, state: '无记录', at: '', message: ''};
     if(event){
-      return {kind: event.ok ? 'ok' : 'failed', label: label,
-              state: event.ok ? '成功' : '失败',
-              at: String(event.ts || '').replace('T', ' ').slice(0, 19),
-              message: String(event.message || '')};
+      active = {kind: event.ok ? 'ok' : 'failed', label: label,
+                state: event.ok ? '成功' : '失败',
+                at: String(event.ts || '').replace('T', ' ').slice(0, 19),
+                message: String(event.message || '')};
+    } else if(done && String(done).startsWith(todayStamp())){
+      active = {kind: 'done', label: label, state: '已完成', at: '', message: ''};
     }
-    if(done && String(done).startsWith(todayStamp())){
-      return {kind: 'done', label: label, state: '已完成', at: '', message: ''};
-    }
-    return {kind: 'none', label: label, state: '无记录', at: '', message: ''};
+    return {isCn: false, checkin: checkin, active: active,
+            kind: active.kind, label: label, state: active.state,
+            at: active.at, message: active.message};
   }
 
   // 国内版：加油站
@@ -14517,17 +14614,25 @@ function activityStatusChip(a){
   const status = activityStatusOf(a);
   const uidAttr = esc(String((a && a.uid) || '').replace(/[^\w.@-]/g, ''));
   if(!status.isCn){
-    const cls = status.kind === 'ok' ? 'badge ok'
-              : status.kind === 'failed' ? 'badge bad'
-              : status.kind === 'done' ? 'badge ok' : 'badge off';
-    const tip = status.kind === 'none'
-      ? status.label + '：今天还没有记录（没有记录不等于失败）'
-      : (status.label + '：' + status.state
-         + (status.at ? ' · ' + status.at : '')
-         + (status.message ? ' · ' + status.message : ''));
-    return '<span class="' + cls + '" style="cursor:pointer" title="' + esc(tip) + '"'
-      + ' onclick="openActivityHistory(&quot;' + uidAttr + '&quot;)">'
-      + esc(status.label + ' · ' + status.state) + '</span>';
+    const badge = (st, label) => {
+      const cls = st.kind === 'ok' ? 'badge ok'
+                : st.kind === 'failed' ? 'badge bad'
+                : st.kind === 'done' ? 'badge ok' : 'badge off';
+      const text = st.kind === 'ok' ? '成功'
+                 : st.kind === 'failed' ? '失败'
+                 : st.kind === 'done' ? '已完成' : '无记录';
+      const tip = st.kind === 'none'
+        ? label + '：今天还没有记录（没有记录不等于失败）'
+        : (label + '：' + st.state
+           + (st.at ? ' · ' + st.at : '')
+           + (st.message ? ' · ' + st.message : ''));
+      return '<span class="' + cls + '" style="cursor:pointer;white-space:nowrap" title="' + esc(tip) + '"'
+        + ' onclick="openActivityHistory(&quot;' + uidAttr + '&quot;)">'
+        + esc(label + ' · ' + text) + '</span>';
+    };
+    return '<div style="display:inline-flex;flex-direction:column;gap:4px;align-items:center">'
+      + badge(status.checkin, '今日签到') + badge(status.active, '今日活跃')
+      + '</div>';
   }
 
   // 国内版双徽章渲染：主徽章保持「今日签到 · 成功/失败/已完成/无记录」，保证历史兼容；副徽章标明「成长计划」连登状态
@@ -14562,13 +14667,16 @@ async function loadActivityToday(){
     const payload = await getJSON('/activity/history?range=today&limit=200');
     const rows = (payload && Array.isArray(payload.rows)) ? payload.rows : [];
     const byUid = {};
+    const byUidTask = {};
     rows.forEach(row => {
       const uid = String((row && row.uid) || '');
       if(uid && !byUid[uid]) byUid[uid] = row;
+      const task = String((row && row.task) || '');
+      if(uid && task && !byUidTask[uid + '\u0000' + task]) byUidTask[uid + '\u0000' + task] = row;
     });
-    ACTIVITY_TODAY = {byUid: byUid, error: '', loaded: true};
+    ACTIVITY_TODAY = {byUid: byUid, byUidTask: byUidTask, error: '', loaded: true};
   }catch(e){
-    ACTIVITY_TODAY = {byUid: {}, error: (e && e.message) || '读取失败', loaded: true};
+    ACTIVITY_TODAY = {byUid: {}, byUidTask: {}, error: (e && e.message) || '读取失败', loaded: true};
   }
 }
 
@@ -14636,7 +14744,8 @@ async function renderDailyChatPanel(pending, intlAccts){
     const rows = list.map(function(a){
       const uid8 = String(a.uid || '').slice(0, 8);
       const nick = a.nickname || '';
-      const row = (ACTIVITY_TODAY && ACTIVITY_TODAY.byUid) ? ACTIVITY_TODAY.byUid[a.uid] : null;
+      const row = (ACTIVITY_TODAY && ACTIVITY_TODAY.byUidTask)
+        ? ACTIVITY_TODAY.byUidTask[a.uid + '\u0000daily_chat'] : null;
       let reason = '未到时段';
       if(row && row.message){
         reason = (row.ok === false ? '失败：' : '') + String(row.message);
@@ -14653,6 +14762,37 @@ async function renderDailyChatPanel(pending, intlAccts){
 // 统一通过 activityStatusOf(a) 判定（以今天真实流水为准，回落到本日本地时间前缀）。
 function updateTaskPageCheckinCards(){
   const allList = window.ACCOUNTS || [];
+  const intlChkStateEl = document.getElementById("intlTodayCheckinState");
+  const intlChkCard = document.getElementById("cardIntlTodayCheckin");
+  if(intlChkStateEl){
+    const setChkTip = tip => {
+      intlChkStateEl.title = tip;
+      if(intlChkCard) intlChkCard.title = tip;
+    };
+    const intlAccts = allList.filter(a => a && a.realm === 'intl' && taskActive(a) &&
+      !a.apiKey && !String(a.enterpriseId || '').trim() && !a.accountBanned);
+    if(!intlAccts.length){
+      intlChkStateEl.textContent = '无国际账号';
+      setChkTip('');
+    } else {
+      const isDone = a => {
+        const s = activityStatusOf(a);
+        return !!(s.checkin && (s.checkin.kind === 'ok' || s.checkin.kind === 'done'));
+      };
+      const pending = intlAccts.filter(a => !isDone(a));
+      const doneCount = intlAccts.length - pending.length;
+      if(doneCount === intlAccts.length){
+        intlChkStateEl.innerHTML = '<span style="color:var(--accent2)">今日已签 (' + doneCount + '/' + intlAccts.length + ')</span>';
+      } else if(doneCount > 0){
+        intlChkStateEl.innerHTML = '<span style="color:var(--accent)">部分已签 (' + doneCount + '/' + intlAccts.length + ')</span>';
+      } else {
+        intlChkStateEl.innerHTML = '<span style="color:var(--warn)">今日未签 (0/' + intlAccts.length + ')</span>';
+      }
+      setChkTip(pending.length
+        ? ('未签到：' + pending.map(a => a.nickname || String(a.uid || '').slice(0, 8)).join('、'))
+        : '国际版账号今天都已签到');
+    }
+  }
   const stateEl = document.getElementById("intlTodayActiveState");
   const intlCard = document.getElementById("cardIntlTodayActive");
   if(stateEl){
@@ -14742,7 +14882,7 @@ function renderActivityFilters(){
 function activityHistoryRow(row){
   const uid = String((row && row.uid) || '');
   const nick = String((row && row.nickname) || '') || (uid ? uid.slice(0, 8) : '未知账号');
-  const task = ACTIVITY_TASKS[row && row.task] || '—';
+  const task = activityTaskLabel(row) || '—';
   const trigger = ACTIVITY_TRIGGERS[row && row.trigger] || '';
   const message = String((row && row.message) || '');
   return '<tr>'
@@ -15264,6 +15404,8 @@ let ACTIVITY_LOADING = false;
 const ACTIVITY_TASK_LABEL = {checkin: '国内版签到', daily_chat: '国际版每日活跃'};
 function activityTaskLabel(r){
   if(r && r.task === 'checkin' && r.realm === 'codearts') return 'CodeArts 签到';
+  if(r && r.task === 'checkin' && r.realm === 'intl') return '国际版签到';
+  if(r && r.task === 'checkin') return '国内版签到';
   return ACTIVITY_TASK_LABEL[r.task] || r.task || '—';
 }
 const ACTIVITY_TRIGGER_LABEL = {scheduler: '定时', manual: '手动', account_add: '添加账号',
@@ -19248,6 +19390,7 @@ async function loadSettings(showToast){
         dailyActivityState.textContent = dailyActivity ? '(已启用)' : '(未启用)';
         dailyActivityState.style.color = dailyActivity ? 'var(--accent2)' : 'var(--dim)';
       }
+      applyIntlCheckin(data.intl_checkin !== false);
       const workbuddyCfg = (data.workbuddy && typeof data.workbuddy === 'object')
         ? data.workbuddy : null;
       let workbuddyEnabled = true;
@@ -20619,6 +20762,33 @@ async function saveDailyChatModule(btn){
     toast('保存失败: ' + e.message, 'bad');
   } finally {
     if(btn) btn.disabled = false;
+  }
+}
+
+function applyIntlCheckin(enabled){
+  const input = document.getElementById('setIntlCheckin');
+  if(input) input.checked = !!enabled;
+  const state = document.getElementById('setIntlCheckinState');
+  if(state){
+    state.textContent = enabled ? '(已启用)' : '(未启用)';
+    state.style.color = enabled ? 'var(--accent2)' : 'var(--dim)';
+  }
+}
+
+async function saveIntlCheckin(input){
+  const enabled = !!(input && input.checked);
+  if(input) input.disabled = true;
+  try {
+    const result = await postJSON('/settings/save', {intl_checkin: enabled});
+    const saved = result.intl_checkin === true;
+    applyIntlCheckin(saved);
+    if(window.CURRENT_SETTINGS) window.CURRENT_SETTINGS.intl_checkin = saved;
+    loadSchedulerStatus();
+  } catch(e) {
+    applyIntlCheckin(!enabled);
+    toast('保存国际版签到设置失败: ' + e.message, 'bad');
+  } finally {
+    if(input) input.disabled = false;
   }
 }
 

@@ -850,7 +850,7 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		LastCheckin:          optionalTimestamp(a.Auth.LastCheckin),
 		LastDailyChat:        optionalTimestamp(a.Auth.LastDailyChat),
 		LastActivityReport:   optionalTimestamp(a.Auth.LastActivityReport),
-		CanCheckin:           !a.Auth.APIKey && a.Auth.Realm == realmCN && strings.TrimSpace(a.Auth.EnterpriseID) == "",
+		CanCheckin:           !a.Auth.APIKey && (a.Auth.Realm == realmCN || a.Auth.Realm == realmIntl) && strings.TrimSpace(a.Auth.EnterpriseID) == "",
 		CanDailyChat:         !a.Auth.APIKey && a.Auth.Realm == realmIntl && !banned,
 		CanReportActivity: !a.Auth.APIKey &&
 			(a.Auth.Realm == realmCN || a.Auth.Realm == realmIntl) &&
