@@ -2560,6 +2560,8 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '国际版账号今天都已签到': 'Every Global account has checked in today',
     '今日签到': "Today's check-in",
     '今日活跃': 'Today activity',
+    '已签': 'Checked in',
+    '无记录': 'No record',
     // CodeArts 第三出口
     'CodeArts': 'CodeArts',
     'CodeArts (华为云)': 'CodeArts (Huawei Cloud)',
@@ -6806,7 +6808,7 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
       </div>
     </div>
     <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim);margin-bottom:6px">
-      <input type="checkbox" id="setIntlCheckin" style="width:15px;height:15px" onchange="saveIntlCheckin(this)">
+      <input type="checkbox" id="setIntlCheckin" checked style="width:15px;height:15px" onchange="saveIntlCheckin(this)">
       <span>定时自动签到</span>
       <em id="setIntlCheckinState" style="font-style:normal;font-size:12px;color:var(--dim)"></em>
     </label>

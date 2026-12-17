@@ -20,8 +20,8 @@ function check(label, ok, detail){
 /* ---- 1. Static contract: controls, ids and i18n ---------------------- */
 check('HTML 包含国际版签到按钮',
   /<button class="primary" id="btnPageIntlCheckin" onclick="doIntlCheckin\(this\)">一键国际版签到<\/button>/.test(html));
-check('HTML 包含定时自动签到开关',
-  /<input type="checkbox" id="setIntlCheckin"[^>]*onchange="saveIntlCheckin\(this\)">/.test(html));
+check('HTML 包含默认勾选的定时自动签到开关',
+  /<input type="checkbox" id="setIntlCheckin" checked[^>]*onchange="saveIntlCheckin\(this\)">/.test(html));
 check('HTML 包含自动签到状态位', html.includes('id="setIntlCheckinState"'));
 check('HTML 包含今日签到卡片与状态位',
   /<div class="card accent2" id="cardIntlTodayCheckin">[\s\S]{0,200}?id="intlTodayCheckinState"/.test(html));
@@ -93,6 +93,8 @@ const setAccounts = list => {
   check('Hant 一键国际版签到', hant('一键国际版签到') === '一鍵國際版簽到', hant('一键国际版签到'));
   check('Hant 定时自动签到', hant('定时自动签到') === '定時自動簽到', hant('定时自动签到'));
   check('Hant 今日签到状态', hant('今日签到状态') === '今日簽到狀態', hant('今日签到状态'));
+  check('EN 已签', tr('已签') === 'Checked in', tr('已签'));
+  check('EN 无记录', tr('无记录') === 'No record', tr('无记录'));
 
   // loadSettings applies intl_checkin (default true when absent).
   await page.loadSettings(false);

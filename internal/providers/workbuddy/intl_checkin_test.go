@@ -459,3 +459,105 @@ func TestJobsIntlCheckinFixedScheduleSwitchAndStatus(t *testing.T) {
 		t.Fatalf("forced disabled intl checkin posts = %d, want 1", got)
 	}
 }
+
+func TestJobsIntlCheckinIgnoresLegacyTaskGapDelay(t *testing.T) {
+	f := newJobsFixture(t)
+	f.addIntlTaskAccount(t, "a", true, true)
+	f.addIntlTaskAccount(t, "b", true, true)
+	f.addIntlTaskAccount(t, "off", false, true)
+	if _, err := f.store.Merge(map[string]any{
+		checkinpacing.SettingKeyDelayMin: 1.0,
+		checkinpacing.SettingKeyDelayMax: 2.0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.intl.tasksGap = 7 * time.Second
+	var sleeps []time.Duration
+	f.intl.tasksSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	f.intl.tasksRandFloat = func() float64 { return 0.5 }
+	f.intl.tasksRandInt = func(n int) int { return n - 1 }
+
+	job := jobsByName(t, f.intl)["workbuddy-intl-checkin"]
+	report, err := job.RunForce(context.Background())
+	if err != nil {
+		t.Fatalf("RunForce: %v", err)
+	}
+	if report.Succeeded != 2 || report.Skipped != 1 {
+		t.Fatalf("report = %+v, want 2 succeeded and 1 skipped", report)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 1500*time.Millisecond {
+		t.Fatalf("sleeps = %v, want only the checkin pacing delay between two active calls", sleeps)
+	}
+	if got := f.fake.count(http.MethodPost, tasksCheckinPath); got != 2 {
+		t.Fatalf("intl checkin posts = %d, want 2", got)
+	}
+}
+
+func TestCheckinExcludesBannedAccounts(t *testing.T) {
+	dir := t.TempDir()
+	writeTaskAccount(t, dir, "intl-banned", realmIntl, nil)
+	writeTaskAccount(t, dir, "intl-ok", realmIntl, nil)
+	writeTaskAccount(t, dir, "cn-banned", realmCN, nil)
+	var calls int
+	_, server := newTaskTestUpstream(t, func(_ *taskTestUpstream, r *http.Request, _ []byte) (int, any) {
+		switch r.URL.Path {
+		case "/v2/billing/meter/daily-checkin":
+			calls++
+			return http.StatusOK, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{}}
+		default:
+			return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{}}
+		}
+	})
+	intl, intlPool := setupTaskProvider(t, realmIntl, dir, server.URL)
+	banned := accountByUID(t, intlPool, "intl-banned")
+	banned.mu.Lock()
+	if banned.Auth.Extra == nil {
+		banned.Auth.Extra = map[string]json.RawMessage{}
+	}
+	banned.Auth.Extra["accountBanned"] = json.RawMessage("true")
+	banned.Auth.SetEnabled(true)
+	banned.Auth.SetTasksEnabled(true)
+	banned.State.Disabled = false
+	banned.mu.Unlock()
+
+	if view := banned.View(); view.CanCheckin {
+		t.Fatal("banned account view CanCheckin = true, want false")
+	}
+	if view := intlPool.Get("intl-ok").View(); !view.CanCheckin {
+		t.Fatal("eligible account view CanCheckin = false, want true")
+	}
+	if rows, err := intl.CheckinAll(context.Background()); err != nil || len(rows) != 1 || rows[0].UID != "intl-ok" {
+		t.Fatalf("intl CheckinAll = %+v, %v; want only intl-ok", rows, err)
+	}
+	manual, err := intl.Checkin(context.Background(), "intl-banned")
+	if err != nil {
+		t.Fatalf("banned manual Checkin: %v", err)
+	}
+	if manual.OK || manual.Error == "" {
+		t.Fatalf("banned manual Checkin = %+v, want rejection", manual)
+	}
+	if calls != 1 {
+		t.Fatalf("checkin upstream calls = %d, want 1 (banned account never called)", calls)
+	}
+
+	cn, cnPool := setupTaskProvider(t, realmCN, dir, server.URL)
+	cnBanned := accountByUID(t, cnPool, "cn-banned")
+	cnBanned.mu.Lock()
+	if cnBanned.Auth.Extra == nil {
+		cnBanned.Auth.Extra = map[string]json.RawMessage{}
+	}
+	cnBanned.Auth.Extra["accountBanned"] = json.RawMessage("true")
+	cnBanned.Auth.SetEnabled(true)
+	cnBanned.Auth.SetTasksEnabled(true)
+	cnBanned.State.Disabled = false
+	cnBanned.mu.Unlock()
+	if view := cnBanned.View(); view.CanCheckin {
+		t.Fatal("cn banned account view CanCheckin = true, want false")
+	}
+	if rows, err := cn.CheckinAll(context.Background()); err != nil || len(rows) != 0 {
+		t.Fatalf("cn CheckinAll banned = %+v, %v; want none", rows, err)
+	}
+	if calls != 1 {
+		t.Fatalf("checkin upstream calls after cn batch = %d, want 1", calls)
+	}
+}

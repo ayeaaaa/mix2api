@@ -537,7 +537,7 @@ func (j *scheduledJob) runAccounts(ctx context.Context, provider *Provider, resu
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		if j.kind != jobKindCheckin && index > 0 {
+		if !isCheckinJob(j.kind) && index > 0 {
 			provider.taskSleepFor(provider.taskGapDelay())
 		}
 		auth := taskAuthSnapshot(account)

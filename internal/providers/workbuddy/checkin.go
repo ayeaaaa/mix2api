@@ -151,7 +151,7 @@ func (p *Provider) CheckinAll(ctx context.Context) ([]CheckinResult, error) {
 	eligible := make([]*Account, 0)
 	for _, account := range p.allTaskAccounts() {
 		auth := taskAuthSnapshot(account)
-		if auth.Realm != p.realm || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" {
+		if auth.Realm != p.realm || taskIsAPIKey(auth) || taskEnterpriseID(auth) != "" || taskBanned(auth) {
 			continue
 		}
 		eligible = append(eligible, account)
@@ -273,6 +273,10 @@ func (p *Provider) runCheckinWithForce(
 	}
 	if taskEnterpriseID(auth) != "" {
 		result.Error = "enterprise accounts do not support check-in"
+		return result, nil
+	}
+	if taskBanned(auth) {
+		result.Error = "account is banned by upstream"
 		return result, nil
 	}
 	if !account.taskMu.TryLock() {
