@@ -3,6 +3,64 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.16.0] - 2026-12-17
+
+### 中文
+
+#### 新增
+
+- WorkBuddy 国际版每日签到：支持 `POST /accounts/checkin` 的 `realm=intl`
+  （省略时保持 `cn`；非法值或 `uid` 区域不匹配返回 400），国际版个人账号通过
+  `/v2/billing/meter/daily-checkin` 领取每日签到积分；API Key、企业号和封禁账号
+  不参与签到。
+- 新增设置项 `intl_checkin`（默认开启，配置损坏时 fail-closed 为关闭），在
+  `/settings` 暴露并由 `/settings/save` 严格校验布尔值。
+- 批量签到默认跳过今日已签账号，支持 `force: true` 强制重签；批量模式乱序并复用
+  `checkinpacing` 在相邻真实上游调用间延时，单账号手动签到保持即时。
+- 新增定时任务 `workbuddy-intl-checkin`：按 `schedule.checkin` 时段（默认
+  09:00/21:00）独立调度，支持 `checkin_jitter_minutes` 错峰，不受国内版
+  `checkin_time` 影响；国际版签到跳过仅国内版可用的 Buddy 加油站状态探测。
+- 面板新增「国际版每日签到」区块、一键签到按钮、定时自动签到开关和今日签到状态
+  卡片；活动历史与今日活动状态区分国际版签到/国内版签到，并补齐英文与正體中文
+  翻译。
+
+#### 修复
+
+- 封禁账号不再显示为可签到，也不会进入批量或手动签到请求。
+- 补齐国际版签到批量乱序/延时与封禁账号处理的加固测试。
+
+### English
+
+#### Added
+
+- WorkBuddy International daily check-in: `POST /accounts/checkin` accepts
+  `realm=intl` (omitted keeps `cn`; invalid values or a `uid` realm mismatch
+  return 400), and Global personal accounts claim daily credits through
+  `/v2/billing/meter/daily-checkin`; API-key, enterprise, and banned accounts
+  are excluded.
+- New `intl_checkin` setting (default on, fail-closed to off on corrupt
+  settings), exposed by `/settings` and strictly validated as a boolean by
+  `/settings/save`.
+- Batch check-in skips accounts already checked in today by default and
+  supports `force: true`; batches shuffle accounts and reuse `checkinpacing`
+  delays between real upstream calls, while single-account manual actions stay
+  immediate.
+- New `workbuddy-intl-checkin` scheduler job: runs independently at
+  `schedule.checkin` slots (default 09:00/21:00), supports
+  `checkin_jitter_minutes`, ignores the domestic `checkin_time` override, and
+  skips the CN-only Buddy gas-station status probe.
+- Panel adds a Global daily check-in section, one-click check-in button,
+  automatic check-in toggle, and today's status card; activity history and
+  today's status distinguish Global and China check-ins, with English and
+  Traditional Chinese translations.
+
+#### Fixed
+
+- Banned accounts are no longer shown as check-in eligible and are excluded
+  from batch and manual check-in requests.
+- Added hardening tests for Global check-in batch shuffling/pacing and banned
+  account handling.
+
 ## [2.15.0] - 2026-12-16
 
 ### 中文
