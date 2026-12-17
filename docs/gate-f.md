@@ -529,3 +529,15 @@ accounts and schedulers enabled; local real-account chat smoke passed. Raccoon
 accounts on 58788 were already expired before deployment. `58675` and `58678`
 remain stopped; DH remains unreachable. Published as `v2.15.0` at `ed9bc32`;
 evidence: `docs/smoke/2026-12-16-release-2.15.0.md`. No Windows SCM gate change.
+
+**v2.16.0 addendum:** adds WorkBuddy International daily check-in via
+`/v2/billing/meter/daily-checkin`, the `intl_checkin` setting (default on,
+fail-closed on corrupt settings), realm-aware `/accounts/checkin` with batch
+skip/force/shuffle/checkinpacing, the independent `workbuddy-intl-checkin`
+scheduler job, banned/API-key/enterprise exclusions, and panel status/activity
+history/i18n. `make check`, `make race`, targeted tests, and a real-account
+International check-in smoke passed; release workflow verify/container/publish
+passed with 14 assets and bilingual `[2.16.0]` notes. Local `58788` was left on
+`v2.15.0` (healthy, 51 accounts) and no deployment was performed. Published as
+`v2.16.0` at `22845dd`; evidence:
+`docs/smoke/2026-12-17-release-2.16.0.md`. No Windows SCM gate change.
