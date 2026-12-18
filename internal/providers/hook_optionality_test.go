@@ -28,6 +28,9 @@ func TestProviderHookOptionality(t *testing.T) {
 	if _, ok := dummy.(providers.UsageSnapshotReporter); ok {
 		t.Fatal("dummy provider unexpectedly implements UsageSnapshotReporter")
 	}
+	if _, ok := dummy.(providers.CreditConsumer); ok {
+		t.Fatal("dummy provider unexpectedly implements CreditConsumer")
+	}
 
 	var workbuddyProvider providers.Provider = &workbuddy.Provider{}
 	if _, ok := workbuddyProvider.(providers.LimitApplier); !ok {
@@ -42,6 +45,9 @@ func TestProviderHookOptionality(t *testing.T) {
 	if _, ok := workbuddyProvider.(providers.MediaProvider); !ok {
 		t.Fatal("WorkBuddy does not implement MediaProvider")
 	}
+	if _, ok := workbuddyProvider.(providers.CreditConsumer); !ok {
+		t.Fatal("WorkBuddy does not implement CreditConsumer")
+	}
 
 	var codeartsProvider interface{} = &codearts.Provider{}
 	if capabilities := (&codearts.Provider{}).Capabilities(); !capabilities.UsageLimits || capabilities.MediaGeneration || capabilities.WindowProbe || capabilities.QuotaScan {
@@ -50,12 +56,18 @@ func TestProviderHookOptionality(t *testing.T) {
 	if _, ok := codeartsProvider.(providers.LimitApplier); !ok {
 		t.Fatal("CodeArts does not implement LimitApplier")
 	}
+	if _, ok := codeartsProvider.(providers.CreditConsumer); ok {
+		t.Fatal("CodeArts must keep cumulative credit diff and not implement CreditConsumer")
+	}
 	var raccoonProvider interface{} = &raccoon.Provider{}
 	if capabilities := (&raccoon.Provider{}).Capabilities(); capabilities.UsageLimits || capabilities.MediaGeneration || capabilities.WindowProbe || capabilities.QuotaScan {
 		t.Fatalf("Raccoon capabilities = %+v", capabilities)
 	}
 	if _, ok := raccoonProvider.(providers.LimitApplier); ok {
 		t.Fatal("Raccoon implements LimitApplier")
+	}
+	if _, ok := raccoonProvider.(providers.CreditConsumer); !ok {
+		t.Fatal("Raccoon does not implement CreditConsumer")
 	}
 }
 

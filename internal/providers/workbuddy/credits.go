@@ -664,13 +664,17 @@ func (a *Account) BlockedModelNames() []string {
 // balance. The next refresh overwrites the estimate. Values never go negative
 // or non-finite.
 func (a *Account) ConsumeCredit(amount float64) {
+	_ = a.consumeCredit(amount)
+}
+
+func (a *Account) consumeCredit(amount float64) bool {
 	if a == nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
-		return
+		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.Credits == nil {
-		return
+		return false
 	}
 	remain := math.Max(0, a.Credits.Remain-amount)
 	used := a.Credits.Used + amount
@@ -680,10 +684,29 @@ func (a *Account) ConsumeCredit(amount float64) {
 		a.Credits.RemainPercent = fmt.Sprintf("%.1f%%", a.Credits.Remain/a.Credits.Size*100)
 		a.Credits.UsedPercent = fmt.Sprintf("%.1f%%",
 			math.Min(a.Credits.Used, a.Credits.Size)/a.Credits.Size*100)
-		return
+		return true
 	}
 	a.Credits.UsedPercent = "0.0%"
 	a.Credits.RemainPercent = "100.0%"
+	return true
+}
+
+// ConsumeAccountCredit implements providers.CreditConsumer using the live
+// account pool. It reports false when the account or its cached balance is
+// unknown so the caller leaves the usage row unmarked.
+func (p *Provider) ConsumeAccountCredit(uid string, amount float64) bool {
+	if p == nil {
+		return false
+	}
+	pool := p.Pool()
+	if pool == nil {
+		return false
+	}
+	account := pool.Get(uid)
+	if account == nil {
+		return false
+	}
+	return account.consumeCredit(amount)
 }
 
 // SetCredits persists and publishes a refreshed balance snapshot. Passing nil

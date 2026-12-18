@@ -1577,6 +1577,7 @@ func (s *Server) serveResponses(w http.ResponseWriter, r *http.Request) {
 		Model:              upstreamModel,
 		Messages:           chatMessagesRaw(translated.Chat),
 		SessionKey:         request.sessionKey,
+		Stream:             stream,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
 		AllowedModels:      keyAllowedModels(r),

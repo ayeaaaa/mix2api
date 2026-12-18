@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -352,7 +353,102 @@ func (p *Platform) RecordUsage(ctx context.Context, in usage.RecordInput) error 
 	if p == nil || p.UsageRecorder == nil {
 		return nil
 	}
+	p.applyRealtimeCredit(&in)
 	return p.UsageRecorder.Record(ctx, in)
+}
+
+// applyRealtimeCredit is the single platform hook for upstream-reported credit
+// deduction. It only applies to completed chat rows for providers that expose
+// providers.CreditConsumer; media rows keep their existing provider deduction.
+// Cross-exit fallback can leave the row's observation realm on the original
+// exit while the final account belongs to the fallback provider, so the realm
+// provider is tried first and then every other CreditConsumer; the first one
+// that owns the account and accepts the deduction wins.
+func (p *Platform) applyRealtimeCredit(in *usage.RecordInput) {
+	if p == nil || in == nil || in.CreditApplied {
+		return
+	}
+	if !settingsBool(p.Store, "realtime_credit_deduct", true) {
+		return
+	}
+	consumers := p.realtimeCreditConsumers(in.Realm)
+	if len(consumers) == 0 {
+		return
+	}
+	usage.ApplyCreditToAccount(in, func(amount float64) bool {
+		for _, consumer := range consumers {
+			if consumer.ConsumeAccountCredit(in.Account, amount) {
+				return true
+			}
+		}
+		return false
+	}, true)
+}
+
+func (p *Platform) realtimeCreditConsumers(realm string) []providers.CreditConsumer {
+	candidates := make([]providers.Provider, 0, len(p.Providers)+1)
+	add := func(provider providers.Provider) {
+		if provider == nil {
+			return
+		}
+		for _, existing := range candidates {
+			if sameProvider(existing, provider) {
+				return
+			}
+		}
+		candidates = append(candidates, provider)
+	}
+	add(p.providerForRealm(realm))
+	for _, provider := range p.Providers {
+		add(provider)
+	}
+	if p.Registry != nil {
+		for _, provider := range p.Registry.All() {
+			add(provider)
+		}
+	}
+	consumers := make([]providers.CreditConsumer, 0, len(candidates))
+	for _, provider := range candidates {
+		if consumer, ok := provider.(providers.CreditConsumer); ok {
+			consumers = append(consumers, consumer)
+		}
+	}
+	return consumers
+}
+
+func sameProvider(a, b providers.Provider) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	if va.Kind() == reflect.Pointer {
+		return va.Pointer() == vb.Pointer()
+	}
+	return false
+}
+
+func (p *Platform) providerForRealm(realm string) providers.Provider {
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		return nil
+	}
+	if p.Registry != nil {
+		if provider, ok := p.Registry.Get(realm); ok {
+			return provider
+		}
+	}
+	for _, provider := range p.Providers {
+		if provider == nil {
+			continue
+		}
+		if strings.TrimSpace(provider.Realm()) == realm {
+			return provider
+		}
+	}
+	return nil
 }
 
 // HTTPServices projects the platform into the narrow API composition view.

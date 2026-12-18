@@ -3428,8 +3428,12 @@ func (p *Provider) settingsView() map[string]any {
 		"realm_fallback_enabled":         intlCfg.RealmFallbackEnabled,
 		"realm_fallback_chain":           p.realmFallbackChainSetting(settings),
 		"upstream": map[string]any{
-			"header_timeout_seconds": intlCfg.TimeoutSeconds,
-			"idle_timeout_seconds":   intlCfg.StreamTimeoutSeconds,
+			"header_timeout_seconds":       intlCfg.TimeoutSeconds,
+			"idle_timeout_seconds":         intlCfg.StreamTimeoutSeconds,
+			"body_timeout_seconds":         intlCfg.BodyTimeoutSeconds,
+			"body_timeout_by_effort":       cloneTimeoutMap(intlCfg.BodyTimeoutByEffort),
+			"body_timeout_by_model":        cloneTimeoutMap(intlCfg.BodyTimeoutByModel),
+			"body_timeout_by_model_effort": cloneTimeoutMap(intlCfg.BodyTimeoutByModelEffort),
 		},
 	}
 	return view
@@ -3548,6 +3552,14 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		if value, exists := upstream["idle_timeout_seconds"]; exists {
 			globalPatch["stream_timeout_seconds"] = value
 		}
+		if value, exists := upstream["body_timeout_seconds"]; exists {
+			globalPatch["body_timeout_seconds"] = value
+		}
+		for _, key := range bodyTimeoutMapKeys {
+			if value, exists := upstream[key]; exists {
+				globalPatch[key] = value
+			}
+		}
 	}
 	if raw, present := payload["identity"]; present {
 		identity, ok := raw.(map[string]any)
@@ -3559,7 +3571,10 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 			globalPatch["private_data"] = value
 		}
 	}
-	for _, key := range []string{"timeout_seconds", "stream_timeout_seconds"} {
+	for _, key := range []string{
+		"timeout_seconds", "stream_timeout_seconds", "body_timeout_seconds",
+		"body_timeout_by_effort", "body_timeout_by_model", "body_timeout_by_model_effort",
+	} {
 		if value, present := payload[key]; present {
 			globalPatch[key] = value
 		}

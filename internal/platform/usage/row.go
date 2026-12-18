@@ -270,6 +270,8 @@ type scanRow struct {
 	CachedTokens     float64        `json:"cached_tokens"`
 	TotalTokens      float64        `json:"total_tokens"`
 	Credit           float64        `json:"credit"`
+	CreditApplied    bool           `json:"credit_applied"`
+	CreditSource     string         `json:"credit_source"`
 	CostPolicy       string         `json:"cost_policy"`
 	Account          string         `json:"account"`
 	UID              string         `json:"uid"`
@@ -349,6 +351,12 @@ func decodeScanRow(line []byte) (Row, error) {
 	}
 	if decoded.Credit != 0 {
 		row["credit"] = decoded.Credit
+	}
+	if decoded.CreditApplied {
+		row["credit_applied"] = true
+	}
+	if decoded.CreditSource != "" {
+		row["credit_source"] = decoded.CreditSource
 	}
 	if decoded.CostPolicy != "" {
 		row["cost_policy"] = decoded.CostPolicy

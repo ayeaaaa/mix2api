@@ -29,6 +29,7 @@ func (s *chatStream) UsageSnapshot() providers.UsageSnapshot {
 		CostPolicy:       strings.TrimSpace(usage.CostPolicy),
 		Kind:             "chat",
 		Affinity:         s.affinity,
+		AutoRetry:        usage.AutoRetry,
 	}
 	if snapshot.TotalTokens == 0 {
 		if usage.Tokens > 0 {

@@ -760,6 +760,7 @@ func (s *Server) serveMessagesRequest(w http.ResponseWriter, r *http.Request, pa
 		Model:              upstreamModel,
 		Messages:           chatMessagesRaw(chat),
 		SessionKey:         request.sessionKey,
+		Stream:             stream,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
 		AllowedModels:      keyAllowedModels(r),

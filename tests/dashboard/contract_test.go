@@ -68,12 +68,20 @@ func TestDashboardContract(t *testing.T) {
 		"saveUsageRetention",
 		"pruneUsageNow",
 		"recentLimitHint",
+		"setRealtimeCreditDeduct",
+		"saveRealtimeCreditDeduct",
 		"btnPageIntlCheckin",
 		"doIntlCheckin",
 		"saveIntlCheckin",
 		"applyIntlCheckin",
 		"cardIntlTodayCheckin",
 		"intlTodayCheckinState",
+		"setBodyTimeout",
+		"setBodyTimeoutState",
+		"body_timeout_by_effort",
+		"body_timeout_by_model_effort",
+		"saveBodyTimeout",
+		"parseBodyTimeoutLines",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("embedded dashboard is missing marker %q", marker)
@@ -122,6 +130,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_raccoon_settings.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_key_model_catalog.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_expiring_credits.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_realtime_credit_deduct.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_analytics_realm_scope.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_settings_load.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_notifications.js"),
@@ -137,6 +146,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_model_reasoning_controls.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_checkin_pacing.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_usage_retention_ui.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_body_timeout_ui.js"),
 		filepath.Join(root, "tests", "oracle", "dashboard.md"),
 	} {
 		if _, err := os.Stat(path); err != nil {

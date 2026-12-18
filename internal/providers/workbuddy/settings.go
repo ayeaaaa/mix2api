@@ -71,6 +71,8 @@ func (p *Provider) hasWorkBuddySettingsPatch(patch map[string]any) bool {
 		"account_max_concurrent", "catalog_remote_enabled", "realm_fallback_enabled",
 		"realm_fallback_chain", "upstream",
 		"identity", "timeout_seconds", "stream_timeout_seconds",
+		"body_timeout_seconds", "body_timeout_by_effort",
+		"body_timeout_by_model", "body_timeout_by_model_effort",
 	} {
 		if _, present := patch[key]; present {
 			return true

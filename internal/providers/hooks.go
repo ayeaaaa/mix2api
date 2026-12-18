@@ -57,6 +57,7 @@ type UsageSnapshot struct {
 	CostPolicy       string
 	Kind             string
 	Affinity         AffinityDiagnostics
+	AutoRetry        bool
 }
 
 // UsageSnapshotReporter is implemented by stream wrappers that track the
@@ -64,6 +65,13 @@ type UsageSnapshot struct {
 // snapshot without re-parsing the stream.
 type UsageSnapshotReporter interface {
 	UsageSnapshot() UsageSnapshot
+}
+
+// CreditConsumer is implemented by providers that can subtract a finished
+// request's upstream-reported credit from one account's cached balance. It is
+// optional: CodeArts keeps its cumulative-diff path and does not implement it.
+type CreditConsumer interface {
+	ConsumeAccountCredit(uid string, amount float64) bool
 }
 
 // GatewayHint is implemented by provider errors that can add v1's optional

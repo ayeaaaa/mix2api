@@ -92,6 +92,46 @@ func TestSettingsMergeAPI(t *testing.T) {
 	}
 }
 
+func TestRealtimeCreditDeductSettingsAPI(t *testing.T) {
+	store, keyStore, _, _, dir := platformFixture(t)
+	service := settings.New(settings.Service{
+		Store: store, Keys: keyStore, AccountsDir: dir, UsageDir: filepath.Join(dir, "usage"),
+		Version: "2.0.0-test",
+	})
+	server := New(ServerOptions{Settings: service, PanelAuth: passThroughAuth, KeyStore: keyStore})
+
+	rec := doRequest(server, http.MethodGet, "/settings", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("view status=%d body=%s", rec.Code, rec.Body)
+	}
+	if decodeBody(t, rec)["realtime_credit_deduct"] != true {
+		t.Fatalf("default view = %s", rec.Body)
+	}
+
+	for _, body := range []string{
+		`{"realtime_credit_deduct":"false"}`,
+		`{"realtime_credit_deduct":0}`,
+		`{"realtime_credit_deduct":null}`,
+	} {
+		rec = doRequest(server, http.MethodPost, "/settings/save", body, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid save %s status=%d body=%s", body, rec.Code, rec.Body)
+		}
+	}
+
+	rec = doRequest(server, http.MethodPost, "/settings/save", `{"realtime_credit_deduct":false}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save status=%d body=%s", rec.Code, rec.Body)
+	}
+	if decodeBody(t, rec)["realtime_credit_deduct"] != false {
+		t.Fatalf("save reply = %s", rec.Body)
+	}
+	rec = doRequest(server, http.MethodGet, "/settings", "", nil)
+	if rec.Code != http.StatusOK || decodeBody(t, rec)["realtime_credit_deduct"] != false {
+		t.Fatalf("stored view status=%d body=%s", rec.Code, rec.Body)
+	}
+}
+
 func TestRealmEndpointAPI(t *testing.T) {
 	store, _, _, _, dir := platformFixture(t)
 	selector := &realmSelectorStub{active: "intl", realm: "intl"}
