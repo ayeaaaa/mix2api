@@ -479,9 +479,20 @@ func (p *Provider) mediaBudgetOK(account *Account, model string, cost float64) (
 	credits := account.Credits
 	limit := account.DailyCreditLimit
 	used := account.DailyCreditsToday
+	reserve := account.ReserveCredits
+	freeModel := model != "" && account.modelIsFreeLocked(model)
 	account.mu.RUnlock()
-	if credits != nil && credits.Remain < cost {
-		return false, fmt.Sprintf("缓存余额 %g 积分 < 本次预估 %g", credits.Remain, cost)
+	if credits != nil {
+		effectiveReserve := 0
+		if !freeModel && reserve > 0 {
+			effectiveReserve = reserve
+		}
+		if credits.Remain-cost < float64(effectiveReserve) {
+			if effectiveReserve > 0 && credits.Remain >= cost {
+				return false, fmt.Sprintf("缓存余额 %g - 本次预估 %g 会低于保留线 %g", credits.Remain, cost, float64(effectiveReserve))
+			}
+			return false, fmt.Sprintf("缓存余额 %g 积分 < 本次预估 %g", credits.Remain, cost)
+		}
 	}
 	if limit > 0 && used != nil {
 		headroom := float64(limit) - *used
