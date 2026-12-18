@@ -192,6 +192,7 @@ type ProtocolObservation struct {
 	Free           bool
 	CostPolicy     string
 	Affinity       providers.AffinityDiagnostics
+	AutoRetry      bool
 }
 
 // healthResponse is the wire shape of GET /health. The original {ok,version}
@@ -1157,6 +1158,7 @@ func (s *Server) observeProtocol(r *http.Request, observation ProtocolObservatio
 			NMessages:        observation.Affinity.MessageCount,
 			AffinityPoolSize: observation.Affinity.PoolSize,
 			AffinityFallback: observation.Affinity.Fallback,
+			AutoRetry:        observation.AutoRetry,
 		}
 		if in.Kind == "" {
 			in.Kind = "chat"

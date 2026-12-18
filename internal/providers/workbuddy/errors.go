@@ -90,6 +90,11 @@ type APIError struct {
 	// It rotates like any transient upstream failure but must not charge the
 	// account or cool it; the caller schedules a delayed OAuth refresh.
 	Upstream500NoCode bool
+
+	// Timeout marks a response-body timeout (stream idle/body timeout or the
+	// non-stream total body budget). Only these errors are eligible for the
+	// two-stage body-timeout retry.
+	Timeout bool
 }
 
 func (e *APIError) Error() string {

@@ -310,7 +310,10 @@ func (p *Provider) openChatDepth(
 		if !route.Rotate {
 			pool.BindSession(req.SessionKey, account.UID())
 		}
-		return stream, nil
+		return p.wrapChatRetryStream(
+			ctx, cfg, req, model, stream, account, route, policy, blocked,
+			turnRequestID, vscodeConversationID, refreshed,
+		), nil
 	}
 	var lastErr error
 	var bestRate *APIError
@@ -915,6 +918,7 @@ func (p *Provider) sendChatOnce(
 			cancel()
 			return nil, newAPIError(KindUpstream, http.StatusBadGateway, "upstream returned no response body")
 		}
+		timeouts := chatStreamTimeoutsFor(cfg, req, model, chatReasoningEffort(baseBody))
 		stream, streamErr := newChatStream(
 			requestCtx,
 			cancel,
@@ -924,12 +928,13 @@ func (p *Provider) sendChatOnce(
 			account,
 			p.realm,
 			upstreamModel,
-			chatIdleTimeout(cfg),
+			timeouts,
 		)
 		if streamErr != nil {
 			cancel()
 			return nil, streamErr
 		}
+		stream.retryBody = baseBody
 		stream.usageMu.Lock()
 		stream.usage.Free = p.IsFreeModel(upstreamModel)
 		stream.usageMu.Unlock()

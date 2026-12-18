@@ -153,6 +153,7 @@ func (s *Server) HandleChat(w http.ResponseWriter, r *http.Request, provider pro
 		Model:              request.model,
 		Messages:           request.messages,
 		SessionKey:         request.sessionKey,
+		Stream:             request.stream,
 		AllowRealmFallback: allowRealmFallback,
 		AllowedAccounts:    keyAllowedAccounts(r),
 		AllowedModels:      keyAllowedModels(r),

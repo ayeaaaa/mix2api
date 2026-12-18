@@ -45,6 +45,26 @@ func TestProviderUsageSnapshots(t *testing.T) {
 	}
 }
 
+func TestApplyTrackerPropagatesAutoRetry(t *testing.T) {
+	retried := newUsageTracker(&hookTestStream{snapshot: providers.UsageSnapshot{
+		Account: "uid-final", AutoRetry: true,
+	}}, time.Now())
+	observation := ProtocolObservation{Model: "m"}
+	applyTracker(&observation, retried)
+	if !observation.AutoRetry || observation.Account != "uid-final" {
+		t.Fatalf("observation = %+v, want auto_retry and final account", observation)
+	}
+
+	normal := newUsageTracker(&hookTestStream{snapshot: providers.UsageSnapshot{
+		Account: "uid-normal",
+	}}, time.Now())
+	observation = ProtocolObservation{Model: "m"}
+	applyTracker(&observation, normal)
+	if observation.AutoRetry {
+		t.Fatalf("non-retried observation marked auto_retry: %+v", observation)
+	}
+}
+
 // TestApplyTrackerKeepsCanonicalRequestedModel pins that a provider-reported
 // alias replaces only the billed Model, never the protocol's canonical
 // RequestedModel (which may differ from both the request model and the alias).

@@ -53,6 +53,10 @@ type RecordInput struct {
 	// CreditApplied is true.
 	CreditApplied bool
 	CreditSource  string
+
+	// AutoRetry marks a row whose request recovered from a body timeout via
+	// the gateway's automatic retry. The field is written only when true.
+	AutoRetry bool
 }
 
 // Recorder writes the v1 usage row shape.
@@ -136,6 +140,9 @@ func (r *Recorder) Record(ctx context.Context, in RecordInput) error {
 			source = "upstream_response"
 		}
 		row["credit_source"] = source
+	}
+	if in.AutoRetry {
+		row["auto_retry"] = true
 	}
 	realm := in.Realm
 	if realm == "" && r.Store != nil {

@@ -19,18 +19,22 @@ func TestConfigDefaultsForRealms(t *testing.T) {
 	for _, realm := range []string{"intl", "cn"} {
 		t.Run(realm, func(t *testing.T) {
 			want := Config{
-				Enabled:              true,
-				Realm:                realm,
-				TimeoutSeconds:       120,
-				StreamTimeoutSeconds: 300,
-				ModelsTTLSeconds:     300,
-				MaxConcurrent:        32,
-				AccountMaxConcurrent: 0,
-				AutoSwitchProduct:    false,
-				CatalogRemoteEnabled: true,
-				AutoSwitchProducts:   []string{"workbuddy", "vscode", "cli"},
-				IdentityVersions:     Versions{},
-				PrivateData:          "auto",
+				Enabled:                  true,
+				Realm:                    realm,
+				TimeoutSeconds:           120,
+				StreamTimeoutSeconds:     300,
+				BodyTimeoutSeconds:       300,
+				BodyTimeoutByEffort:      map[string]int{},
+				BodyTimeoutByModel:       map[string]int{},
+				BodyTimeoutByModelEffort: map[string]int{},
+				ModelsTTLSeconds:         300,
+				MaxConcurrent:            32,
+				AccountMaxConcurrent:     0,
+				AutoSwitchProduct:        false,
+				CatalogRemoteEnabled:     true,
+				AutoSwitchProducts:       []string{"workbuddy", "vscode", "cli"},
+				IdentityVersions:         Versions{},
+				PrivateData:              "auto",
 			}
 			store := config.New(filepath.Join(t.TempDir(), "settings.json"))
 			if got := LoadConfig(store, realm); !reflect.DeepEqual(got, want) {
@@ -53,18 +57,22 @@ func TestConfigLoadClampsValues(t *testing.T) {
 
 	got := LoadConfig(config.New(path), "intl")
 	want := Config{
-		Enabled:              false,
-		Realm:                "intl",
-		TimeoutSeconds:       1,
-		StreamTimeoutSeconds: 3600,
-		ModelsTTLSeconds:     60,
-		MaxConcurrent:        1024,
-		AccountMaxConcurrent: 10,
-		AutoSwitchProduct:    true,
-		CatalogRemoteEnabled: true,
-		AutoSwitchProducts:   []string{"cli"},
-		IdentityVersions:     Versions{DesktopIntl: "9.9.9"},
-		PrivateData:          "false",
+		Enabled:                  false,
+		Realm:                    "intl",
+		TimeoutSeconds:           1,
+		StreamTimeoutSeconds:     3600,
+		BodyTimeoutSeconds:       300,
+		BodyTimeoutByEffort:      map[string]int{},
+		BodyTimeoutByModel:       map[string]int{},
+		BodyTimeoutByModelEffort: map[string]int{},
+		ModelsTTLSeconds:         60,
+		MaxConcurrent:            1024,
+		AccountMaxConcurrent:     10,
+		AutoSwitchProduct:        true,
+		CatalogRemoteEnabled:     true,
+		AutoSwitchProducts:       []string{"cli"},
+		IdentityVersions:         Versions{DesktopIntl: "9.9.9"},
+		PrivateData:              "false",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -91,18 +99,22 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 
 	got := LoadConfig(config.New(path), "intl")
 	want := Config{
-		Enabled:              true,
-		Realm:                "intl",
-		TimeoutSeconds:       120,
-		StreamTimeoutSeconds: 300,
-		ModelsTTLSeconds:     300,
-		MaxConcurrent:        32,
-		AccountMaxConcurrent: 0,
-		AutoSwitchProduct:    false,
-		CatalogRemoteEnabled: true,
-		AutoSwitchProducts:   []string{"workbuddy", "vscode", "cli"},
-		IdentityVersions:     Versions{},
-		PrivateData:          "auto",
+		Enabled:                  true,
+		Realm:                    "intl",
+		TimeoutSeconds:           120,
+		StreamTimeoutSeconds:     300,
+		BodyTimeoutSeconds:       300,
+		BodyTimeoutByEffort:      map[string]int{},
+		BodyTimeoutByModel:       map[string]int{},
+		BodyTimeoutByModelEffort: map[string]int{},
+		ModelsTTLSeconds:         300,
+		MaxConcurrent:            32,
+		AccountMaxConcurrent:     0,
+		AutoSwitchProduct:        false,
+		CatalogRemoteEnabled:     true,
+		AutoSwitchProducts:       []string{"workbuddy", "vscode", "cli"},
+		IdentityVersions:         Versions{},
+		PrivateData:              "auto",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("LoadConfig() = %#v, want %#v", got, want)
@@ -304,18 +316,22 @@ func TestConfigSavePreservesUnknownKeysAndOtherRealm(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Config{
-		Enabled:              true,
-		Realm:                "intl",
-		TimeoutSeconds:       2,
-		StreamTimeoutSeconds: 3600,
-		ModelsTTLSeconds:     60,
-		MaxConcurrent:        1024,
-		AccountMaxConcurrent: 10,
-		AutoSwitchProduct:    true,
-		CatalogRemoteEnabled: true,
-		AutoSwitchProducts:   []string{"cli", "vscode"},
-		IdentityVersions:     Versions{DesktopIntl: "7.7.7"},
-		PrivateData:          "false",
+		Enabled:                  true,
+		Realm:                    "intl",
+		TimeoutSeconds:           2,
+		StreamTimeoutSeconds:     3600,
+		BodyTimeoutSeconds:       300,
+		BodyTimeoutByEffort:      map[string]int{},
+		BodyTimeoutByModel:       map[string]int{},
+		BodyTimeoutByModelEffort: map[string]int{},
+		ModelsTTLSeconds:         60,
+		MaxConcurrent:            1024,
+		AccountMaxConcurrent:     10,
+		AutoSwitchProduct:        true,
+		CatalogRemoteEnabled:     true,
+		AutoSwitchProducts:       []string{"cli", "vscode"},
+		IdentityVersions:         Versions{DesktopIntl: "7.7.7"},
+		PrivateData:              "false",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("SaveConfig() = %#v, want %#v", got, want)

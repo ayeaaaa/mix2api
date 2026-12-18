@@ -182,6 +182,9 @@ func applySnapshot(observation *ProtocolObservation, snapshot providers.UsageSna
 	if snapshot.Free {
 		observation.Free = true
 	}
+	if snapshot.AutoRetry {
+		observation.AutoRetry = true
+	}
 	if policy := strings.TrimSpace(snapshot.CostPolicy); policy != "" {
 		observation.CostPolicy = policy
 	}

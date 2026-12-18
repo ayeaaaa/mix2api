@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 	"io"
 	"net/http"
@@ -15,7 +16,20 @@ import (
 	"time"
 )
 
-var errChatStreamIdleTimeout = errors.New("workbuddy: chat stream idle timeout")
+var (
+	errChatStreamIdleTimeout = errors.New("workbuddy: chat stream idle timeout")
+	errChatStreamBodyTimeout = errors.New("workbuddy: chat body timeout")
+)
+
+// chatStreamTimeouts carries the resolved body-timeout policy for one stream.
+// idle is the inter-chunk limit (streaming body timeout or legacy idle);
+// totalBudget is the non-stream total body-read budget after headers.
+type chatStreamTimeouts struct {
+	idle               time.Duration
+	idleIsBodyTimeout  bool
+	totalBudget        time.Duration
+	bodyTimeoutSeconds int
+}
 
 // StreamUsage is the per-stream usage snapshot exposed by chatStream. It is an
 // optional provider extension: the generic API does not require it, but a
@@ -37,6 +51,7 @@ type StreamUsage struct {
 	Free             bool    `json:"free"`
 	CostPolicy       string  `json:"cost_policy"`
 	FinishReason     string  `json:"finish_reason,omitempty"`
+	AutoRetry        bool    `json:"auto_retry,omitempty"`
 }
 
 // StreamUsageReporter is the optional provider extension used by a
@@ -58,9 +73,18 @@ type chatStream struct {
 	pump   *sseLinePump
 	idle   time.Duration
 
+	idleIsBodyTimeout  bool
+	totalBudget        time.Duration
+	bodyDeadline       time.Time
+	bodyTimeoutSeconds int
+
 	pool     *Pool
 	account  *Account
 	affinity providers.AffinityDiagnostics
+
+	// retryBody is the pre-product base body used to reopen this request after
+	// a body timeout. It is set by sendChatOnce and never mutated afterward.
+	retryBody map[string]any
 
 	usageMu sync.Mutex
 	usage   StreamUsage
@@ -79,7 +103,7 @@ func newChatStream(
 	pool *Pool,
 	account *Account,
 	realm, model string,
-	idle time.Duration,
+	timeouts chatStreamTimeouts,
 ) (*chatStream, error) {
 	if parent == nil {
 		parent = context.Background()
@@ -87,8 +111,8 @@ func newChatStream(
 	if body == nil {
 		return nil, newAPIError(KindUpstream, http.StatusBadGateway, "upstream returned no response body")
 	}
-	if idle <= 0 {
-		idle = 5 * time.Minute
+	if timeouts.idle <= 0 {
+		timeouts.idle = 5 * time.Minute
 	}
 
 	reader := io.ReadCloser(body)
@@ -102,18 +126,24 @@ func newChatStream(
 	}
 
 	stream := &chatStream{
-		parent:  parent,
-		cancel:  cancel,
-		pump:    newSSELinePump(reader),
-		idle:    idle,
-		pool:    pool,
-		account: account,
+		parent:             parent,
+		cancel:             cancel,
+		pump:               newSSELinePump(reader),
+		idle:               timeouts.idle,
+		idleIsBodyTimeout:  timeouts.idleIsBodyTimeout,
+		totalBudget:        timeouts.totalBudget,
+		bodyTimeoutSeconds: timeouts.bodyTimeoutSeconds,
+		pool:               pool,
+		account:            account,
 		usage: StreamUsage{
 			Realm:      realm,
 			Model:      strings.TrimSpace(model),
 			Free:       false,
 			CostPolicy: "credits",
 		},
+	}
+	if stream.totalBudget > 0 {
+		stream.bodyDeadline = time.Now().Add(stream.totalBudget)
 	}
 	if account != nil {
 		stream.usage.Account = strings.TrimSpace(account.UID())
@@ -160,8 +190,12 @@ func (s *chatStream) Next() ([]byte, error) {
 	if s.pendingErr != nil {
 		err := s.pendingErr
 		s.pendingErr = nil
+		parentErr := s.parentError()
 		_ = s.Close()
-		return nil, err
+		if parentErr != nil {
+			return nil, parentErr
+		}
+		return nil, s.classifyReadError(err)
 	}
 
 	for {
@@ -171,17 +205,12 @@ func (s *chatStream) Next() ([]byte, error) {
 				_ = s.Close()
 				return nil, io.EOF
 			}
+			parentErr := s.parentError()
 			_ = s.Close()
-			if s.parent != nil && s.parent.Err() != nil {
-				return nil, s.parent.Err()
+			if parentErr != nil {
+				return nil, parentErr
 			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
-			}
-			if errors.Is(err, errChatStreamIdleTimeout) {
-				return nil, newAPIError(KindUpstream, http.StatusBadGateway, "upstream chat stream idle timeout")
-			}
-			return nil, newAPIError(KindUpstream, http.StatusBadGateway, "upstream chat stream aborted")
+			return nil, s.classifyReadError(err)
 		}
 		if len(frame) == 0 {
 			continue
@@ -193,6 +222,37 @@ func (s *chatStream) Next() ([]byte, error) {
 		s.trackFrame(frame)
 		return frame, nil
 	}
+}
+
+func (s *chatStream) parentError() error {
+	if s == nil || s.parent == nil {
+		return nil
+	}
+	return s.parent.Err()
+}
+
+func (s *chatStream) classifyReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, errChatStreamIdleTimeout) {
+		apiErr := newAPIError(KindUpstream, http.StatusBadGateway, "upstream chat stream idle timeout")
+		apiErr.Timeout = true
+		return apiErr
+	}
+	if errors.Is(err, errChatStreamBodyTimeout) {
+		message := "upstream chat body timeout"
+		if s != nil && s.bodyTimeoutSeconds > 0 {
+			message = fmt.Sprintf("upstream chat body timeout after %ds", s.bodyTimeoutSeconds)
+		}
+		apiErr := newAPIError(KindUpstream, http.StatusBadGateway, message)
+		apiErr.Timeout = true
+		return apiErr
+	}
+	return newAPIError(KindUpstream, http.StatusBadGateway, "upstream chat stream aborted")
 }
 
 // normalizeChatStreamFrame keeps WorkBuddy's frames safe for strict clients:
@@ -258,7 +318,22 @@ func (s *chatStream) nextLine() ([]byte, error) {
 	if s.pump == nil {
 		return nil, io.EOF
 	}
-	timer := time.NewTimer(s.idle)
+	wait := s.idle
+	var timeoutErr error = errChatStreamIdleTimeout
+	if s.idleIsBodyTimeout {
+		timeoutErr = errChatStreamBodyTimeout
+	}
+	if !s.bodyDeadline.IsZero() {
+		remaining := time.Until(s.bodyDeadline)
+		if remaining <= 0 {
+			return nil, errChatStreamBodyTimeout
+		}
+		if remaining < wait {
+			wait = remaining
+			timeoutErr = errChatStreamBodyTimeout
+		}
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case item, ok := <-s.pump.lines:
@@ -272,7 +347,7 @@ func (s *chatStream) nextLine() ([]byte, error) {
 	case <-s.parent.Done():
 		return nil, s.parent.Err()
 	case <-timer.C:
-		return nil, errChatStreamIdleTimeout
+		return nil, timeoutErr
 	}
 }
 

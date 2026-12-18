@@ -50,6 +50,11 @@ type ChatRequest struct {
 	Messages   []json.RawMessage
 	SessionKey string
 
+	// Stream records whether the client asked for an SSE response. It is
+	// separate from Raw because protocol translations (for example Responses)
+	// may not include a literal "stream" key in the upstream Chat body.
+	Stream bool
+
 	// AllowRealmFallback suppresses provider-internal cross-realm fallback
 	// when false. A nil value leaves the provider's configuration in control.
 	// The API layer sets false when a realm was explicitly requested or bound

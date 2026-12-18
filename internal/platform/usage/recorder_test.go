@@ -134,6 +134,30 @@ func TestRecorderShape(t *testing.T) {
 	}
 }
 
+func TestRecorderAutoRetryIsAdditive(t *testing.T) {
+	env := newTestEnv(t, nil)
+	recorder := &Recorder{Store: env.Store}
+	at := time.Date(2026, 1, 5, 12, 0, 0, 0, time.Local)
+	if err := recorder.Record(context.Background(), RecordInput{
+		At: at, Model: "m", Realm: "intl", Account: "a", AutoRetry: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row := readLastRow(t, env.Store)
+	if row["auto_retry"] != true {
+		t.Fatalf("auto_retry row = %+v", row)
+	}
+	if err := recorder.Record(context.Background(), RecordInput{
+		At: at, Model: "m", Realm: "intl", Account: "a",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	row = readLastRow(t, env.Store)
+	if _, exists := row["auto_retry"]; exists {
+		t.Fatalf("auto_retry should be absent when false: %+v", row)
+	}
+}
+
 func TestRecorderCachedTokenAliases(t *testing.T) {
 	env := newTestEnv(t, nil)
 	recorder := &Recorder{Store: env.Store}

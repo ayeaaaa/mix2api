@@ -57,6 +57,7 @@ type UsageSnapshot struct {
 	CostPolicy       string
 	Kind             string
 	Affinity         AffinityDiagnostics
+	AutoRetry        bool
 }
 
 // UsageSnapshotReporter is implemented by stream wrappers that track the

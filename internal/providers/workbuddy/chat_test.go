@@ -2014,6 +2014,7 @@ func TestChatClientCancelReleasesOnce(t *testing.T) {
 	stream, err := provider.OpenChat(ctx, chatRequest(t, "deepseek-v4.1-flash", map[string]any{
 		"model":    "deepseek-v4.1-flash",
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		"stream":   true,
 	}))
 	if err != nil {
 		t.Fatalf("OpenChat: %v", err)
@@ -2124,6 +2125,7 @@ func TestChatProxyAndTimeouts(t *testing.T) {
 		stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
 			"model":    "deepseek-v4.1-flash",
 			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			"stream":   true,
 		}))
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
