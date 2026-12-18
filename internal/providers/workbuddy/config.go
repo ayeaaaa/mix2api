@@ -408,9 +408,9 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 		minStreamTimeoutSeconds, maxStreamTimeoutSeconds,
 	)
 	cfg.BodyTimeoutSeconds = bodyTimeoutSecondsValue(raw["body_timeout_seconds"], defaultBodyTimeoutSeconds)
-	cfg.BodyTimeoutByEffort = bodyTimeoutMapValue(raw["body_timeout_by_effort"])
-	cfg.BodyTimeoutByModel = bodyTimeoutMapValue(raw["body_timeout_by_model"])
-	cfg.BodyTimeoutByModelEffort = bodyTimeoutMapValue(raw["body_timeout_by_model_effort"])
+	cfg.BodyTimeoutByEffort = bodyTimeoutMapValue("body_timeout_by_effort", raw["body_timeout_by_effort"])
+	cfg.BodyTimeoutByModel = bodyTimeoutMapValue("body_timeout_by_model", raw["body_timeout_by_model"])
+	cfg.BodyTimeoutByModelEffort = bodyTimeoutMapValue("body_timeout_by_model_effort", raw["body_timeout_by_model_effort"])
 	cfg.ModelsTTLSeconds = boundedFloat(
 		raw["models_ttl_seconds"], defaultModelsTTLSeconds,
 		minModelsTTLSeconds, maxModelsTTLSeconds,
@@ -677,7 +677,10 @@ func validateBodyTimeoutMap(name string, value any) (map[string]int, error) {
 	out := make(map[string]int, len(entries))
 	for key, raw := range entries {
 		trimmed := strings.TrimSpace(key)
-		if key == "" || trimmed == "" {
+		if !bodyTimeoutMapKeyValid(name, trimmed) {
+			if name == "body_timeout_by_model_effort" {
+				return nil, fmt.Errorf("%s keys must be non-empty model|effort pairs", name)
+			}
 			return nil, fmt.Errorf("%s keys must be non-empty strings", name)
 		}
 		seconds, ok := strictWholeNumber(raw)
@@ -727,7 +730,7 @@ func bodyTimeoutSecondsValue(value any, def int) int {
 	return seconds
 }
 
-func bodyTimeoutMapValue(value any) map[string]int {
+func bodyTimeoutMapValue(mapName string, value any) map[string]int {
 	out := map[string]int{}
 	entries, ok := bodyTimeoutMapEntries(value)
 	if !ok {
@@ -735,7 +738,7 @@ func bodyTimeoutMapValue(value any) map[string]int {
 	}
 	for key, raw := range entries {
 		name := strings.TrimSpace(key)
-		if name == "" {
+		if !bodyTimeoutMapKeyValid(mapName, name) {
 			continue
 		}
 		seconds, ok := strictWholeNumber(raw)
@@ -745,6 +748,20 @@ func bodyTimeoutMapValue(value any) map[string]int {
 		out[name] = seconds
 	}
 	return out
+}
+
+func bodyTimeoutMapKeyValid(mapName, key string) bool {
+	if strings.TrimSpace(key) == "" {
+		return false
+	}
+	if mapName != "body_timeout_by_model_effort" {
+		return true
+	}
+	parts := strings.Split(key, "|")
+	if len(parts) != 2 {
+		return false
+	}
+	return strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != ""
 }
 
 // strictWholeNumber accepts integer values and whole-valued finite numeric

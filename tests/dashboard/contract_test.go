@@ -76,6 +76,12 @@ func TestDashboardContract(t *testing.T) {
 		"applyIntlCheckin",
 		"cardIntlTodayCheckin",
 		"intlTodayCheckinState",
+		"setBodyTimeout",
+		"setBodyTimeoutState",
+		"body_timeout_by_effort",
+		"body_timeout_by_model_effort",
+		"saveBodyTimeout",
+		"parseBodyTimeoutLines",
 	} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("embedded dashboard is missing marker %q", marker)
@@ -140,6 +146,7 @@ func TestDashboardContract(t *testing.T) {
 		filepath.Join(root, "tests", "dashboard", "node", "_test_model_reasoning_controls.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_checkin_pacing.js"),
 		filepath.Join(root, "tests", "dashboard", "node", "_test_usage_retention_ui.js"),
+		filepath.Join(root, "tests", "dashboard", "node", "_test_body_timeout_ui.js"),
 		filepath.Join(root, "tests", "oracle", "dashboard.md"),
 	} {
 		if _, err := os.Stat(path); err != nil {

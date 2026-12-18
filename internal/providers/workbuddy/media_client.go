@@ -476,26 +476,34 @@ func (p *Provider) mediaBudgetOK(account *Account, model string, cost float64) (
 		return false, "账号不可用"
 	}
 	account.mu.RLock()
-	credits := account.Credits
+	hasCredits := account.Credits != nil
+	remain := 0.0
+	if hasCredits {
+		remain = account.Credits.Remain
+	}
 	limit := account.DailyCreditLimit
-	used := account.DailyCreditsToday
+	hasUsed := account.DailyCreditsToday != nil
+	used := 0.0
+	if hasUsed {
+		used = *account.DailyCreditsToday
+	}
 	reserve := account.ReserveCredits
 	freeModel := model != "" && account.modelIsFreeLocked(model)
 	account.mu.RUnlock()
-	if credits != nil {
+	if hasCredits {
 		effectiveReserve := 0
 		if !freeModel && reserve > 0 {
 			effectiveReserve = reserve
 		}
-		if credits.Remain-cost < float64(effectiveReserve) {
-			if effectiveReserve > 0 && credits.Remain >= cost {
-				return false, fmt.Sprintf("缓存余额 %g - 本次预估 %g 会低于保留线 %g", credits.Remain, cost, float64(effectiveReserve))
+		if remain-cost < float64(effectiveReserve) {
+			if effectiveReserve > 0 && remain >= cost {
+				return false, fmt.Sprintf("缓存余额 %g - 本次预估 %g 会低于保留线 %g", remain, cost, float64(effectiveReserve))
 			}
-			return false, fmt.Sprintf("缓存余额 %g 积分 < 本次预估 %g", credits.Remain, cost)
+			return false, fmt.Sprintf("缓存余额 %g 积分 < 本次预估 %g", remain, cost)
 		}
 	}
-	if limit > 0 && used != nil {
-		headroom := float64(limit) - *used
+	if limit > 0 && hasUsed {
+		headroom := float64(limit) - used
 		if headroom < cost {
 			return false, fmt.Sprintf("今日额度剩 %g 积分 < 本次预估 %g", headroom, cost)
 		}

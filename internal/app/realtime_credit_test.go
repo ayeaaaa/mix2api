@@ -264,3 +264,75 @@ func TestRecordUsageRealtimeCreditDeductRaccoonRealm(t *testing.T) {
 		t.Fatalf("raccoon row fields = %+v", row)
 	}
 }
+
+func newRealtimeCreditTestPlatform(t *testing.T, list ...providers.Provider) *Platform {
+	t.Helper()
+	root := t.TempDir()
+	accountsDir := filepath.Join(root, "accounts")
+	if err := os.MkdirAll(accountsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := config.New(filepath.Join(accountsDir, "settings.json"))
+	registry := providers.NewRegistry()
+	for _, provider := range list {
+		if err := registry.Register(provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usagePaths, err := usage.ResolvePaths(accountsDir, filepath.Join(root, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := usagePaths.EnsureDir(); err != nil {
+		t.Fatal(err)
+	}
+	return &Platform{
+		Store:         store,
+		Registry:      registry,
+		Providers:     append([]providers.Provider(nil), list...),
+		UsageRecorder: &usage.Recorder{Store: usage.New(usagePaths)},
+	}
+}
+
+func TestRecordUsageRealtimeCreditDeductCrossExitFallback(t *testing.T) {
+	intl := &creditTestProvider{realm: "intl", uid: "intl-1", balance: 10}
+	cn := &creditTestProvider{realm: "cn", uid: "cn-1", balance: 20}
+	platform := newRealtimeCreditTestPlatform(t, intl, cn)
+	// A cross-exit fallback row may keep the original provider realm while the
+	// final account belongs to the fallback provider.
+	if err := platform.RecordUsage(context.Background(), usage.RecordInput{
+		Model: "deepseek-v4.1-flash", Realm: "intl", Account: "cn-1",
+		Kind: "chat", Outcome: "completed",
+		Usage: map[string]any{"credit": 2.5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if intl.calls != 0 || intl.balance != 10 {
+		t.Fatalf("original realm provider was charged: calls=%d balance=%v", intl.calls, intl.balance)
+	}
+	if cn.calls != 1 || cn.balance != 17.5 {
+		t.Fatalf("fallback provider credit = calls:%d balance:%v, want 1/17.5", cn.calls, cn.balance)
+	}
+	row := lastUsageRow(t, platform)
+	if row["credit_applied"] != true || row["credit_source"] != "upstream_response" {
+		t.Fatalf("fallback row fields = %+v", row)
+	}
+}
+
+func TestRecordUsageRealtimeCreditPrefersRealmConsumer(t *testing.T) {
+	intl := &creditTestProvider{realm: "intl", uid: "shared", balance: 10}
+	cn := &creditTestProvider{realm: "cn", uid: "shared", balance: 20}
+	platform := newRealtimeCreditTestPlatform(t, intl, cn)
+	if err := platform.RecordUsage(context.Background(), usage.RecordInput{
+		Model: "m", Realm: "intl", Account: "shared", Kind: "chat", Outcome: "completed",
+		Usage: map[string]any{"credit": 1.5},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if intl.calls != 1 || intl.balance != 8.5 {
+		t.Fatalf("realm provider = calls:%d balance:%v, want 1/8.5", intl.calls, intl.balance)
+	}
+	if cn.calls != 0 || cn.balance != 20 {
+		t.Fatalf("second consumer was charged: calls=%d balance=%v", cn.calls, cn.balance)
+	}
+}

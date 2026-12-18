@@ -240,7 +240,8 @@ func (s *retryingChatStream) nextStream() ([]byte, error) {
 		}
 		frame, err := current.Next()
 		if err == nil {
-			if len(frame) > 0 && !s.hasContentEmitted() && chatFrameHasContent(frame) {
+			if len(frame) > 0 && !s.hasContentEmitted() &&
+				(chatFrameHasContent(frame) || chatFrameIsDone(frame)) {
 				s.markContentEmitted()
 			}
 			return frame, nil
@@ -275,6 +276,7 @@ func (s *retryingChatStream) nextNonStream() ([]byte, error) {
 }
 
 func (s *retryingChatStream) fillNonStream() error {
+	sawDone := false
 	for {
 		current := s.currentStream()
 		if current == nil {
@@ -287,6 +289,9 @@ func (s *retryingChatStream) fillNonStream() error {
 				s.mu.Lock()
 				s.buffered = append(s.buffered, frame)
 				s.mu.Unlock()
+				if chatFrameIsDone(frame) {
+					sawDone = true
+				}
 			}
 			continue
 		}
@@ -295,11 +300,20 @@ func (s *retryingChatStream) fillNonStream() error {
 			return nil
 		}
 		if isChatBodyTimeoutError(err) {
+			if sawDone {
+				// The response already reached [DONE]. A stall in trailing
+				// post-DONE frames must not retry or discard the completed
+				// response; stop reading and hand back what was buffered.
+				s.closeCurrent()
+				s.markNonStreamLoaded()
+				return nil
+			}
 			if next, account, ok := s.retryAfterTimeout(); ok {
 				s.mu.Lock()
 				s.buffered = nil
 				s.bufferIndex = 0
 				s.mu.Unlock()
+				sawDone = false
 				s.setCurrent(next, account)
 				continue
 			}
@@ -312,7 +326,6 @@ func (s *retryingChatStream) retryAfterTimeout() (*chatStream, *Account, bool) {
 	s.mu.Lock()
 	stage := s.stage
 	currentAccount := s.currentAccount
-	s.autoRetry = true
 	s.mu.Unlock()
 
 	if stage == 0 {
@@ -322,6 +335,7 @@ func (s *retryingChatStream) retryAfterTimeout() (*chatStream, *Account, bool) {
 		s.closeCurrent()
 		if currentAccount != nil {
 			if next, err := s.state.openSameAccount(s.state.ctx, currentAccount); err == nil && next != nil {
+				s.markAutoRetry()
 				return next, currentAccount, true
 			}
 		}
@@ -333,10 +347,17 @@ func (s *retryingChatStream) retryAfterTimeout() (*chatStream, *Account, bool) {
 		s.mu.Unlock()
 		s.closeCurrent()
 		if next, account, err := s.state.openOtherAccount(s.state.ctx, currentAccount); err == nil && next != nil {
+			s.markAutoRetry()
 			return next, account, true
 		}
 	}
 	return nil, nil, false
+}
+
+func (s *retryingChatStream) markAutoRetry() {
+	s.mu.Lock()
+	s.autoRetry = true
+	s.mu.Unlock()
 }
 
 func (s *retryingChatStream) closeCurrent() {
@@ -443,6 +464,10 @@ func (s *retryingChatStream) UsageSnapshot() providers.UsageSnapshot {
 	return snapshot
 }
 
+func chatFrameIsDone(frame []byte) bool {
+	return strings.TrimSpace(streamSSEData(frame)) == "[DONE]"
+}
+
 func chatFrameHasContent(frame []byte) bool {
 	data := strings.TrimSpace(streamSSEData(frame))
 	if data == "" || data == "[DONE]" {
@@ -467,22 +492,48 @@ func chatFrameHasContent(frame []byte) bool {
 		if delta == nil {
 			delta, _ = choice["message"].(map[string]any)
 		}
-		if delta != nil {
-			if content, ok := delta["content"].(string); ok && content != "" {
-				return true
-			}
-			if calls, ok := delta["tool_calls"].([]any); ok && len(calls) > 0 {
-				return true
-			}
-			if functionCall, ok := delta["function_call"].(map[string]any); ok && len(functionCall) > 0 {
-				return true
-			}
+		if delta != nil && chatDeltaHasVisibleContent(delta) {
+			return true
 		}
 		if text, ok := choice["text"].(string); ok && text != "" {
 			return true
 		}
 	}
 	return false
+}
+
+// chatDeltaHasVisibleContent covers every delta field a client can observe.
+// Reasoning/refusal/audio frames are already output, so a timeout after one
+// must not trigger a retry that duplicates them.
+func chatDeltaHasVisibleContent(delta map[string]any) bool {
+	if delta == nil {
+		return false
+	}
+	for _, key := range []string{"content", "reasoning_content", "reasoning", "refusal", "audio"} {
+		if chatDeltaValueHasContent(delta[key]) {
+			return true
+		}
+	}
+	if calls, ok := delta["tool_calls"].([]any); ok && len(calls) > 0 {
+		return true
+	}
+	if functionCall, ok := delta["function_call"].(map[string]any); ok && len(functionCall) > 0 {
+		return true
+	}
+	return false
+}
+
+func chatDeltaValueHasContent(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return typed != ""
+	case []any:
+		return len(typed) > 0
+	case map[string]any:
+		return len(typed) > 0
+	default:
+		return false
+	}
 }
 
 var (

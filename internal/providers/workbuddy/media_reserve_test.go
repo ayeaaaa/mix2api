@@ -2,6 +2,7 @@ package workbuddy
 
 import (
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -90,4 +91,35 @@ func TestMediaBudgetDailyLimitStillCheckedAfterReserve(t *testing.T) {
 	if ok || !strings.Contains(reason, "今日额度") {
 		t.Fatalf("daily limit result = %v reason=%q", ok, reason)
 	}
+}
+
+func TestMediaBudgetConcurrentConsumeIsRaceFree(t *testing.T) {
+	account := mediaBudgetTestAccount(mediaBudgetTestFloat(10000), 100, 5000, mediaBudgetTestFloat(1))
+	provider := &Provider{}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			account.ConsumeCredit(0.5)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			_, _ = provider.mediaBudgetOK(account, "kling-video", 10)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			account.mu.Lock()
+			value := float64(i % 100)
+			account.DailyCreditsToday = &value
+			account.DailyCreditLimit = 5000
+			account.ReserveCredits = 100
+			account.mu.Unlock()
+		}
+	}()
+	wg.Wait()
 }

@@ -188,8 +188,10 @@ func applySnapshot(observation *ProtocolObservation, snapshot providers.UsageSna
 	if policy := strings.TrimSpace(snapshot.CostPolicy); policy != "" {
 		observation.CostPolicy = policy
 	}
-	if observation.Realm == "" {
-		observation.Realm = snapshot.Realm
+	// The final attempt owns the attribution: cross-exit fallback can report a
+	// different realm/account than the provider the request entered through.
+	if realm := strings.TrimSpace(snapshot.Realm); realm != "" {
+		observation.Realm = realm
 	}
 	if observation.Account == "" {
 		observation.Account = snapshot.Account

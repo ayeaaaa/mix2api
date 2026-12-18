@@ -101,3 +101,14 @@ func TestApplyTrackerFillsRequestedModelWhenEmpty(t *testing.T) {
 		t.Fatalf("RequestedModel = %q, want shared", observation.RequestedModel)
 	}
 }
+
+func TestApplyTrackerFinalRealmOverridesFallbackOrigin(t *testing.T) {
+	stream := newUsageTracker(withAttribution(&hookTestStream{snapshot: providers.UsageSnapshot{
+		Realm: "cn", Account: "cn-a",
+	}}, "intl"), time.Now())
+	observation := ProtocolObservation{Model: "m", Realm: "intl"}
+	applyTracker(&observation, stream)
+	if observation.Realm != "cn" || observation.Account != "cn-a" {
+		t.Fatalf("observation = realm:%q account:%q, want cn/cn-a", observation.Realm, observation.Account)
+	}
+}

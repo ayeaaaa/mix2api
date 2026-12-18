@@ -3917,7 +3917,24 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '阈值必须是数字': 'Thresholds must be numbers',
     '请求数和窗口必须是整数': 'Requests and window must be integers',
     '去重时间必须是整数分钟': 'Dedupe time must be whole minutes',
-    '端口必须是整数': 'Port must be an integer'
+    '端口必须是整数': 'Port must be an integer',
+    '上游正文响应超时': 'Upstream response-body timeout',
+    '流式请求：首包后相邻数据之间的最大空闲；非流式请求：拿到响应头后等待正文读完的总上限（秒）。超时后先同账号、同模型重试一次，仍超时再换账号、同模型重试。默认 300。': 'Streaming: the maximum idle gap between adjacent data chunks after the first chunk; non-streaming: the total limit for finishing the body after response headers (seconds). On timeout, retry once on the same account and model, then once on another account with the same model. Default 300.',
+    '覆盖优先级：模型×思考强度 > 模型 > 思考强度 > 全局。留空表示跟随上一级。': 'Override priority: model x effort > model > effort > global. Leave blank to inherit the next level.',
+    '按思考强度（秒，留空跟随全局）': 'By reasoning effort (seconds, blank follows global)',
+    '按模型（每行 model=秒）': 'By model (one model=seconds per line)',
+    '模型×思考强度（每行 model|effort=秒）': 'Model x effort (one model|effort=seconds per line)',
+    '上游中断自动重试': 'Auto-retried after upstream interruption',
+    '上游中断（正文超时，无正文），网关已自动同模型重试': 'Upstream interrupted (body timeout before any content); the gateway automatically retried the same model',
+    '请输入 1–86400 的整数秒': 'Enter a whole number of seconds from 1 to 86400',
+    '格式应为 key=秒：': 'Format must be key=seconds: ',
+    '缺少键名：': 'Missing key name: ',
+    '秒数应为 1–86400 的整数：': 'Seconds must be an integer from 1 to 86400: ',
+    '交叉项格式应为 model|effort=秒：': 'Cross entry must be model|effort=seconds: ',
+    '思考强度 ': 'Reasoning effort ',
+    ' 的秒数应为 1–86400 的整数': ' seconds must be an integer from 1 to 86400',
+    '已保存：上游正文响应超时 ': 'Saved: upstream response-body timeout ',
+    '已保存：上游响应头超时 ': 'Saved: upstream response-header timeout '
   };
   var HANT_PHRASES = {
     "思考档位": "思考檔位",
@@ -4749,7 +4766,24 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "保存失败: 延时范围 0-300/0-600 且最小<=最大，整点错峰为 0-59 整数": "儲存失敗: 延時範圍 0-300/0-600 且最小<=最大，整點錯峰為 0-59 整數",
     "签到平滑设置已保存": "簽到平滑設定已儲存",
     "原始明细（usage.jsonl）可按天数与行数自动裁剪：裁剪前按小时聚合归档到 usage.jsonl.pruned.gz，rollup 聚合桶保留不动；后台每 6 小时检查一次。": "原始明細（usage.jsonl）可按天數與行數自動裁剪：裁剪前按小時聚合歸檔到 usage.jsonl.pruned.gz，rollup 聚合桶保留不動；後台每 6 小時檢查一次。",
-    "最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。": "最近請求上限只限制最近請求的分頁大小，0 = 不限；保留天數和保留行數填 0 = 不按該規則裁剪。預設最近請求上限 1000 條、不裁剪明細。"
+    "最近请求上限只限制最近请求的分页大小，0 = 不限；保留天数和保留行数填 0 = 不按该规则裁剪。默认最近请求上限 1000 条、不裁剪明细。": "最近請求上限只限制最近請求的分頁大小，0 = 不限；保留天數和保留行數填 0 = 不按該規則裁剪。預設最近請求上限 1000 條、不裁剪明細。",
+    "上游正文响应超时": "上游正文回應逾時",
+    "流式请求：首包后相邻数据之间的最大空闲；非流式请求：拿到响应头后等待正文读完的总上限（秒）。超时后先同账号、同模型重试一次，仍超时再换账号、同模型重试。默认 300。": "流式請求：首包後相鄰資料之間的最大空閒；非流式請求：拿到回應標頭後等待正文讀完的總上限（秒）。逾時後先同帳號、同模型重試一次，仍逾時再換帳號、同模型重試。預設 300。",
+    "覆盖优先级：模型×思考强度 > 模型 > 思考强度 > 全局。留空表示跟随上一级。": "覆蓋優先順序：模型×思考強度 > 模型 > 思考強度 > 全域。留空表示跟隨上一級。",
+    "按思考强度（秒，留空跟随全局）": "按思考強度（秒，留空跟隨全域）",
+    "按模型（每行 model=秒）": "按模型（每行 model=秒）",
+    "模型×思考强度（每行 model|effort=秒）": "模型×思考強度（每行 model|effort=秒）",
+    "上游中断自动重试": "上游中斷自動重試",
+    "上游中断（正文超时，无正文），网关已自动同模型重试": "上游中斷（正文逾時，無正文），閘道已自動同模型重試",
+    "请输入 1–86400 的整数秒": "請輸入 1–86400 的整數秒",
+    "格式应为 key=秒：": "格式應為 key=秒：",
+    "缺少键名：": "缺少鍵名：",
+    "秒数应为 1–86400 的整数：": "秒數應為 1–86400 的整數：",
+    "交叉项格式应为 model|effort=秒：": "交叉項格式應為 model|effort=秒：",
+    "思考强度 ": "思考強度 ",
+    " 的秒数应为 1–86400 的整数": " 的秒數應為 1–86400 的整數",
+    "已保存：上游正文响应超时 ": "已儲存：上游正文回應逾時 ",
+    "已保存：上游响应头超时 ": "已儲存：上游回應標頭逾時 "
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -5021,7 +5055,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     }],
     [/^裁剪失败: ?(.*)$/, function(m, reason){ return 'Prune failed' + (reason ? ': ' + translate(reason) : ''); }],
     [/^未裁剪：(.+)$/, function(m, reason){ return 'Not pruned: ' + translate(reason); }],
-    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return 'Prune complete: removed ' + pruned + ' rows, kept ' + kept + ' rows'; }]
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return 'Prune complete: removed ' + pruned + ' rows, kept ' + kept + ' rows'; }],
+    [/^\(默认 (\d+) 秒\)$/, function(m, n){ return '(default ' + n + 's)'; }],
+    [/^\((\d+) 秒\)$/, function(m, n){ return '(' + n + 's)'; }]
   ];
   var HANT_RULES = [
     [/^上限：(\d+) 条\/页（在设置中调整）$/, function(m, n){ return '上限：' + n + ' 條/頁（在設定中調整）'; }],
@@ -5037,7 +5073,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     }],
     [/^裁剪失败: ?(.*)$/, function(m, reason){ return '裁剪失敗' + (reason ? ': ' + translateHant(reason) : ''); }],
     [/^未裁剪：(.+)$/, function(m, reason){ return '未裁剪：' + translateHant(reason); }],
-    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return '裁剪完成：刪除 ' + pruned + ' 條，保留 ' + kept + ' 條'; }]
+    [/^裁剪完成：删除 (\d+) 条，保留 (\d+) 条$/, function(m, pruned, kept){ return '裁剪完成：刪除 ' + pruned + ' 條，保留 ' + kept + ' 條'; }],
+    [/^\(默认 (\d+) 秒\)$/, function(m, n){ return '(預設 ' + n + ' 秒)'; }],
+    [/^\((\d+) 秒\)$/, function(m, n){ return '(' + n + ' 秒)'; }]
   ];
   var KEYS = Object.keys(DICT);
   KEYS.sort(function(a, b){ return b.length - a.length; });
@@ -21866,8 +21904,11 @@ function parseBodyTimeoutLines(text, cross){
     if(!Number.isInteger(val) || val < 1 || val > 86400){
       throw new Error('秒数应为 1–86400 的整数：' + raw);
     }
-    if(cross && key.indexOf('|') <= 0){
-      throw new Error('交叉项格式应为 model|effort=秒：' + raw);
+    if(cross){
+      const parts = key.split('|');
+      if(parts.length !== 2 || parts[0].trim() === '' || parts[1].trim() === ''){
+        throw new Error('交叉项格式应为 model|effort=秒：' + raw);
+      }
     }
     out[key] = val;
   });
@@ -27800,7 +27841,7 @@ if (typeof SORT_DENY_TABLES !== 'undefined' && SORT_DENY_TABLES && SORT_DENY_TAB
     stability: {
       title: '稳定性',
       desc: '探针、退避、超时、并发、粘滞键、前缀缓存和风控兼容项。',
-      items: ['风控连坐暂停（未支持）', '模型额度窗口探针', '出口级瞬时失败退避', '模型额度定时主动查询', '单请求体上限', '上游响应头超时', '账号级并发上限', '更稳的会话粘滞键', '前缀缓存调度']
+      items: ['风控连坐暂停（未支持）', '模型额度窗口探针', '出口级瞬时失败退避', '模型额度定时主动查询', '单请求体上限', '上游响应头超时', '上游正文响应超时', '账号级并发上限', '更稳的会话粘滞键', '前缀缓存调度']
     },
     system: {
       title: '系统',

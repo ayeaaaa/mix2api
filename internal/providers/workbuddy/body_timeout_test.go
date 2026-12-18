@@ -135,6 +135,10 @@ func TestBodyTimeoutConfigResolutionAndValidation(t *testing.T) {
 					"body_timeout_seconds":   true,
 					"body_timeout_by_effort": map[string]any{"high": 0, "low": 30, "bad": true, "": 40},
 					"body_timeout_by_model":  map[string]any{"m": 86401, "n": 20.5},
+					"body_timeout_by_model_effort": map[string]any{
+						"m|high": 45, "m": 60, "m|": 60, "|high": 60,
+						"m|high|max": 60, "m||high": 60, " | ": 60, "m|low": 0,
+					},
 				},
 			},
 		})
@@ -147,6 +151,9 @@ func TestBodyTimeoutConfigResolutionAndValidation(t *testing.T) {
 		}
 		if len(cfg.BodyTimeoutByModel) != 0 {
 			t.Fatalf("cleaned model map = %#v", cfg.BodyTimeoutByModel)
+		}
+		if len(cfg.BodyTimeoutByModelEffort) != 1 || cfg.BodyTimeoutByModelEffort["m|high"] != 45 {
+			t.Fatalf("cleaned model|effort map = %#v", cfg.BodyTimeoutByModelEffort)
 		}
 	})
 
@@ -189,6 +196,13 @@ func TestBodyTimeoutConfigResolutionAndValidation(t *testing.T) {
 				if _, err := SaveConfig(store, realmIntl, map[string]any{key: value}); err == nil {
 					t.Fatalf("%s=%#v was accepted", key, value)
 				}
+			}
+		}
+		for _, key := range []string{"m", "|high", "m|", " | ", "m|high|max", "m||high"} {
+			if _, err := SaveConfig(store, realmIntl, map[string]any{
+				"body_timeout_by_model_effort": map[string]any{key: 60},
+			}); err == nil {
+				t.Fatalf("body_timeout_by_model_effort key %q was accepted", key)
 			}
 		}
 		// An empty map replaces the stored table instead of deep-merging.
@@ -620,5 +634,201 @@ func TestBodyTimeoutStreamingResolvedOverrideValue(t *testing.T) {
 	}
 	if usage := chatStreamUsage(t, stream); !usage.AutoRetry {
 		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+func TestChatFrameHasContentClientVisibleDeltaFields(t *testing.T) {
+	cases := []struct {
+		name  string
+		delta string
+		want  bool
+	}{
+		{"content", `{"content":"hi"}`, true},
+		{"reasoning_content", `{"reasoning_content":"think"}`, true},
+		{"reasoning", `{"reasoning":"think"}`, true},
+		{"refusal", `{"refusal":"no"}`, true},
+		{"audio", `{"audio":{"data":"AAAA"}}`, true},
+		{"tool_calls", `{"tool_calls":[{"index":0,"id":"c1"}]}`, true},
+		{"function_call", `{"function_call":{"name":"f","arguments":"{}"}}`, true},
+		{"role only", `{"role":"assistant"}`, false},
+		{"empty content", `{"content":""}`, false},
+		{"empty reasoning", `{"reasoning_content":"","reasoning":"","refusal":""}`, false},
+		{"empty audio", `{"audio":{}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := []byte(`data: {"id":"up","choices":[{"index":0,"delta":` + tc.delta + `}]}` + "\n\n")
+			if got := chatFrameHasContent(frame); got != tc.want {
+				t.Fatalf("chatFrameHasContent(%s) = %v, want %v", tc.delta, got, tc.want)
+			}
+		})
+	}
+	if chatFrameHasContent([]byte("data: [DONE]\n\n")) {
+		t.Fatal("[DONE] counted as content")
+	}
+	if chatFrameHasContent([]byte(`data: {"error":{"message":"boom"}}` + "\n\n")) {
+		t.Fatal("error frame counted as content")
+	}
+}
+
+func TestBodyTimeoutNoRetryAfterReasoningContent(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "acct-reasoning", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"upstream": map[string]any{"body_timeout_seconds": 1, "stream_timeout_seconds": 30},
+	})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		call := calls
+		mu.Unlock()
+		if call == 1 {
+			stallBodyTimeoutSSE(w, r, release,
+				ssePayload(`{"id":"up-1","object":"chat.completion.chunk","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"thinking"},"finish_reason":null}]}`))
+			return
+		}
+		writeBodyTimeoutSSE(w, "should not be requested")
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+	provider.chatBaseURL = server.URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		"stream":   true,
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	first, err := stream.Next()
+	if err != nil {
+		t.Fatalf("first Next: %v", err)
+	}
+	if !strings.Contains(string(first), "thinking") {
+		t.Fatalf("first frame = %q", first)
+	}
+	if _, err := stream.Next(); err == nil {
+		t.Fatal("timeout after reasoning unexpectedly succeeded")
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || !apiErr.Timeout {
+			t.Fatalf("error = %v, want timeout", err)
+		}
+	}
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("calls after reasoning content = %d, want 1 (no retry)", gotCalls)
+	}
+	if usage := chatStreamUsage(t, stream); usage.AutoRetry {
+		t.Fatalf("usage marked auto_retry without retry: %+v", usage)
+	}
+}
+
+func TestBodyTimeoutNoAutoRetryWhenRetryCannotOpen(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "acct-retry-fail", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"upstream": map[string]any{"body_timeout_seconds": 1, "stream_timeout_seconds": 30},
+	})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		call := calls
+		mu.Unlock()
+		if call == 1 {
+			stallBodyTimeoutSSE(w, r, release, ssePayload(chatChunk("", "")))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"bad request"}}`)
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+	provider.chatBaseURL = server.URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		"stream":   true,
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	if _, err := stream.Next(); err != nil {
+		t.Fatalf("first Next: %v", err)
+	}
+	if _, err := stream.Next(); err == nil {
+		t.Fatal("timeout with failed retry unexpectedly succeeded")
+	} else {
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || !apiErr.Timeout {
+			t.Fatalf("error = %v, want timeout", err)
+		}
+	}
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 2 {
+		t.Fatalf("calls = %d, want initial + one failed same-account retry", gotCalls)
+	}
+	if usage := chatStreamUsage(t, stream); usage.AutoRetry {
+		t.Fatalf("usage marked auto_retry when no retry stream opened: %+v", usage)
+	}
+}
+
+func TestBodyTimeoutNonStreamPostDoneStallKeepsCompletedResponse(t *testing.T) {
+	dir := t.TempDir()
+	writeChatAccount(t, dir, "acct-post-done", realmIntl, map[string]any{"product": productDesktop})
+	provider := setupChatProvider(t, realmIntl, dir, map[string]any{
+		"upstream": map[string]any{"body_timeout_seconds": 1, "stream_timeout_seconds": 30},
+	})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		call := calls
+		mu.Unlock()
+		if call == 1 {
+			stallBodyTimeoutSSE(w, r, release, ssePayload(chatChunk("Complete response", "stop"), "[DONE]"))
+			return
+		}
+		writeBodyTimeoutSSE(w, "should not be requested")
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+	provider.chatBaseURL = server.URL
+
+	stream, err := provider.OpenChat(context.Background(), chatRequest(t, "deepseek-v4.1-flash", map[string]any{
+		"model":    "deepseek-v4.1-flash",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if err != nil {
+		t.Fatalf("OpenChat: %v", err)
+	}
+	defer stream.Close()
+	frames := drainChatFrames(t, stream)
+	joined := strings.Join(frames, "")
+	if !strings.Contains(joined, "Complete response") || !strings.Contains(joined, "[DONE]") {
+		t.Fatalf("completed response discarded after post-DONE stall: %q", joined)
+	}
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("calls after post-DONE stall = %d, want 1 (no retry)", gotCalls)
+	}
+	if usage := chatStreamUsage(t, stream); usage.AutoRetry {
+		t.Fatalf("usage marked auto_retry after post-DONE stall: %+v", usage)
 	}
 }
