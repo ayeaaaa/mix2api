@@ -46,6 +46,13 @@ type RecordInput struct {
 	NMessages        int
 	AffinityPoolSize int
 	AffinityFallback bool
+
+	// CreditApplied records that the request's upstream credit was subtracted
+	// from the cached account balance by the realtime deduction hook.
+	// CreditSource names where the credit came from and is written only when
+	// CreditApplied is true.
+	CreditApplied bool
+	CreditSource  string
 }
 
 // Recorder writes the v1 usage row shape.
@@ -121,6 +128,14 @@ func (r *Recorder) Record(ctx context.Context, in RecordInput) error {
 	}
 	if in.Account != "" {
 		row["account"] = in.Account
+	}
+	if in.CreditApplied {
+		row["credit_applied"] = true
+		source := strings.TrimSpace(in.CreditSource)
+		if source == "" {
+			source = "upstream_response"
+		}
+		row["credit_source"] = source
 	}
 	realm := in.Realm
 	if realm == "" && r.Store != nil {

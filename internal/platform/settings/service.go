@@ -212,6 +212,7 @@ func (s *Service) baseView(data map[string]any) map[string]any {
 		"checkin_delay_max":                checkinDelayRange(data).Max,
 		"checkin_jitter_minutes":           checkinpacing.JitterMinutesFromSettings(data),
 		"credits_refresh_hours":            creditsRefreshHours(data),
+		"realtime_credit_deduct":           boolDefaultTrue(data["realtime_credit_deduct"]),
 		"section_max_height":               sectionMaxHeight(data),
 		"site_title":                       siteTitleValue(data["site_title"]),
 		"site_icon":                        siteIconValue(data["site_icon"]),
@@ -633,7 +634,7 @@ func (s *Service) Save(ctx context.Context, patch map[string]any) (map[string]an
 
 	boolFields := []string{
 		"pricing_enabled", "pricing_variant_inherit", "codearts_pricing_estimate", "raccoon_pricing_estimate", "update_check_enabled",
-		"local_web_tools", "window_probe", "remaining_priority_enabled",
+		"local_web_tools", "window_probe", "remaining_priority_enabled", "realtime_credit_deduct",
 		"egress_backoff_enabled", "enable_anthropic_messages", "filter_models_by_key",
 		"reasoning_effort_map", "models_only_available", "free_model_credit_fallback",
 		"accounts_collapsed", "accounts_separate_tab", "key_before_hidden",

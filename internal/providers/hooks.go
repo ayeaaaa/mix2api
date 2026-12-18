@@ -66,6 +66,13 @@ type UsageSnapshotReporter interface {
 	UsageSnapshot() UsageSnapshot
 }
 
+// CreditConsumer is implemented by providers that can subtract a finished
+// request's upstream-reported credit from one account's cached balance. It is
+// optional: CodeArts keeps its cumulative-diff path and does not implement it.
+type CreditConsumer interface {
+	ConsumeAccountCredit(uid string, amount float64) bool
+}
+
 // GatewayHint is implemented by provider errors that can add v1's optional
 // `error.gateway_hint` explanation beside the upstream message. An empty hint
 // means "nothing to add"; the API never invents one for an unknown failure.

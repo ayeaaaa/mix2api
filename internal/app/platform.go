@@ -352,7 +352,52 @@ func (p *Platform) RecordUsage(ctx context.Context, in usage.RecordInput) error 
 	if p == nil || p.UsageRecorder == nil {
 		return nil
 	}
+	p.applyRealtimeCredit(&in)
 	return p.UsageRecorder.Record(ctx, in)
+}
+
+// applyRealtimeCredit is the single platform hook for upstream-reported credit
+// deduction. It only applies to completed chat rows for providers that expose
+// providers.CreditConsumer; media rows keep their existing provider deduction.
+func (p *Platform) applyRealtimeCredit(in *usage.RecordInput) {
+	if p == nil || in == nil || in.CreditApplied {
+		return
+	}
+	if !settingsBool(p.Store, "realtime_credit_deduct", true) {
+		return
+	}
+	provider := p.providerForRealm(in.Realm)
+	if provider == nil {
+		return
+	}
+	consumer, ok := provider.(providers.CreditConsumer)
+	if !ok {
+		return
+	}
+	usage.ApplyCreditToAccount(in, func(amount float64) bool {
+		return consumer.ConsumeAccountCredit(in.Account, amount)
+	}, true)
+}
+
+func (p *Platform) providerForRealm(realm string) providers.Provider {
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		return nil
+	}
+	if p.Registry != nil {
+		if provider, ok := p.Registry.Get(realm); ok {
+			return provider
+		}
+	}
+	for _, provider := range p.Providers {
+		if provider == nil {
+			continue
+		}
+		if strings.TrimSpace(provider.Realm()) == realm {
+			return provider
+		}
+	}
+	return nil
 }
 
 // HTTPServices projects the platform into the narrow API composition view.

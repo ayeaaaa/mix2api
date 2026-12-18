@@ -28,6 +28,7 @@ const SUITES = [
   '_test_codearts_intl_settings.js',
   '_test_key_model_catalog.js',
   '_test_expiring_credits.js',
+  '_test_realtime_credit_deduct.js',
   '_test_analytics_realm_scope.js',
   '_test_analytics_matrix_models.js',
   '_test_settings_load.js',

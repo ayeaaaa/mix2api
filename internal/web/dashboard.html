@@ -3332,6 +3332,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     '积分数据刷新间隔（小时）': 'Credit refresh interval (hours)',
     '已保存积分数据刷新间隔': 'Credit refresh interval saved',
     '积分数据刷新间隔请填 0 或正整数（0 = 关闭后台刷新）': 'Credit refresh interval must be 0 or a positive integer (0 turns the background refresh off)',
+    '实时积分扣减': 'Real-time credit deduction',
+    '已保存实时积分扣减设置': 'Real-time credit deduction setting saved',
+    '按上游响应的 credit 立即扣减本地缓存的账号余额，无需等待积分刷新；关闭后不再实时扣减，只由后台刷新校准。默认开启。': 'Immediately deduct the credit reported in the upstream response from the cached account balance instead of waiting for a credit refresh. When disabled, no realtime deduction happens and the background refresh remains the calibration source. On by default.',
     '积分获取历史': 'Credit grants',
     '积分获取历史已刷新': 'Credit grants refreshed',
     '积分获取历史加载失败: ': 'Loading the credit grants failed: ',
@@ -4430,6 +4433,9 @@ html[data-console-layout="on"] #classicTitle {display:none}
     "积分扣减历史已刷新": "積分扣減歷史已重新整理",
     "积分数据刷新间隔请填 0 或正整数（0 = 关闭后台刷新）": "積分資料重新整理間隔請填 0 或正整數（0 = 關閉後臺重新整理）",
     "积分数据刷新间隔（小时）": "積分資料重新整理間隔（小時）",
+    "实时积分扣减": "即時積分扣減",
+    "已保存实时积分扣减设置": "已儲存即時積分扣減設定",
+    "按上游响应的 credit 立即扣减本地缓存的账号余额，无需等待积分刷新；关闭后不再实时扣减，只由后台刷新校准。默认开启。": "依上游回應的 credit 立即扣減本地快取的帳號餘額，無需等待積分重新整理；關閉後不再即時扣減，只由後臺重新整理校準。預設開啟。",
     "窗口": "視窗",
     "立即保活刷新": "立即保活重新整理",
     "立即拉取最新日志": "立即拉取最新日誌",
@@ -7860,6 +7866,16 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
                   <input id="setCreditsRefreshHours" type="number" min="0" step="1" value="12"
                          style="width:90px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--fg);font:inherit">
                   <button class="sec" onclick="saveCreditsRefreshHours(this)">保存</button>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+                  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)">
+                    <input id="setRealtimeCreditDeduct" type="checkbox" style="width:16px;height:16px">
+                    实时积分扣减
+                  </label>
+                  <button class="sec" onclick="saveRealtimeCreditDeduct(this)">保存</button>
+                </div>
+                <div style="font-size:12px;color:var(--dim);margin-top:4px">
+                  按上游响应的 credit 立即扣减本地缓存的账号余额，无需等待积分刷新；关闭后不再实时扣减，只由后台刷新校准。默认开启。
                 </div>
               </td>
               <td data-label="全局默认"><input id="limitGlobalExpiringWindow" class="limit-input" type="number" min="0" step="1" value="7"></td>
@@ -19235,6 +19251,8 @@ async function loadSettings(showToast){
       if(creditsHoursInput && data.credits_refresh_hours !== undefined){
         creditsHoursInput.value = String(Number(data.credits_refresh_hours || 0));
       }
+      const realtimeCreditDeductInput = document.getElementById('setRealtimeCreditDeduct');
+      if(realtimeCreditDeductInput) realtimeCreditDeductInput.checked = data.realtime_credit_deduct !== false;
 
       const pricingOn = data.pricing_enabled !== false;
       const pricingEnabledInput = document.getElementById('setPricingEnabled');
@@ -19998,6 +20016,23 @@ async function saveCreditsRefreshHours(btn){
   try {
     await postJSON('/settings/save', {credits_refresh_hours: value});
     toast('已保存积分数据刷新间隔', 'ok');
+    loadSettings();
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+/* 实时积分扣减：把上游响应里的 credit 立刻从本地缓存余额里扣掉，减少刷新
+   积分带来的上游请求；关闭后只靠后台刷新校准。默认开启。 */
+async function saveRealtimeCreditDeduct(btn){
+  const el = document.getElementById('setRealtimeCreditDeduct');
+  const value = !!(el && el.checked);
+  if(btn) btn.disabled = true;
+  try {
+    await postJSON('/settings/save', {realtime_credit_deduct: value});
+    toast('已保存实时积分扣减设置', 'ok');
     loadSettings();
   } catch(e) {
     toast('保存失败: ' + e.message, 'bad');

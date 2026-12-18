@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -832,6 +833,68 @@ func (a *Account) availableCreditsLocked() (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// ConsumeCredit subtracts a finished request's actual cost from the cached
+// points balance. The next credit refresh overwrites the estimate. Values never
+// go negative or non-finite.
+func (a *Account) ConsumeCredit(amount float64) {
+	_ = a.consumeCredit(amount)
+}
+
+func (a *Account) consumeCredit(amount float64) bool {
+	if a == nil || math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Credits == nil {
+		return false
+	}
+	credits := a.Credits
+	changed := false
+	if value, ok := numericValue(credits.Remain); ok {
+		credits.Remain = clampCreditBalance(value - amount)
+		changed = true
+	}
+	if value, ok := numericValue(credits.Available); ok {
+		credits.Available = clampCreditBalance(value - amount)
+		changed = true
+	}
+	if value, ok := numericValue(credits.Used); ok {
+		credits.Used = clampCreditBalance(value + amount)
+		changed = true
+	} else if changed {
+		credits.Used = clampCreditBalance(amount)
+		changed = true
+	}
+	if value, ok := numericValue(credits.TodayUsed); ok {
+		credits.TodayUsed = clampCreditBalance(value + amount)
+	}
+	if value, ok := numericValue(credits.WeekUsed); ok {
+		credits.WeekUsed = clampCreditBalance(value + amount)
+	}
+	return changed
+}
+
+func clampCreditBalance(value float64) float64 {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return 0
+	}
+	return value
+}
+
+// ConsumeAccountCredit implements providers.CreditConsumer for Raccoon's cached
+// points balance. It returns false when the account or balance is unknown.
+func (p *Provider) ConsumeAccountCredit(uid string, amount float64) bool {
+	if p == nil || p.pool == nil {
+		return false
+	}
+	account := p.pool.Get(uid)
+	if account == nil {
+		return false
+	}
+	return account.consumeCredit(amount)
 }
 
 func normalizeModelID(model string) string {
