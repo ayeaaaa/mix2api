@@ -3,6 +3,81 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.17.0] - 2026-12-18
+
+### 中文
+
+#### 新增
+
+- 上游正文响应超时：新增 `upstream.body_timeout_seconds`（默认 300）及
+  `body_timeout_by_effort` / `body_timeout_by_model` /
+  `body_timeout_by_model_effort` 覆盖表，优先级为模型×思考强度 > 模型 >
+  思考强度 > 全局 > 300，支持 `-sg`/`-cn` 后缀与大小写不敏感匹配。流式请求
+  使用首包后相邻数据的空闲上限，非流式请求使用响应头后的正文总读取预算；未显式
+  配置时流式保持旧 `idle_timeout_seconds` 行为。
+- 正文超时两段重试：在正文、推理、工具调用、音频等可见输出出现前超时，先同账号
+  同模型重试一次，再换账号同模型重试一次；不触发 6004 模型降级、不冷却账号；
+  `[DONE]` 后不再重试或丢弃已完成响应；usage 行标记 `auto_retry`，面板显示
+  “上游中断自动重试”徽章。
+- WorkBuddy 媒体 reserve 硬下限：派发前按 `缓存余额 - 本次预估 >= reserve`
+  判断，正好落在保留线仍放行；reserve 为 0 或余额未知时不拦截，免费模型豁免，
+  日额度检查保持在后；修复读取余额快照时的数据竞争。
+- 实时积分扣减：新增 `realtime_credit_deduct`（默认开启）及面板开关。完成的
+  chat 请求携带正数且有限（≤5000）的 `credit` 时，立即扣减缓存账号余额，
+  usage 行写入 `credit_applied` / `credit_source`；支持 WorkBuddy（含跨出口
+  回退后的实际账号）与 Raccoon，媒体不重复扣减，CodeArts 保持累计差值；
+  Raccoon `ConsumeCredit` 更新余额并影响 reserve/选号；扣减入口幂等且异常不会
+  进入请求路径。
+- 面板补齐正文超时设置、实时积分扣减开关、自动重试徽章及英文/正體中文翻译。
+
+#### 修复
+
+- 修复正文超时重试对推理内容等可见输出的判定。
+- 修复跨出口回退后的实时积分扣减账号归属。
+- 修复 `mediaBudget` 余额快照读取的数据竞争。
+- 修复 `auto_retry` 标记时机、非流式 `[DONE]` 后重试行为和 i18n 覆盖。
+
+### English
+
+#### Added
+
+- Upstream response-body timeout: add `upstream.body_timeout_seconds` (default
+  300) plus `body_timeout_by_effort`, `body_timeout_by_model`, and
+  `body_timeout_by_model_effort` overrides with priority model|effort > model >
+  effort > global > 300, case-insensitive matching, and `-sg`/`-cn` suffix
+  handling. Streaming uses the idle gap between chunks after the first chunk;
+  non-streaming uses a total body-read budget after response headers; streaming
+  keeps the legacy `idle_timeout_seconds` behavior until explicitly configured.
+- Two-stage body-timeout retry: when a timeout occurs before any visible output
+  (content, reasoning, tool calls, audio, etc.), retry once on the same
+  account/model, then once on another account with the same model; no 6004 model
+  fallback and no account cooldown; no retry or discard after `[DONE]`; usage
+  rows carry `auto_retry` and the panel shows an auto-retry badge.
+- WorkBuddy media reserve hard floor: before dispatch require cached balance
+  minus estimated cost to be at least the reserve, while landing exactly on the
+  reserve is allowed; reserve 0 or unknown balance is not blocked, free models
+  are exempt, and the daily limit check still follows; fixes a data race while
+  reading the cached balance snapshot.
+- Real-time credit deduction: add `realtime_credit_deduct` (default on) with a
+  panel toggle. Completed chat requests with a positive finite `credit`
+  (≤5000) immediately deduct the cached account balance, and usage rows write
+  `credit_applied` / `credit_source`; supports WorkBuddy (including the actual
+  account after cross-exit fallback) and Raccoon, skips media double-deduction,
+  and leaves CodeArts on cumulative differences; Raccoon `ConsumeCredit`
+  updates the balance used by reserve/selection; the hook is idempotent and
+  panic-safe so errors never enter the request path.
+- Panel adds body-timeout settings, the real-time credit toggle, the auto-retry
+  badge, and English/Traditional Chinese translations.
+
+#### Fixed
+
+- Fixed body-timeout retry detection for reasoning content and other visible
+  output.
+- Fixed real-time credit attribution after cross-exit fallback.
+- Fixed the `mediaBudget` data race when reading the balance snapshot.
+- Fixed `auto_retry` marker timing, non-stream post-`[DONE]` retry behavior,
+  and i18n coverage.
+
 ## [2.16.0] - 2026-12-17
 
 ### 中文
