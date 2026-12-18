@@ -541,3 +541,15 @@ passed with 14 assets and bilingual `[2.16.0]` notes. Local `58788` was left on
 `v2.15.0` (healthy, 51 accounts) and no deployment was performed. Published as
 `v2.16.0` at `22845dd`; evidence:
 `docs/smoke/2026-12-17-release-2.16.0.md`. No Windows SCM gate change.
+
+**v2.17.0 addendum:** upstream #103/#106/#158 parity adds response-body timeout
+configuration and two-stage retry, WorkBuddy media reserve hard floor, and
+real-time cached-credit deduction with `realtime_credit_deduct` (default on),
+usage `auto_retry` / `credit_applied` / `credit_source` markers, Raccoon
+`ConsumeCredit`, and panel controls/i18n. `make check`, `make race`, targeted
+tests, and a real-account free-model chat/settings smoke on the published
+binary passed; release workflow verify/container/publish passed with 14 assets
+and bilingual `[2.17.0]` notes. Local `58788` remains on `v2.16.0` (healthy,
+51 accounts) and no deployment was performed. Published as `v2.17.0` at
+`f645852`; evidence: `docs/smoke/2026-12-18-release-2.17.0.md`. No Windows SCM
+gate change.
