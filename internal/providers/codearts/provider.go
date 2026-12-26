@@ -84,8 +84,9 @@ type Provider struct {
 	// Nil uses FetchInfo against the live statistics endpoint.
 	creditSample func(context.Context, *Account, bool) (float64, bool)
 
-	jobsOnce   sync.Once
-	checkinJob *codeartsCheckinJob
+	jobsOnce     sync.Once
+	checkinJob   *codeartsCheckinJob
+	keepaliveJob *codeartsKeepaliveJob
 
 	// Check-in pacing seams and per-day/hour jitter cache.
 	pacingSleep   func(context.Context, time.Duration) error
@@ -357,15 +358,27 @@ func (p *Provider) Realm() string {
 }
 
 // Jobs returns the provider's background jobs. The daily check-in job follows
-// the shared WorkBuddy check-in slots and is gated by credits_auto_claim.
+// the shared WorkBuddy check-in slots and is gated by credits_auto_claim. The
+// 30-minute keepalive job runs for every CodeArts station so idle accounts do
+// not let their one-time refresh token expire between check-ins.
 func (p *Provider) Jobs() []scheduler.Job {
-	if p == nil || !p.Station().SupportsCheckin {
+	if p == nil {
 		return nil
 	}
 	p.jobsOnce.Do(func() {
-		p.checkinJob = &codeartsCheckinJob{provider: p}
+		p.keepaliveJob = &codeartsKeepaliveJob{provider: p}
+		if p.Station().SupportsCheckin {
+			p.checkinJob = &codeartsCheckinJob{provider: p}
+		}
 	})
-	return []scheduler.Job{p.checkinJob}
+	jobs := make([]scheduler.Job, 0, 2)
+	if p.checkinJob != nil {
+		jobs = append(jobs, p.checkinJob)
+	}
+	if p.keepaliveJob != nil {
+		jobs = append(jobs, p.keepaliveJob)
+	}
+	return jobs
 }
 
 // Health returns the small v1-compatible health block consumed by /health.

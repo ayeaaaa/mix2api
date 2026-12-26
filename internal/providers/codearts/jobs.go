@@ -14,12 +14,67 @@ import (
 	"github.com/ayeaaaa/mix2api-v2/internal/core/scheduler"
 )
 
-const codeartsCheckinJobName = "codearts-checkin"
+const (
+	codeartsCheckinJobName   = "codearts-checkin"
+	codeartsKeepaliveJobName = "codearts-keepalive"
+	// codeartsKeepaliveInterval matches v1's 30-minute CodeArts token sweep.
+	// Refresh tokens are one-time credentials with a bounded lifetime, so idle
+	// accounts must be rotated well before the next daily check-in.
+	codeartsKeepaliveInterval = 30 * time.Minute
+)
 
 // checkinJobSlots is the WorkBuddy-compatible fallback: the same 09:00/21:00
 // slots used by the domestic WorkBuddy check-in. The live setting is read from
 // the shared schedule.checkin key so both providers stay aligned.
 var checkinJobSlots = []int{9, 21}
+
+// codeartsKeepaliveJob periodically refreshes accounts whose access token is
+// expiring or expired. Unlike the check-in job it is not tied to a daily slot,
+// and it runs for both mainland and international CodeArts stations.
+type codeartsKeepaliveJob struct {
+	provider *Provider
+
+	mu      sync.Mutex
+	lastRun time.Time
+}
+
+var _ scheduler.Job = (*codeartsKeepaliveJob)(nil)
+
+func (j *codeartsKeepaliveJob) Name() string {
+	return codeartsKeepaliveJobName
+}
+
+func (j *codeartsKeepaliveJob) Run(ctx context.Context) error {
+	if j == nil || j.provider == nil {
+		return errors.New("codearts: keepalive job provider is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cfg, err := j.provider.applySettings()
+	if err != nil {
+		return err
+	}
+	if !cfg.Enabled {
+		return nil
+	}
+	now := j.provider.nowTime()
+	j.mu.Lock()
+	if !j.lastRun.IsZero() && now.Sub(j.lastRun) < codeartsKeepaliveInterval {
+		j.mu.Unlock()
+		return nil
+	}
+	j.lastRun = now
+	j.mu.Unlock()
+	if j.provider.tokenManager == nil {
+		return nil
+	}
+	_, err = j.provider.tokenManager.Keepalive(ctx)
+	return err
+}
 
 type codeartsCheckinJob struct {
 	provider *Provider

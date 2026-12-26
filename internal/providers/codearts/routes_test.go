@@ -231,8 +231,12 @@ func TestCodeArtsRoutesPanelMetadata(t *testing.T) {
 		t.Fatalf("Realm = %q", got)
 	}
 	jobs := f.p.Jobs()
-	if len(jobs) != 1 || jobs[0].Name() != codeartsCheckinJobName {
-		t.Fatalf("Jobs = %#v, want one %s job", jobs, codeartsCheckinJobName)
+	names := map[string]bool{}
+	for _, job := range jobs {
+		names[job.Name()] = true
+	}
+	if !names[codeartsCheckinJobName] || !names[codeartsKeepaliveJobName] {
+		t.Fatalf("Jobs = %#v, want %s and %s", jobs, codeartsCheckinJobName, codeartsKeepaliveJobName)
 	}
 	if _, ok := any(f.p).(providers.Provider); !ok {
 		t.Fatal("Provider does not implement providers.Provider")

@@ -614,6 +614,8 @@ func isTerminalRefreshError(err error) bool {
 		"expiredrefreshtoken",
 		"expired_refresh_token",
 		"expired refresh token",
+		"refresh code has expired",
+		"invalid refresh token",
 		"invaliddpopheader",
 		"invalid dpop",
 		"invalid client id",

@@ -978,6 +978,7 @@ func TestTokenEnsureTerminalFailuresDisableNonManual(t *testing.T) {
 		{"403", http.StatusForbidden, `{"error":"forbidden","error_msg":"refresh-u1-old"}`},
 		{"400 invalid_grant", http.StatusBadRequest, `{"error":"invalid_grant","error_msg":"refresh-u1-old has been used"}`},
 		{"400 expired refresh token", http.StatusBadRequest, `{"error":"expiredRefreshToken","error_msg":"refresh-u1-old"}`},
+		{"400 refresh code has expired", http.StatusBadRequest, `{"error":"invalid refresh token","error_msg":"refresh code has expired"}`},
 		{"400 invalid DPoP header", http.StatusBadRequest, `{"error":"invalidDPoPHeader","error_msg":"refresh-u1-old"}`},
 	}
 
