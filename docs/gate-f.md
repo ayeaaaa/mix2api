@@ -553,3 +553,16 @@ and bilingual `[2.17.0]` notes. Local `58788` remains on `v2.16.0` (healthy,
 51 accounts) and no deployment was performed. Published as `v2.17.0` at
 `f645852`; evidence: `docs/smoke/2026-12-18-release-2.17.0.md`. No Windows SCM
 gate change.
+
+**v2.17.1 addendum:** restores the scheduled `codearts-keepalive` job for
+mainland and international CodeArts stations (first run then every 30 minutes,
+enabled-gated, skipping disabled/manual/removed accounts) and classifies
+`refresh code has expired` / `invalid refresh token` as terminal credential
+errors that disable the account and require re-login. `make check`, `make
+race`, and CodeArts keepalive/terminal-error tests pass; release workflow
+verify/container/publish passed with 14 assets and bilingual `[2.17.1]` notes.
+Published binary `/health` smoke returned `2.17.1` with 51 accounts; no live
+CodeArts refresh sweep was run because it requires a valid refresh token.
+Local `58788` remains on `v2.17.0` (healthy, 51 accounts) and no deployment was
+performed. Published as `v2.17.1` at `9cc0adf`; evidence:
+`docs/smoke/2026-12-26-release-2.17.1.md`. No Windows SCM gate change.
