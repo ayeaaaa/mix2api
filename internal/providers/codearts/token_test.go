@@ -3,8 +3,10 @@ package codearts
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1318,6 +1320,49 @@ func TestTokenKeepaliveSkipsDisabledAndCollectsErrors(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "refresh-u5-old") {
 		t.Fatalf("Keepalive error leaked a refresh token: %v", err)
+	}
+}
+
+func shortLivedRefreshJWT(exp time.Time) string {
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, exp.Unix())))
+	return header + "." + payload + ".sig"
+}
+
+func TestTokenKeepaliveRefreshesBeforeShortRefreshTokenExpiry(t *testing.T) {
+	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	fake, _ := newTokenRefreshFake(t)
+	manager := newTokenTestManager(t, now)
+
+	// Access token is still valid for two hours, but the refresh token JWT
+	// itself expires in 20 minutes (observed on Huawei: refresh codes can be
+	// much shorter-lived than the access token).
+	short := tokenTestAuth("u1", now.Add(2*time.Hour))
+	short.RefreshToken = shortLivedRefreshJWT(now.Add(20 * time.Minute))
+	long := tokenTestAuth("u2", now.Add(2*time.Hour))
+	long.RefreshToken = shortLivedRefreshJWT(now.Add(24 * time.Hour))
+	pool, _ := tokenTestPool(t, short, long)
+	manager.pool = pool
+
+	fake.payload = func(form url.Values) map[string]any {
+		return tokenTestPayload("u1", "refresh-u1-new", now.Add(2*time.Hour))
+	}
+	refreshed, err := manager.Keepalive(context.Background())
+	if err != nil {
+		t.Fatalf("Keepalive: %v", err)
+	}
+	if refreshed != 1 {
+		t.Fatalf("refreshed = %d, want 1", refreshed)
+	}
+	calls, forms, _, _, _ := fake.snapshot()
+	if calls != 1 || forms[0].Get("refresh_token") != short.RefreshToken {
+		t.Fatalf("calls = %d, form refresh = %q", calls, forms[0].Get("refresh_token"))
+	}
+	if pool.Get("u1").Auth.RefreshToken != "refresh-u1-new" {
+		t.Fatalf("u1 refresh token not rotated: %q", pool.Get("u1").Auth.RefreshToken)
+	}
+	if pool.Get("u2").Auth.RefreshToken != long.RefreshToken {
+		t.Fatalf("long-lived refresh token was rotated unexpectedly")
 	}
 }
 

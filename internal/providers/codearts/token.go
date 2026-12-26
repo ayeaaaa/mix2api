@@ -3,6 +3,7 @@ package codearts
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,12 @@ const (
 	// refreshSkew is v1's REFRESH_SKEW: an access token is refreshed this long
 	// before it expires.
 	refreshSkew = 30 * time.Minute
+
+	// refreshTokenSkew is how long before the refresh token's own exp claim
+	// Keepalive rotates it. Huawei refresh codes can expire much sooner than
+	// the access token (observed: ~52 minutes vs 2 hours), so watching only
+	// the access-token expiry is too late.
+	refreshTokenSkew = 60 * time.Minute
 
 	// defaultTokenRefreshTimeout bounds one refresh when the caller does not
 	// provide one. Production wires cfg.TimeoutSeconds through the Provider.
@@ -137,6 +144,14 @@ func NewTokenManager(client *transport.Client, opts TokenManagerOptions) *TokenM
 // Concurrent calls for one account share one request and recheck the expiry
 // after winning the single-flight slot.
 func (m *TokenManager) Ensure(ctx context.Context, a *Account) error {
+	return m.ensure(ctx, a, false)
+}
+
+// ensure is Ensure with an optional force flag for Keepalive. Keepalive also
+// rotates accounts whose access token is still valid but whose refresh token
+// JWT is about to expire; forcing bypasses the access-token due check while
+// keeping the same validation and single-flight behaviour.
+func (m *TokenManager) ensure(ctx context.Context, a *Account, force bool) error {
 	if err := m.validate(ctx, a); err != nil {
 		return err
 	}
@@ -152,7 +167,7 @@ func (m *TokenManager) Ensure(ctx context.Context, a *Account) error {
 		// account's one-time refresh token until Enable clears it.
 		return nil
 	}
-	if !snapshot.disabled && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
+	if !snapshot.disabled && !force && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
 		return nil
 	}
 
@@ -177,7 +192,7 @@ func (m *TokenManager) Ensure(ctx context.Context, a *Account) error {
 	m.flights[a] = flight
 	m.mu.Unlock()
 
-	err := m.refresh(ctx, a)
+	err := m.refresh(ctx, a, force)
 	if err != nil {
 		snapshot := a.tokenSnapshot()
 		err = redactOAuthError(err, codeartsSecretValues(snapshot.auth)...)
@@ -215,6 +230,44 @@ func tokenRefreshDue(expiration, now time.Time) bool {
 	return !now.Before(expiration.Add(-refreshSkew))
 }
 
+// refreshTokenExpiry reads the exp claim of a JWT refresh token without
+// verifying its signature (the token is our own persisted credential; the
+// claim is only a scheduling hint). Opaque tokens return the zero time.
+func refreshTokenExpiry(token string) time.Time {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 {
+		return time.Time{}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return time.Time{}
+	}
+	var claims struct {
+		Exp json.Number `json:"exp"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&claims); err != nil {
+		return time.Time{}
+	}
+	exp, err := claims.Exp.Int64()
+	if err != nil || exp <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(exp, 0)
+}
+
+// refreshTokenDue reports whether the refresh token itself is close to
+// expiring. Huawei refresh codes can live much shorter than the access token,
+// so Keepalive rotates on whichever clock comes first.
+func refreshTokenDue(token string, now time.Time) bool {
+	expiration := refreshTokenExpiry(token)
+	if expiration.IsZero() {
+		return false
+	}
+	return !now.Before(expiration.Add(-refreshTokenSkew))
+}
+
 func (m *TokenManager) nowTime() time.Time {
 	if m == nil || m.now == nil {
 		return time.Now()
@@ -242,7 +295,7 @@ func waitTokenRefresh(ctx context.Context, flight *tokenRefreshFlight) error {
 // not inherit the caller's cancellation: every waiter shares the result, so a
 // canceled caller must not abort a rotation the others are waiting for. The
 // configured timeout still bounds the request.
-func (m *TokenManager) refresh(ctx context.Context, a *Account) error {
+func (m *TokenManager) refresh(ctx context.Context, a *Account, force bool) error {
 	snapshot := a.tokenSnapshot()
 	if snapshot.removed {
 		return ErrAccountNotFound
@@ -253,7 +306,7 @@ func (m *TokenManager) refresh(ctx context.Context, a *Account) error {
 	if snapshot.manualDisabled {
 		return nil
 	}
-	if !snapshot.disabled && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
+	if !snapshot.disabled && !force && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
 		return nil
 	}
 
@@ -282,7 +335,7 @@ func (m *TokenManager) refresh(ctx context.Context, a *Account) error {
 		if snapshot.manualDisabled {
 			return nil
 		}
-		if !snapshot.disabled && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
+		if !snapshot.disabled && !force && !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
 			return nil
 		}
 		auth = snapshot.auth
@@ -705,7 +758,9 @@ func (m *TokenManager) Keepalive(ctx context.Context) (int, error) {
 		if snapshot.removed || snapshot.disabled || snapshot.manualDisabled {
 			continue
 		}
-		if !tokenRefreshDue(snapshot.expiration, m.nowTime()) {
+		now := m.nowTime()
+		if !tokenRefreshDue(snapshot.expiration, now) &&
+			!refreshTokenDue(snapshot.auth.RefreshToken, now) {
 			continue
 		}
 		if attempted > 0 {
@@ -716,7 +771,7 @@ func (m *TokenManager) Keepalive(ctx context.Context) (int, error) {
 		}
 		attempted++
 
-		if err := m.Ensure(ctx, account); err != nil {
+		if err := m.ensure(ctx, account, true); err != nil {
 			uid := snapshot.uid
 			if uid == "" {
 				uid = "unknown"
