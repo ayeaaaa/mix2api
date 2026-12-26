@@ -3,6 +3,37 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.17.1] - 2026-12-26
+
+### 中文
+
+#### 修复
+
+- 恢复 CodeArts 定时 Token 保活：新增 `codearts-keepalive` 调度任务，国内站与
+  CodeArts 国际站都会注册；首次运行后每 30 分钟调用 `TokenManager.Keepalive`，
+  受出口 `enabled` 开关控制，跳过停用、手动停用和已移除账号，复用现有签到节奏
+  与单飞刷新，避免闲置账号的一次性 refresh token 在每日签到之间过期。
+- CodeArts `refresh code has expired` 与 `invalid refresh token` 归类为终态凭证
+  错误：账号标记停用并提示需要重新登录，不再显示为正常并持续重试。
+- 补充 CodeArts keepalive 任务注册、30 分钟间隔、开关控制及终态错误测试。
+
+### English
+
+#### Fixed
+
+- Restored scheduled CodeArts token keepalive: added the `codearts-keepalive`
+  scheduler job for both mainland and international CodeArts stations; after the
+  first run it calls `TokenManager.Keepalive` every 30 minutes, is gated by the
+  station `enabled` switch, skips disabled, manually disabled, and removed
+  accounts, and reuses the existing check-in pacing and single-flight refresh so
+  idle accounts do not let their one-time refresh token expire between daily
+  check-ins.
+- CodeArts `refresh code has expired` and `invalid refresh token` errors are now
+  classified as terminal credential errors: the account is marked disabled and
+  flagged for re-login instead of appearing healthy while retrying.
+- Added tests for CodeArts keepalive registration, 30-minute interval, enabled
+  switch, and terminal refresh errors.
+
 ## [2.17.0] - 2026-12-18
 
 ### 中文
