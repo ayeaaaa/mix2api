@@ -31,18 +31,122 @@ func newCheckinJobFixture(t *testing.T, fake *creditFake) (*Provider, *codeartsC
 	account.Auth.Expiration = time.Now().Add(48 * time.Hour)
 	account.mu.Unlock()
 	fake.setDelivery("u1", []any{})
-	return provider, provider.Jobs()[0].(*codeartsCheckinJob), account
+	for _, job := range provider.Jobs() {
+		if checkin, ok := job.(*codeartsCheckinJob); ok {
+			return provider, checkin, account
+		}
+	}
+	t.Fatal("codearts check-in job not registered")
+	return nil, nil, nil
+}
+
+func codeartsKeepaliveJobFor(t *testing.T, provider *Provider) *codeartsKeepaliveJob {
+	t.Helper()
+	for _, job := range provider.Jobs() {
+		if keepalive, ok := job.(*codeartsKeepaliveJob); ok {
+			return keepalive
+		}
+	}
+	t.Fatal("codearts keepalive job not registered")
+	return nil
 }
 
 func TestCodeArtsCheckinJobRegistered(t *testing.T) {
 	provider, _ := newCreditsProvider(t, newCreditFake())
 
-	jobs := provider.Jobs()
-	if len(jobs) != 1 {
-		t.Fatalf("Jobs() = %d jobs, want 1", len(jobs))
+	names := map[string]bool{}
+	for _, job := range provider.Jobs() {
+		names[job.Name()] = true
 	}
-	if got := jobs[0].Name(); got != codeartsCheckinJobName {
-		t.Fatalf("job name = %q, want %q", got, codeartsCheckinJobName)
+	if !names[codeartsCheckinJobName] {
+		t.Fatalf("Jobs() missing %q: %v", codeartsCheckinJobName, names)
+	}
+	if !names[codeartsKeepaliveJobName] {
+		t.Fatalf("Jobs() missing %q: %v", codeartsKeepaliveJobName, names)
+	}
+}
+
+func TestCodeArtsKeepaliveJobRegisteredForIntl(t *testing.T) {
+	provider, err := NewWithStation(newTestStore(t), International)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, job := range provider.Jobs() {
+		names[job.Name()] = true
+	}
+	if !names[codeartsKeepaliveJobName] {
+		t.Fatalf("intl Jobs() missing %q: %v", codeartsKeepaliveJobName, names)
+	}
+	if names[codeartsCheckinJobName] {
+		t.Fatalf("intl Jobs() must not include %q: %v", codeartsCheckinJobName, names)
+	}
+}
+
+func TestCodeArtsKeepaliveJobRefreshesExpiringAccountAndHonoursInterval(t *testing.T) {
+	provider, _ := newCreditsProvider(t, newCreditFake())
+	tokenFake, _ := newTokenRefreshFake(t)
+	account := addCreditsAccount(t, provider, "u1")
+	current := time.Now()
+	account.mu.Lock()
+	account.Auth.Expiration = current.Add(10 * time.Minute)
+	account.mu.Unlock()
+	provider.pool.mu.Lock()
+	provider.pool.now = func() time.Time { return current }
+	provider.pool.mu.Unlock()
+	provider.tokenManager.now = func() time.Time { return current }
+	enableCodeArtsAutoCheckin(t, provider, false)
+	job := codeartsKeepaliveJobFor(t, provider)
+
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	calls, _, _, _, _ := tokenFake.snapshot()
+	if calls != 1 {
+		t.Fatalf("token refresh calls = %d, want 1", calls)
+	}
+	account.mu.Lock()
+	rotated := account.Auth.RefreshToken
+	account.mu.Unlock()
+	if rotated != "refresh-token-u1-new" {
+		t.Fatalf("refresh token = %q, want rotated token", rotated)
+	}
+
+	// A second tick inside the 30-minute window must not touch the account.
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatalf("Run within interval: %v", err)
+	}
+	if calls, _, _, _, _ := tokenFake.snapshot(); calls != 1 {
+		t.Fatalf("token refresh calls inside interval = %d, want 1", calls)
+	}
+
+	// After the interval, an account that is expiring again is refreshed.
+	current = current.Add(31 * time.Minute)
+	account.mu.Lock()
+	account.Auth.Expiration = current.Add(5 * time.Minute)
+	account.mu.Unlock()
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatalf("Run after interval: %v", err)
+	}
+	if calls, _, _, _, _ := tokenFake.snapshot(); calls != 2 {
+		t.Fatalf("token refresh calls after interval = %d, want 2", calls)
+	}
+}
+
+func TestCodeArtsKeepaliveJobHonoursEnabledSwitch(t *testing.T) {
+	provider, _ := newCreditsProvider(t, newCreditFake())
+	tokenFake, _ := newTokenRefreshFake(t)
+	account := addCreditsAccount(t, provider, "u1")
+	account.mu.Lock()
+	account.Auth.Expiration = time.Now().Add(5 * time.Minute)
+	account.mu.Unlock()
+	job := codeartsKeepaliveJobFor(t, provider)
+
+	if err := job.Run(context.Background()); err != nil {
+		t.Fatalf("Run while disabled: %v", err)
+	}
+	if calls, _, _, _, _ := tokenFake.snapshot(); calls != 0 {
+		t.Fatalf("disabled provider refreshed %d accounts, want 0", calls)
 	}
 }
 
