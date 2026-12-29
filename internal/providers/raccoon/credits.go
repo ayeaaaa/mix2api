@@ -400,7 +400,7 @@ func (p *Pool) fetchBillPage(ctx context.Context, a *Account, limit int) ([]map[
 	}
 	path := PointsBillsPath + "?paging.limit=" + strconv.Itoa(limit) + "&type=all"
 	payload, err := client.DoJSON(
-		ctx, http.MethodGet, path, pointsHeaders(snapshot.Auth), nil, p.ProxyURL(a),
+		accountContext(ctx, a), http.MethodGet, path, pointsHeaders(snapshot.Auth), nil, p.ProxyURL(a),
 		authSecretValues(snapshot.Auth)...,
 	)
 	if err != nil {
@@ -588,7 +588,7 @@ func (p *Pool) requestPoints(
 		headers.Set("X-Client-Version", MobileClientVersion)
 	}
 	payload, err := client.DoJSON(
-		ctx, method, path, headers, body, p.ProxyURL(a),
+		accountContext(ctx, a), method, path, headers, body, p.ProxyURL(a),
 		authSecretValues(snapshot.Auth)...,
 	)
 	if err != nil {

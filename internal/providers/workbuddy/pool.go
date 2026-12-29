@@ -747,7 +747,9 @@ func (p *Pool) accountUsable(account *Account, model string, exclude map[string]
 	}
 	if usable && model != "" {
 		lower := strings.ToLower(model)
-		if account.modelCoolingLocked(lower, now) {
+		if account.balanceUntil.After(now) && !account.modelIsFreeLocked(lower) {
+			usable = false
+		} else if account.modelCoolingLocked(lower, now) {
 			usable = false
 		} else if account.DisabledModels[lower] {
 			usable = false
@@ -759,6 +761,8 @@ func (p *Pool) accountUsable(account *Account, model string, exclude map[string]
 				}
 			}
 		}
+	} else if usable && account.balanceUntil.After(now) {
+		usable = false
 	}
 	account.mu.RUnlock()
 

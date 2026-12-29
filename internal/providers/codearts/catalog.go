@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const (
@@ -1113,6 +1115,11 @@ func (p *Provider) catalogJSON(
 	auth := a.Auth
 	proxyURL := a.proxy
 	a.mu.Unlock()
+	uid, _ := a.currentUID()
+	if uid == "" {
+		uid = auth.UserID
+	}
+	requestCtx = transport.WithAccountUID(requestCtx, uid)
 
 	credentials := SignCredentials{
 		AccessKeyID:     auth.AccessKeyID,
@@ -1125,6 +1132,9 @@ func (p *Provider) catalogJSON(
 
 	response, err := p.transport.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(uid)
+		}
 		if ctxErr := ctx.Err(); ctxErr == context.Canceled {
 			return nil, ctxErr
 		}

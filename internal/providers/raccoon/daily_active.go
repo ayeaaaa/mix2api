@@ -364,7 +364,7 @@ func (p *Pool) requestDailyActiveSetting(
 		generation = snapshot.Generation
 	}
 	payload, err := client.DoJSON(
-		ctx, http.MethodGet, dailyActiveSettingPath, dailyActiveWebHeaders(snapshot.Auth),
+		accountContext(ctx, account), http.MethodGet, dailyActiveSettingPath, dailyActiveWebHeaders(snapshot.Auth),
 		nil, p.ProxyURL(account), authSecretValues(snapshot.Auth)...,
 	)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -117,6 +118,7 @@ func (p *Provider) Probe(ctx context.Context, kind providers.ProbeKind, target p
 	}
 	requestCtx, cancel := context.WithTimeout(nonNilContext(ctx), timeout)
 	defer cancel()
+	requestCtx = transport.WithAccountUID(requestCtx, account.UID())
 	endpoint := p.probeBase() + chatPath
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, strings.NewReader(string(raw)))
 	if err != nil {
@@ -129,6 +131,9 @@ func (p *Provider) Probe(ctx context.Context, kind providers.ProbeKind, target p
 	account.mu.RUnlock()
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(account.UID())
+		}
 		return providers.ProbeResult{Detail: "probe request failed"}, nil
 	}
 	defer response.Body.Close()

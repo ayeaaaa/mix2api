@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const (
@@ -398,6 +400,10 @@ func (p *Provider) signedJSON(ctx context.Context, a *Account, options signedJSO
 	if removed {
 		return nil, ErrAccountNotFound
 	}
+	uid, _ := a.currentUID()
+	if uid == "" {
+		uid = auth.UserID
+	}
 
 	var body []byte
 	if options.Payload != nil {
@@ -414,6 +420,7 @@ func (p *Provider) signedJSON(ctx context.Context, a *Account, options signedJSO
 		requestCtx, cancel = context.WithTimeout(ctx, options.Timeout)
 		defer cancel()
 	}
+	requestCtx = transport.WithAccountUID(requestCtx, uid)
 	request, err := http.NewRequestWithContext(requestCtx, options.Method, options.URL, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("codearts: build signed request failed")
@@ -440,6 +447,9 @@ func (p *Provider) signedJSON(ctx context.Context, a *Account, options signedJSO
 
 	response, err := p.transport.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(uid)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

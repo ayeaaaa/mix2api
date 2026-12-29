@@ -316,6 +316,11 @@ func (m *TokenManager) refresh(ctx context.Context, a *Account) error {
 		requestCtx, cancel = context.WithTimeout(requestCtx, m.timeout)
 		defer cancel()
 	}
+	uid := strings.TrimSpace(snapshot.uid)
+	if uid == "" {
+		uid = strings.TrimSpace(auth.UserID)
+	}
+	requestCtx = transport.WithAccountUID(requestCtx, uid)
 	proxyURL := ""
 	if m.proxyURL != nil {
 		proxyURL = strings.TrimSpace(m.proxyURL(a))
@@ -323,6 +328,9 @@ func (m *TokenManager) refresh(ctx context.Context, a *Account) error {
 
 	token, err := requestTokenContextWith(requestCtx, m.client, proxyURL, form, auth.DPopPrivateKey, m.station)
 	if err != nil {
+		if m.client != nil {
+			m.client.DropAccountIdle(uid)
+		}
 		return m.handleRefreshFailure(a, snapshot, auth, err)
 	}
 

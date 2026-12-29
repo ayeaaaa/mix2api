@@ -111,6 +111,12 @@ type Provider struct {
 	pool     *Pool
 	poolErr  error
 
+	// trialActivationMu/At throttle on-demand intl 429/14017 trial activation.
+	trialActivationMu sync.Mutex
+	trialActivationAt map[string]time.Time
+	// trialBaseURL is a test seam; empty uses the intl web origin.
+	trialBaseURL string
+
 	// tokenMu guards tokenFlights, this provider's per-account single-flight
 	// refresh table. tokenBaseURL, tokenTimeout, tokenNow, and tokenJoinHook
 	// are test seams; their zero values use the realm's desktop endpoint, 30

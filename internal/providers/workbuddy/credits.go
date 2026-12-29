@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const (
@@ -722,6 +724,11 @@ func (p *Pool) setCreditsAndTier(uid string, snapshot *CreditSnapshot, tier any)
 	var marshalErr error
 	err := p.mutateAccount(uid, func(account *Account) {
 		account.setCreditsLocked(snapshot)
+		if snapshot != nil && snapshot.Remain > 0 && !account.balanceUntil.IsZero() {
+			// A refreshed positive balance lifts the 429/14018 park early.
+			// Rate-limit and model windows are deliberately left untouched.
+			account.balanceUntil = time.Time{}
+		}
 		if snapshot == nil {
 			delete(account.Auth.Extra, "credits")
 		} else {
@@ -1115,6 +1122,7 @@ func (s *creditsSession) postOnce(ctx context.Context, endpoint string, body []b
 		requestCtx, cancel = context.WithTimeout(requestCtx, timeout)
 		defer cancel()
 	}
+	requestCtx = transport.WithAccountUID(requestCtx, s.state.uid)
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPost, endpoint, strings.NewReader(string(body)))
 	if err != nil {
 		return 0, nil, errors.New("workbuddy: credits request is invalid")
@@ -1122,6 +1130,9 @@ func (s *creditsSession) postOnce(ctx context.Context, endpoint string, body []b
 	request.Header = s.provider.creditHeaders(s.state)
 	response, err := client.Do(requestCtx, request, s.state.proxyURL)
 	if err != nil {
+		if s.provider != nil && s.provider.transport != nil {
+			s.provider.transport.DropAccountIdle(s.state.uid)
+		}
 		return 0, nil, errors.New("workbuddy: credits request failed")
 	}
 	defer response.Body.Close()

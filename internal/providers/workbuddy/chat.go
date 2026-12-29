@@ -322,6 +322,7 @@ func (p *Provider) openChatDepth(
 	retriedTransient := false
 	preferPaid := false
 	restrictedRotations := 0
+	trialAttempted := map[string]bool{}
 
 	for attempt := 0; attempt < attemptLimit; attempt++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -461,6 +462,17 @@ func (p *Provider) openChatDepth(
 					_ = pool.NoteError(account, apiErr.SafeMessage(), false, false)
 				}
 			case KindRateLimited:
+				if apiErr.UpstreamCode == "14017" && p.realm == realmIntl && !trialAttempted[currentUID] {
+					trialAttempted[currentUID] = true
+					if result, trialErr := p.activateIntlTrial(ctx, account, false); trialErr == nil && result.Activated {
+						delete(exclude, currentUID)
+						continue
+					}
+				}
+				if apiErr.UpstreamCode == "14018" || apiErr.Status == http.StatusPaymentRequired {
+					_ = pool.NoteBalanceExhausted(account, model, apiErr.SafeMessage())
+					break
+				}
 				if freeModelCreditFallback && !account.IsPaidUser() && account.ModelIsFree(model) {
 					preferPaid = true
 				}
@@ -862,6 +874,7 @@ func (p *Provider) sendChatOnce(
 	}
 
 	requestCtx, cancel := context.WithCancel(ctx)
+	requestCtx = transport.WithAccountUID(requestCtx, auth.UID)
 	var headerTimedOut atomic.Bool
 	headerTimeout := chatHeaderTimeout(cfg)
 	timer := time.AfterFunc(headerTimeout, func() {
@@ -887,6 +900,9 @@ func (p *Provider) sendChatOnce(
 	timer.Stop()
 	if err != nil {
 		cancel()
+		if p.transport != nil {
+			p.transport.DropAccountIdle(auth.UID)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -976,6 +992,20 @@ func (p *Provider) sendChatOnce(
 		return nil, apiErr
 	case http.StatusTooManyRequests:
 		return nil, p.chatRateLimitError(bodyText, response.Header.Get("Retry-After"), safeMessage)
+	case http.StatusPaymentRequired:
+		apiErr := p.chatRateLimitError(bodyText, response.Header.Get("Retry-After"), safeMessage)
+		if apiErr.UpstreamCode == "" {
+			apiErr.UpstreamCode = "14018"
+		}
+		if apiErr.UpstreamCode == "14018" {
+			now := time.Now()
+			until := nextCSTReset(now)
+			apiErr.ModelScoped = false
+			apiErr.QuotaCapped = true
+			apiErr.ResetAt = until
+			apiErr.RetryAfter = until.Sub(now)
+		}
+		return nil, apiErr
 	default:
 		if status >= 500 {
 			apiErr := newAPIError(KindUpstream, status, safeMessage)
@@ -990,6 +1020,17 @@ func (p *Provider) sendChatOnce(
 
 func (p *Provider) chatRateLimitError(bodyText, retryAfterHeader, safeMessage string) *APIError {
 	now := time.Now()
+	code := chatBodyBusinessCode(bodyText)
+	if code == "14018" {
+		until := nextCSTReset(now)
+		apiErr := newAPIError(KindRateLimited, http.StatusTooManyRequests, safeMessage)
+		apiErr.ModelScoped = false
+		apiErr.QuotaCapped = true
+		apiErr.UpstreamCode = code
+		apiErr.ResetAt = until
+		apiErr.RetryAfter = until.Sub(now)
+		return apiErr
+	}
 	resetAt := parseChatResetAt(bodyText, now)
 	accountScoped := resetAt.IsZero() && chatAccountScopePhrase(bodyText) != ""
 	wait := modelRateCooldown
@@ -1006,6 +1047,7 @@ func (p *Provider) chatRateLimitError(bodyText, retryAfterHeader, safeMessage st
 	apiErr := newAPIError(KindRateLimited, http.StatusTooManyRequests, safeMessage)
 	apiErr.ModelScoped = !accountScoped
 	apiErr.QuotaCapped = chatBodyHasQuotaCap(bodyText)
+	apiErr.UpstreamCode = code
 	apiErr.RetryAfter = wait
 	apiErr.ResetAt = resetAt
 	if apiErr.ResetAt.IsZero() {
@@ -1224,22 +1266,30 @@ func extractChatErrorMessage(bodyText string) string {
 }
 
 // chatBodyHasBusinessCode mirrors v1's upstream_error_code presence check: a
-// JSON body with a non-zero code (top-level or under error) names a business
+// JSON body with a non-zero code (top-level, error, or data) names a business
 // failure. A bare 500 with no such code is a transient upstream fault.
 func chatBodyHasBusinessCode(bodyText string) bool {
+	return chatBodyBusinessCode(bodyText) != ""
+}
+
+// chatBodyBusinessCode extracts the first non-zero upstream code from the
+// top-level, error, or data envelopes.
+func chatBodyBusinessCode(bodyText string) string {
 	text := strings.TrimSpace(bodyText)
 	if text == "" {
-		return false
+		return ""
 	}
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(text), &root); err != nil || root == nil {
-		return false
+		return ""
 	}
 	envelopes := []map[string]json.RawMessage{root}
-	if raw, ok := root["error"]; ok {
-		var nested map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &nested); err == nil && nested != nil {
-			envelopes = append(envelopes, nested)
+	for _, key := range []string{"error", "data"} {
+		if raw, ok := root[key]; ok {
+			var nested map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &nested); err == nil && nested != nil {
+				envelopes = append(envelopes, nested)
+			}
 		}
 	}
 	for _, envelope := range envelopes {
@@ -1257,7 +1307,7 @@ func chatBodyHasBusinessCode(bodyText string) bool {
 				if err := json.Unmarshal(trimmed, &code); err == nil {
 					code = strings.TrimSpace(code)
 					if code != "" && code != "0" {
-						return true
+						return code
 					}
 				}
 				continue
@@ -1265,12 +1315,12 @@ func chatBodyHasBusinessCode(bodyText string) bool {
 			var number json.Number
 			if err := json.Unmarshal(trimmed, &number); err == nil {
 				if value, err := number.Float64(); err == nil && value != 0 {
-					return true
+					return strings.TrimSpace(number.String())
 				}
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func decodeChatString(raw json.RawMessage) string {

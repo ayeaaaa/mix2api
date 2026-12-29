@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/checkinpacing"
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const (
@@ -988,6 +989,7 @@ func (p *Provider) taskDoRaw(ctx context.Context, account *Account, method, endp
 	}
 	requestCtx, cancel := context.WithTimeout(requestCtx, timeout)
 	defer cancel()
+	requestCtx = transport.WithAccountUID(requestCtx, account.UID())
 
 	var reader io.Reader
 	if body != nil {
@@ -1006,6 +1008,9 @@ func (p *Provider) taskDoRaw(ctx context.Context, account *Account, method, endp
 	}
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p != nil && p.transport != nil {
+			p.transport.DropAccountIdle(account.UID())
+		}
 		if classified := classifyTaskTransportError(err); classified != nil {
 			return 0, "", classified
 		}

@@ -270,7 +270,7 @@ func (p *Provider) sendRaccoonImage(
 	headers.Set("Content-Type", contentType)
 	headers.Set("Accept", "application/json")
 	payload, err := client.DoMediaJSON(
-		ctx, http.MethodPost, path, headers, raw,
+		accountContext(ctx, account), http.MethodPost, path, headers, raw,
 		p.pool.ProxyURL(account), raccoonImageTimeout,
 		authSecretValues(snapshot.Auth)...,
 	)

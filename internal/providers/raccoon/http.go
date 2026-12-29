@@ -357,6 +357,9 @@ func (c *HTTPClient) doJSON(
 
 	response, err := c.client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if uid := transport.AccountUID(requestCtx); uid != "" && c.client != nil {
+			c.client.DropAccountIdle(uid)
+		}
 		// Only caller cancellation is propagated; deadlines and transport
 		// failures are transient upstream conditions, matching v1.
 		if ctxErr := ctx.Err(); ctxErr == context.Canceled {
@@ -397,6 +400,16 @@ func (c *HTTPClient) doJSON(
 		}
 	}
 	return payload, nil
+}
+
+// accountContext attaches the account's current UID so the shared HTTP client
+// selects that account's isolated keep-alive transport.
+func accountContext(ctx context.Context, account *Account) context.Context {
+	if account == nil {
+		return ctx
+	}
+	uid, _ := account.currentUID()
+	return transport.WithAccountUID(ctx, uid)
 }
 
 func (c *HTTPClient) resolve(path string) string {

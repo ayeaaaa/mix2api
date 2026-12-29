@@ -161,12 +161,33 @@ func sanitizeTools(tools any) any {
 	return out
 }
 
+// isTruncatedToolArguments reports whether a non-empty tool-arguments string
+// is not valid JSON. Empty/whitespace strings are legal no-argument tools and
+// any parseable JSON scalar/array/object is the model's own output.
+func isTruncatedToolArguments(raw any) bool {
+	text, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	return !json.Valid([]byte(trimmed))
+}
+
 func sanitizeToolCalls(toolCalls any) any {
+	cleaned, _ := sanitizeToolCallsWithDropped(toolCalls)
+	return cleaned
+}
+
+func sanitizeToolCallsWithDropped(toolCalls any) (any, map[string]bool) {
 	list, ok := toolCalls.([]any)
 	if !ok {
-		return toolCalls
+		return toolCalls, nil
 	}
 	out := make([]any, 0, len(list))
+	droppedIDs := map[string]bool{}
 	for _, raw := range list {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -175,6 +196,12 @@ func sanitizeToolCalls(toolCalls any) any {
 		}
 		copied := cloneMap(item)
 		if function, ok := copied["function"].(map[string]any); ok {
+			if isTruncatedToolArguments(function["arguments"]) {
+				if id, _ := copied["id"].(string); strings.TrimSpace(id) != "" {
+					droppedIDs[id] = true
+				}
+				continue
+			}
 			fnCopy := cloneMap(function)
 			switch args := fnCopy["arguments"].(type) {
 			case string:
@@ -193,15 +220,42 @@ func sanitizeToolCalls(toolCalls any) any {
 		}
 		out = append(out, copied)
 	}
-	return out
+	return out, droppedIDs
+}
+
+func emptyAssistantContent(content any) bool {
+	switch typed := content.(type) {
+	case nil:
+		return true
+	case string:
+		return typed == ""
+	case []any:
+		return len(typed) == 0
+	default:
+		return false
+	}
+}
+
+func hasAssistantReasoning(message map[string]any) bool {
+	if text, ok := message["reasoning_content"].(string); ok && text != "" {
+		return true
+	}
+	if text, ok := message["reasoning"].(string); ok && text != "" {
+		return true
+	}
+	return false
 }
 
 // sanitizeChatMessages returns a sanitized copy of the message list. User and
 // tool content are preserved verbatim; system/developer/assistant content,
 // reasoning, and tool arguments are cleaned. Brand reduction is narrower still:
-// only system/developer text is rewritten.
+// only system/developer text is rewritten. Truncated tool_calls (half-written
+// JSON arguments) are dropped together with their paired tool results and an
+// assistant message that becomes empty; legacy function_call continuations are
+// left intact.
 func sanitizeChatMessages(messages []any) []any {
 	out := make([]any, 0, len(messages))
+	droppedIDs := map[string]bool{}
 	for _, raw := range messages {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -246,9 +300,38 @@ func sanitizeChatMessages(messages []any) []any {
 			copied["reasoning"] = sanitizeText(reasoning, false, false, false)
 		}
 		if toolCalls, exists := copied["tool_calls"]; exists {
-			copied["tool_calls"] = sanitizeToolCalls(toolCalls)
+			rawList, wasList := toolCalls.([]any)
+			cleaned, dropped := sanitizeToolCallsWithDropped(toolCalls)
+			for id := range dropped {
+				droppedIDs[id] = true
+			}
+			if list, ok := cleaned.([]any); ok {
+				if len(list) == 0 {
+					delete(copied, "tool_calls")
+					if wasList && len(rawList) > 0 && role == "assistant" &&
+						emptyAssistantContent(copied["content"]) && !hasAssistantReasoning(copied) {
+						continue
+					}
+				} else {
+					copied["tool_calls"] = list
+				}
+			} else {
+				copied["tool_calls"] = cleaned
+			}
 		}
 		out = append(out, copied)
+	}
+	if len(droppedIDs) > 0 {
+		filtered := out[:0]
+		for _, raw := range out {
+			if item, ok := raw.(map[string]any); ok && creditText(item["role"]) == "tool" {
+				if id, _ := item["tool_call_id"].(string); droppedIDs[id] {
+					continue
+				}
+			}
+			filtered = append(filtered, raw)
+		}
+		out = filtered
 	}
 	return out
 }

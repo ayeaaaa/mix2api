@@ -140,6 +140,82 @@ func TestBrandScope(t *testing.T) {
 	}
 }
 
+func TestSanitizeDropsTruncatedToolCallsAndPairs(t *testing.T) {
+	messages := sanitizeChatMessages([]any{
+		map[string]any{
+			"role": "assistant",
+			"tool_calls": []any{
+				map[string]any{
+					"id": "call-trunc", "type": "function",
+					"function": map[string]any{"name": "write", "arguments": `{"path":"a`},
+				},
+				map[string]any{
+					"id": "call-ok", "type": "function",
+					"function": map[string]any{"name": "read", "arguments": `{"path":"b"}`},
+				},
+			},
+		},
+		map[string]any{"role": "tool", "tool_call_id": "call-trunc", "content": "partial"},
+		map[string]any{"role": "tool", "tool_call_id": "call-ok", "content": "ok"},
+		map[string]any{
+			"role": "assistant",
+			"tool_calls": []any{
+				map[string]any{
+					"id": "call-only", "type": "function",
+					"function": map[string]any{"name": "write", "arguments": `{"path":`},
+				},
+			},
+		},
+		map[string]any{"role": "tool", "tool_call_id": "call-only", "content": "partial"},
+		map[string]any{
+			"role":    "assistant",
+			"content": "kept text",
+			"tool_calls": []any{
+				map[string]any{
+					"id": "call-bad2", "type": "function",
+					"function": map[string]any{"name": "write", "arguments": `[1,2`},
+				},
+			},
+		},
+		map[string]any{
+			"role":          "assistant",
+			"function_call": map[string]any{"name": "legacy", "arguments": `{"a":`},
+		},
+		map[string]any{
+			"role": "assistant",
+			"tool_calls": []any{
+				map[string]any{
+					"id": "call-empty", "type": "function",
+					"function": map[string]any{"name": "noop", "arguments": ""},
+				},
+			},
+		},
+	})
+	if len(messages) != 5 {
+		t.Fatalf("messages = %d, want 5: %#v", len(messages), messages)
+	}
+	first := messages[0].(map[string]any)
+	calls := first["tool_calls"].([]any)
+	if len(calls) != 1 || calls[0].(map[string]any)["id"] != "call-ok" {
+		t.Fatalf("kept tool_calls = %#v", calls)
+	}
+	if messages[1].(map[string]any)["role"] != "tool" || messages[1].(map[string]any)["tool_call_id"] != "call-ok" {
+		t.Fatalf("paired tool result = %#v", messages[1])
+	}
+	if messages[2].(map[string]any)["content"] != "kept text" {
+		t.Fatalf("assistant with text was not preserved: %#v", messages[2])
+	}
+	if _, ok := messages[2].(map[string]any)["tool_calls"]; ok {
+		t.Fatalf("truncated call survived alongside text: %#v", messages[2])
+	}
+	if messages[3].(map[string]any)["function_call"] == nil {
+		t.Fatalf("legacy function_call continuation was dropped: %#v", messages[3])
+	}
+	if messages[4].(map[string]any)["tool_calls"] == nil {
+		t.Fatalf("empty-arguments tool call was dropped: %#v", messages[4])
+	}
+}
+
 func TestSanitizeToolArguments(t *testing.T) {
 	messages := sanitizeChatMessages([]any{
 		map[string]any{

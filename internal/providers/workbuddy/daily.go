@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const dailyChatPrompt = "Hi"
@@ -553,7 +555,8 @@ func (p *Provider) dailyWebRound(ctx context.Context, account *Account, auth Aut
 	pollStatus := func() string {
 		return p.webConversationStatus(ctx, account, headers, conversation)
 	}
-	turn := runACPTurn(ctx, p.taskClient(), link, token, sessionID, cwd,
+	turnCtx := transport.WithAccountUID(ctx, account.UID())
+	turn := runACPTurn(turnCtx, p.taskClient(), link, token, sessionID, cwd,
 		prompt, headers.Get("User-Agent"), model, taskProxyURL(account),
 		wait, pollInterval, pollStatus, p.acpLinkValidator)
 	statusResult := DailyWebResult{

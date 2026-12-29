@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -106,6 +107,7 @@ func (p *Provider) mediaDoRaw(ctx context.Context, account *Account, method, pat
 	}
 	requestCtx, cancel := context.WithTimeout(nonNilContext(ctx), timeout)
 	defer cancel()
+	requestCtx = transport.WithAccountUID(requestCtx, account.UID())
 	endpoint := p.mediaBase() + path
 	var reader io.Reader
 	if body != nil {
@@ -124,6 +126,9 @@ func (p *Provider) mediaDoRaw(ctx context.Context, account *Account, method, pat
 	}
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(account.UID())
+		}
 		return 0, nil, errors.New("workbuddy: media request failed")
 	}
 	defer response.Body.Close()
@@ -254,6 +259,7 @@ func (p *Provider) uploadReferenceFile(ctx context.Context, account *Account, da
 	}
 	requestCtx, cancel := context.WithTimeout(nonNilContext(ctx), 120*time.Second)
 	defer cancel()
+	requestCtx = transport.WithAccountUID(requestCtx, account.UID())
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodPut, uploadURL, strings.NewReader(string(data)))
 	if err != nil {
 		return "", &providers.MediaError{Code: "upstream", Message: "参考素材上传请求无效"}
@@ -266,6 +272,9 @@ func (p *Provider) uploadReferenceFile(ctx context.Context, account *Account, da
 	account.mu.RUnlock()
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(account.UID())
+		}
 		return "", &providers.MediaError{Code: "upstream", Message: "参考素材上传失败"}
 	}
 	defer response.Body.Close()
@@ -600,6 +609,7 @@ func (p *Provider) writeMediaArtifact(ctx context.Context, account *Account, tar
 	}
 	requestCtx, cancel := context.WithTimeout(nonNilContext(ctx), mediaDownloadTimeout)
 	defer cancel()
+	requestCtx = transport.WithAccountUID(requestCtx, account.UID())
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, source, nil)
 	if err != nil {
 		return &providers.MediaError{Code: "upstream", Message: "产物请求无效"}
@@ -612,6 +622,9 @@ func (p *Provider) writeMediaArtifact(ctx context.Context, account *Account, tar
 	}
 	response, err := client.Do(requestCtx, request, proxyURL)
 	if err != nil {
+		if p.transport != nil {
+			p.transport.DropAccountIdle(account.UID())
+		}
 		return &providers.MediaError{Code: "upstream", Message: "下载产物失败"}
 	}
 	defer response.Body.Close()

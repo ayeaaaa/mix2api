@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -150,8 +151,12 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 		request.Header.Set("Content-Type", "application/json; charset=utf-8")
 		request.Header.Set("Accept-Encoding", "identity")
 
-		response, doErr := doer.Do(requestCtx, request, proxyURL)
+		requestCtxForAccount := transport.WithAccountUID(requestCtx, uid)
+		response, doErr := doer.Do(requestCtxForAccount, request, proxyURL)
 		if doErr != nil {
+			if p.transport != nil {
+				p.transport.DropAccountIdle(uid)
+			}
 			if ctxErr := requestCtx.Err(); ctxErr != nil {
 				pool.Release(account)
 				cancel()

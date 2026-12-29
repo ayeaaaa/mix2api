@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 	"github.com/ayeaaaa/mix2api-v2/internal/providers"
 )
 
@@ -734,6 +735,7 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 		}
 		for _, ua := range p.catalogUAs() {
 			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+			attemptCtx = transport.WithAccountUID(attemptCtx, account.UID)
 			req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, url, nil)
 			if err != nil {
 				cancel()
@@ -743,6 +745,9 @@ func (p *Provider) fetchRemoteCatalog(ctx context.Context) ([]catalogEntry, bool
 			resp, err := doer.Do(attemptCtx, req, account.ProxyURL)
 			if err != nil {
 				cancel()
+				if p.transport != nil {
+					p.transport.DropAccountIdle(account.UID)
+				}
 				continue
 			}
 			payload, readErr := readCatalogPayload(resp)
