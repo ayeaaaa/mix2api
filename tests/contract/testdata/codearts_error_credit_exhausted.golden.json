@@ -1,7 +1,9 @@
 {
   "error": {
-    "code": 400,
+    "code": 429,
     "message": "所有可用的 CodeArts 账号积分已耗尽，请领取积分或升级套餐。",
-    "type": "invalid_request_error"
+    "reset_at": 1794250473,
+    "retry_after": 600,
+    "type": "rate_limit_error"
   }
 }

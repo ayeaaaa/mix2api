@@ -56,6 +56,9 @@ func TestJobsHourlyJitterDeterministicAndSettingReset(t *testing.T) {
 	checkin := jobs["workbuddy-checkin"]
 	keepalive := jobs["workbuddy-keepalive"]
 	daily := jobs["workbuddy-daily-activity"]
+	if daily != nil {
+		t.Fatalf("retired daily activity job still registered: %v", daily.Name())
+	}
 
 	var day time.Time
 	var expected9, expected22 int
@@ -98,10 +101,6 @@ func TestJobsHourlyJitterDeterministicAndSettingReset(t *testing.T) {
 	if got := keepalive.NextRun(at(8, 0)); !got.Equal(at(22, expected22)) {
 		t.Fatalf("keepalive NextRun = %v, want %v", got, at(22, expected22))
 	}
-	if got := daily.NextRun(at(8, 0)); !got.Equal(at(9, 0)) {
-		t.Fatalf("daily activity NextRun = %v, want unjittered 09:00", got)
-	}
-
 	// Setting changes clear the per-day/hour cache: jitter 0 returns to the
 	// exact hour and the same job is due at 09:00.
 	if _, err := f.store.Merge(map[string]any{

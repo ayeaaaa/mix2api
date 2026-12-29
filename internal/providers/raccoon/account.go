@@ -161,8 +161,10 @@ type Account struct {
 	// matching upstream v2.5.2 (not persisted in state.json), and guarded by mu.
 	rateErrCount   int
 	recentRequests []time.Time
+	recentHourly   []time.Time
 	recent429s     []time.Time
 	modelCoolUntil map[string]time.Time
+	hourlyLimit    int
 }
 
 // AccountView is the v1-compatible public account row. It intentionally
@@ -182,6 +184,8 @@ type AccountView struct {
 	LastError          string           `json:"last_error"`
 	ActiveConcurrent   int              `json:"active_concurrent"`
 	MaxConcurrent      int              `json:"max_concurrent"`
+	HourlyLimit        int              `json:"hourly_limit"`
+	HourlyUsed         int              `json:"hourly_used"`
 	TokenRemaining     string           `json:"token_remaining"`
 	ExpiresAt          string           `json:"expires_at"`
 	Models             int              `json:"models"`
@@ -294,6 +298,8 @@ func (a *Account) viewAt(now time.Time) AccountView {
 		LastError:          lastError,
 		ActiveConcurrent:   a.activeConcurrent,
 		MaxConcurrent:      normalizedMaxConcurrent(a.maxConcurrent),
+		HourlyLimit:        a.hourlyLimit,
+		HourlyUsed:         a.hourlyRequestCountLocked(now),
 		TokenRemaining:     formatTokenRemaining(remaining),
 		ExpiresAt:          expiresAt,
 		Models:             len(a.Models),
@@ -777,16 +783,18 @@ const (
 // selectionState snapshots the scheduler fields used by Pick. live is false
 // once Remove has tombstoned the account.
 type accountSelectionState struct {
-	uid          string
-	active       int
-	max          int
-	lastUsed     time.Time
-	live         bool
-	credit       float64
-	creditKnown  bool
-	rpm          int
-	recent429    int
-	modelCooling bool
+	uid              string
+	active           int
+	max              int
+	lastUsed         time.Time
+	live             bool
+	credit           float64
+	creditKnown      bool
+	rpm              int
+	recent429        int
+	modelCooling     bool
+	hourlyBlocked    bool
+	hourlyRetryAfter time.Duration
 }
 
 func (a *Account) selectionState(now time.Time, model string) accountSelectionState {
@@ -802,17 +810,21 @@ func (a *Account) selectionState(now time.Time, model string) accountSelectionSt
 		uid = strings.TrimSpace(a.State.UID)
 	}
 	credit, creditKnown := a.availableCreditsLocked()
+	hourlyUsed := a.hourlyRequestCountLocked(now)
+	hourlyBlocked := a.hourlyLimit > 0 && hourlyUsed >= a.hourlyLimit
 	return accountSelectionState{
-		uid:          uid,
-		active:       a.activeConcurrent,
-		max:          normalizedMaxConcurrent(a.maxConcurrent),
-		lastUsed:     a.lastUsed,
-		live:         !a.Deleted,
-		credit:       credit,
-		creditKnown:  creditKnown,
-		rpm:          a.recentRequestCountLocked(now),
-		recent429:    a.recent429CountLocked(now),
-		modelCooling: a.modelCoolingLocked(model, now),
+		uid:              uid,
+		active:           a.activeConcurrent,
+		max:              normalizedMaxConcurrent(a.maxConcurrent),
+		lastUsed:         a.lastUsed,
+		live:             !a.Deleted,
+		credit:           credit,
+		creditKnown:      creditKnown,
+		rpm:              a.recentRequestCountLocked(now),
+		recent429:        a.recent429CountLocked(now),
+		modelCooling:     a.modelCoolingLocked(model, now),
+		hourlyBlocked:    hourlyBlocked,
+		hourlyRetryAfter: a.hourlyRetryAfterLocked(now),
 	}
 }
 
@@ -910,6 +922,60 @@ func (a *Account) recordRequestLocked(now time.Time) {
 		}
 	}
 	a.recentRequests = append(kept, now)
+
+	hourlyCutoff := now.Add(-time.Hour)
+	keptHourly := a.recentHourly[:0]
+	for _, ts := range a.recentHourly {
+		if !ts.Before(hourlyCutoff) {
+			keptHourly = append(keptHourly, ts)
+		}
+	}
+	a.recentHourly = append(keptHourly, now)
+}
+
+func (a *Account) hourlyRequestCountLocked(now time.Time) int {
+	cutoff := now.Add(-time.Hour)
+	kept := a.recentHourly[:0]
+	for _, ts := range a.recentHourly {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.recentHourly = kept
+	return len(a.recentHourly)
+}
+
+// hourlyRetryAfterLocked returns the earliest time the rolling one-hour window
+// frees a slot for this account. It returns zero when no hourly limit is set or
+// the window is not full.
+func (a *Account) hourlyRetryAfterLocked(now time.Time) time.Duration {
+	if a == nil || a.hourlyLimit <= 0 {
+		return 0
+	}
+	count := a.hourlyRequestCountLocked(now)
+	if count < a.hourlyLimit {
+		return 0
+	}
+	oldest := now
+	for _, ts := range a.recentHourly {
+		if oldest.Equal(now) || ts.Before(oldest) {
+			oldest = ts
+		}
+	}
+	wait := oldest.Add(time.Hour).Sub(now)
+	if wait <= 0 {
+		return time.Second
+	}
+	return wait
+}
+
+func (a *Account) setHourlyLimit(limit int) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.hourlyLimit = boundedInt(limit, defaultHourlyLimit, 0, maxHourlyLimit)
+	a.mu.Unlock()
 }
 
 func (a *Account) recentRequestCountLocked(now time.Time) int {

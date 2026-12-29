@@ -101,8 +101,10 @@ func (e *APIError) HTTPStatus() int {
 		return http.StatusBadGateway
 	}
 	switch e.Kind {
-	case KindBadRequest, KindCreditExhausted:
+	case KindBadRequest:
 		return http.StatusBadRequest
+	case KindCreditExhausted:
+		return http.StatusTooManyRequests
 	case KindContentBlocked:
 		return http.StatusForbidden
 	case KindRateLimited, KindConcurrency:
@@ -127,7 +129,7 @@ func (e *APIError) ErrorType() string {
 		return "invalid_request_error"
 	}
 	switch e.Kind {
-	case KindRateLimited, KindConcurrency:
+	case KindRateLimited, KindConcurrency, KindCreditExhausted:
 		return "rate_limit_error"
 	case KindServer:
 		return "server_error"

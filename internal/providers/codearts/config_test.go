@@ -28,6 +28,7 @@ func TestConfigDefaults(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 
@@ -62,6 +63,7 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -86,6 +88,7 @@ func TestConfigLoadClampsValues(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -117,6 +120,7 @@ func TestConfigLoadDefaultsInvalidValues(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -265,6 +269,7 @@ func TestConfigSaveClampsAndPreservesUnknownKeys(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -356,6 +361,7 @@ func TestConfigSaveInvalidValuesFallBackToDefaults(t *testing.T) {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -418,7 +424,7 @@ func TestConfigCooldownDefaultsAndClamping(t *testing.T) {
 
 	cfg := LoadConfig(store)
 	if cfg.SoftCooldownSeconds != 60 || cfg.ErrCooldownSeconds != 600 ||
-		cfg.ErrThreshold != 3 || cfg.CreditCooldownSeconds != 0 ||
+		cfg.ErrThreshold != 3 || cfg.CreditCooldownSeconds != 600 ||
 		cfg.AuthCooldownSeconds != 0 || cfg.AuthCooldownMaxSeconds != 1800 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
@@ -462,8 +468,8 @@ func TestConfigCooldownDefaultsAndClamping(t *testing.T) {
 	if clamped.ErrThreshold != 1 {
 		t.Fatalf("threshold = %v, want 1", clamped.ErrThreshold)
 	}
-	if clamped.CreditCooldownSeconds != 0 {
-		t.Fatalf("credit = %v, want 0", clamped.CreditCooldownSeconds)
+	if clamped.CreditCooldownSeconds != 600 {
+		t.Fatalf("credit = %v, want 600", clamped.CreditCooldownSeconds)
 	}
 	if clamped.AuthCooldownSeconds != 0 {
 		t.Fatalf("auth = %v, want 0", clamped.AuthCooldownSeconds)

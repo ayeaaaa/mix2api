@@ -171,6 +171,15 @@ func (p *Provider) runRaccoonImage(
 		}
 		account, pickErr := p.pool.Pick(raccoonImageModelID, "", exclude)
 		if pickErr != nil {
+			var hourlyErr *HourlyLimitError
+			if errors.As(pickErr, &hourlyErr) {
+				if lastErr == nil {
+					return providers.MediaImageResult{}, &providers.MediaError{
+						Code: "rate_limit", Message: "raccoon: hourly limit reached", Status: http.StatusTooManyRequests,
+					}
+				}
+				break
+			}
 			if p.pool.anyBusy() && len(exclude) < len(accounts) {
 				if err := sleepContext(ctx, 50*time.Millisecond); err != nil {
 					return providers.MediaImageResult{}, err
@@ -208,8 +217,14 @@ func (p *Provider) runRaccoonImage(
 			return providers.MediaImageResult{}, mediaErr
 		}
 		if mediaErr.Code == "rate_limit" {
-			_ = p.pool.NoteRateLimit(account, mediaErr.Message, raccoonImageModelID)
+			message := mediaErr.Message
+			if mediaErr.Detail != "" && !strings.Contains(message, mediaErr.Detail) {
+				message = strings.TrimSpace(message + " [" + mediaErr.Detail + "]")
+			}
+			_ = p.pool.NoteRateLimit(account, message, raccoonImageModelID)
 			rateRetries++
+		} else if mediaErr.Code == "no_credit" {
+			_ = p.pool.NoteCreditExhausted(account, mediaErr.Message)
 		} else {
 			p.noteMediaFailure(account, mediaErr)
 		}
@@ -273,7 +288,7 @@ func (p *Provider) noteMediaFailure(account *Account, mediaErr *providers.MediaE
 	case "auth":
 		_ = p.pool.NoteError(account, mediaErr.Message, false, true)
 	case "no_credit":
-		_ = p.pool.NoteError(account, mediaErr.Message, true, false)
+		_ = p.pool.NoteCreditExhausted(account, mediaErr.Message)
 	case "upstream":
 		soft := mediaErr.Status == 0 || mediaErr.Status >= http.StatusInternalServerError
 		_ = p.pool.NoteError(account, mediaErr.Message, soft, false)
@@ -317,11 +332,11 @@ func mediaErrorFromRaccoon(err error) *providers.MediaError {
 	if errors.As(err, &apiErr) && apiErr != nil {
 		code := "upstream"
 		switch {
+		case apiErr.Kind == KindCreditExhausted || apiErr.Status == http.StatusPaymentRequired:
+			code = "no_credit"
 		case apiErr.Status == http.StatusUnauthorized || apiErr.Status == http.StatusForbidden:
 			code = "auth"
-		case apiErr.Status == http.StatusPaymentRequired:
-			code = "no_credit"
-		case apiErr.Status == http.StatusTooManyRequests:
+		case apiErr.Status == http.StatusTooManyRequests || apiErr.Kind == KindRateLimited:
 			code = "rate_limit"
 		case apiErr.Status >= http.StatusBadRequest && apiErr.Status < http.StatusInternalServerError:
 			code = "invalid_request"
@@ -333,7 +348,7 @@ func mediaErrorFromRaccoon(err error) *providers.MediaError {
 			message = "Raccoon 生图请求失败"
 		}
 		return &providers.MediaError{
-			Code: code, Message: message, Status: apiErr.Status,
+			Code: code, Message: message, Status: apiErr.Status, Detail: apiErr.Code,
 		}
 	}
 	return &providers.MediaError{Code: "upstream", Message: "Raccoon 生图请求失败"}

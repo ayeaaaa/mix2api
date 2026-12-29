@@ -378,6 +378,7 @@ func (p *Provider) IdentityHeaders(options IdentityOptions) http.Header {
 	cfg := p.Config()
 	options.Realm = p.realm
 	options.Versions = cfg.IdentityVersions
+	options.DesktopCompat = options.DesktopCompat || cfg.DesktopChatCompat
 	if strings.TrimSpace(options.PrivateData) == "" {
 		options.PrivateData = cfg.PrivateData
 	}

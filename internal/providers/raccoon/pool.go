@@ -223,6 +223,7 @@ func NewPool(dir string, cfg Config) (*Pool, error) {
 			proxySlot:     strings.TrimSpace(loadedAuth.auth.ProxySlot),
 			pool:          p,
 			maxConcurrent: maxConcurrent,
+			hourlyLimit:   boundedInt(cfg.HourlyLimit, defaultHourlyLimit, 0, maxHourlyLimit),
 		}
 		accounts = append(accounts, account)
 		loaded[uid] = true
@@ -633,7 +634,7 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 	if affinityUID != "" && !exclude[affinityUID] {
 		for _, account := range accounts {
 			state := account.selectionState(now, model)
-			if !state.live || state.uid != affinityUID || state.active >= state.max || state.modelCooling {
+			if !state.live || state.uid != affinityUID || state.active >= state.max || state.modelCooling || state.hourlyBlocked {
 				continue
 			}
 			if egressEnabled && !transport.EgressAllowed(account.ProxyURL()) {
@@ -658,12 +659,22 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 		recent429   int
 	}
 	candidates := make([]candidate, 0, len(accounts))
+	hourlyBlocked := false
+	var hourlyRetryAfter time.Duration
 	for _, account := range accounts {
 		state := account.selectionState(now, model)
 		if !state.live || exclude[state.uid] || state.active >= state.max || state.modelCooling {
 			continue
 		}
 		if !account.Ready(now, model) {
+			continue
+		}
+		if state.hourlyBlocked {
+			hourlyBlocked = true
+			if state.hourlyRetryAfter > 0 &&
+				(hourlyRetryAfter == 0 || state.hourlyRetryAfter < hourlyRetryAfter) {
+				hourlyRetryAfter = state.hourlyRetryAfter
+			}
 			continue
 		}
 		candidates = append(candidates, candidate{
@@ -680,6 +691,12 @@ func (p *Pool) Pick(model, sessionKey string, exclude map[string]bool, routing .
 		})
 	}
 	if len(candidates) == 0 {
+		if hourlyBlocked {
+			if hourlyRetryAfter <= 0 {
+				hourlyRetryAfter = time.Second
+			}
+			return nil, &HourlyLimitError{RetryAfter: hourlyRetryAfter}
+		}
 		return nil, ErrNoAccount
 	}
 	selected := candidates
@@ -1168,12 +1185,14 @@ func (p *Pool) SetConfig(cfg Config) {
 		return
 	}
 	max := maxConcurrentFor(cfg)
+	hourlyLimit := boundedInt(cfg.HourlyLimit, defaultHourlyLimit, 0, maxHourlyLimit)
 	p.mu.Lock()
 	p.cfg = cfg
 	accounts := append([]*Account(nil), p.accounts...)
 	p.mu.Unlock()
 	for _, account := range accounts {
 		account.setMaxConcurrent(max)
+		account.setHourlyLimit(hourlyLimit)
 	}
 }
 
@@ -1404,6 +1423,21 @@ func (p *Pool) NoteRateLimit(a *Account, message, model string) error {
 		a.mu.Lock()
 		redacted := secrets.Redact(message, authSecretValues(a.Auth)...)
 		redacted = truncateRunes(redacted, maxNoteRunes)
+		if risk := riskControlCode(message); risk != "" {
+			if !strings.Contains(redacted, risk) {
+				redacted = truncateRunes(strings.TrimSpace(redacted+" ["+risk+"]"), maxNoteRunes)
+			}
+			a.State.LastError = redacted
+			if a.rateErrCount < rateErrCap {
+				a.rateErrCount++
+			}
+			until := now.Add(riskControlCooldown(risk))
+			if until.After(a.State.CoolUntil) {
+				a.State.CoolUntil = until
+			}
+			a.mu.Unlock()
+			return
+		}
 		a.State.LastError = redacted
 		if a.rateErrCount < rateErrCap {
 			a.rateErrCount++
@@ -1444,6 +1478,30 @@ func (p *Pool) NoteRateLimit(a *Account, message, model string) error {
 				}
 			}
 		}
+		a.mu.Unlock()
+	})
+}
+
+// NoteCreditExhausted records account-level quota/credit exhaustion and parks
+// the account for the upstream credit cooldown window. It never permanently
+// disables the account.
+func (p *Pool) NoteCreditExhausted(a *Account, message string) error {
+	if a == nil {
+		return nil
+	}
+	if p == nil {
+		return errors.New("raccoon: pool is nil")
+	}
+	now := p.timeNow()
+	return p.mutateState(func() {
+		a.mu.Lock()
+		redacted := secrets.Redact(message, authSecretValues(a.Auth)...)
+		a.State.LastError = truncateRunes(redacted, maxNoteRunes)
+		until := now.Add(creditCooldown)
+		if until.After(a.State.CoolUntil) {
+			a.State.CoolUntil = until
+		}
+		a.State.ErrCount = 0
 		a.mu.Unlock()
 	})
 }

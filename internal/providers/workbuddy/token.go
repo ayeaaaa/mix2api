@@ -3,6 +3,8 @@ package workbuddy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,6 +158,27 @@ func tokenAccountRefreshRevoked(auth Auth) bool {
 	return false
 }
 
+func refreshTokenDigest(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func authRefreshUncertain(auth Auth) bool {
+	digest := strings.TrimSpace(auth.UncertainRefreshDigest)
+	return digest != "" && digest == refreshTokenDigest(auth.RefreshToken)
+}
+
+func tokenUncertainMessage(auth Auth) string {
+	if message := strings.TrimSpace(auth.LastAuthError); message != "" {
+		return message
+	}
+	return "凭证刷新结果未知，已暂停重复提交，请重新授权"
+}
+
 // tokenAccount500RefreshEligible is the shared eligibility check for both
 // scheduling and the timer callback: a refreshable OAuth credential that is
 // still present, not API-key backed, has a refresh token, and is not revoked.
@@ -272,6 +295,14 @@ func (p *Provider) ensureToken(ctx context.Context, a *Account, mode tokenRefres
 	}
 	if tokenAuthIsAPIKey(snapshot.auth) {
 		return false, nil
+	}
+	if authRefreshUncertain(snapshot.auth) {
+		now := p.tokenNowTime()
+		if tokenCredentialValid(snapshot.auth, snapshot.tokenExpired, now) &&
+			!snapshot.auth.UncertainAccessRejected {
+			return false, nil
+		}
+		return false, errors.New(tokenUncertainMessage(snapshot.auth))
 	}
 	if mode != tokenRefreshForced && !tokenRefreshNeeded(snapshot.auth, p.tokenNowTime(), mode) {
 		return false, nil
@@ -415,6 +446,13 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 	if tokenAuthIsAPIKey(snapshot.auth) {
 		return false, nil
 	}
+	if authRefreshUncertain(snapshot.auth) {
+		if tokenCredentialValid(snapshot.auth, snapshot.tokenExpired, p.tokenNowTime()) &&
+			!snapshot.auth.UncertainAccessRejected {
+			return false, nil
+		}
+		return false, errors.New(tokenUncertainMessage(snapshot.auth))
+	}
 	if mode != tokenRefreshForced && !tokenRefreshNeeded(snapshot.auth, p.tokenNowTime(), mode) {
 		return false, nil
 	}
@@ -461,7 +499,7 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 			}
 			return false, nil
 		}
-		return p.noteTokenTransient(a, snapshot, err)
+		return p.noteTokenUncertain(a, snapshot, err)
 	}
 	defer response.Body.Close()
 
@@ -489,19 +527,23 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 			}
 			return false, nil
 		}
+		if response.StatusCode >= 500 {
+			return p.noteTokenUncertain(a, snapshot,
+				fmt.Errorf("token refresh HTTP %d", response.StatusCode))
+		}
 		return p.noteTokenTransient(a, snapshot,
 			fmt.Errorf("token refresh HTTP %d", response.StatusCode))
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxAuthBody))
 	if err != nil {
-		return p.noteTokenTransient(a, snapshot, errors.New("token refresh response read failed"))
+		return p.noteTokenUncertain(a, snapshot, errors.New("token refresh response read failed"))
 	}
 	payload := map[string]json.RawMessage{}
 	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
-		// A 2xx body that is HTML, empty, null, or malformed is a transient
-		// upstream/proxy failure, not proof that the refresh token is dead.
-		return p.noteTokenTransient(a, snapshot,
+		// A 2xx body that is HTML, empty, null, or malformed is an uncertain
+		// exchange: the upstream may already have rotated the one-time token.
+		return p.noteTokenUncertain(a, snapshot,
 			errors.New("token refresh returned an invalid response"))
 	}
 
@@ -514,10 +556,13 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 			detail = "token refresh rejected (refresh token revoked / invalid_grant); sign in again"
 		}
 		message := tokenTerminalMessage(auth.UID, detail)
-		if p.noteTokenTerminal(a, snapshot, message, revoked) {
-			return false, errors.New(message)
+		if revoked {
+			if p.noteTokenTerminal(a, snapshot, message, true) {
+				return false, errors.New(message)
+			}
+			return false, nil
 		}
-		return false, nil
+		return p.noteTokenUncertain(a, snapshot, errors.New(detail))
 	}
 	rotatedRefresh := strings.TrimSpace(decodeAuthString(data["refreshToken"]))
 	expiry := decodeEpochTime(data["expiresAt"])
@@ -589,10 +634,8 @@ func (p *Provider) tokenRefreshHeaders(auth Auth) http.Header {
 	if domain == "" {
 		domain = domainForRealm(p.realm)
 	}
-	source := "plugin"
 	language := "en-US"
 	if p.realm == realmCN {
-		source = "workbuddy"
 		language = "zh-CN"
 	}
 
@@ -604,11 +647,18 @@ func (p *Provider) tokenRefreshHeaders(auth Auth) http.Header {
 	headers.Set("Origin", origin)
 	headers.Set("Referer", origin+"/")
 	headers.Set("X-Refresh-Token", strings.TrimSpace(auth.RefreshToken))
-	headers.Set("X-Auth-Refresh-Source", source)
+	headers.Set("X-Auth-Refresh-Source", "plugin")
 	headers.Set("X-User-Id", strings.TrimSpace(auth.UID))
 	headers.Set("X-Domain", domain)
 	headers.Set("X-CodeBuddy-Request", "1")
 	headers.Set("Accept-Language", language)
+	headers.Set("X-Client-Version", p.DesktopVersion())
+	headers.Set("X-Client-Platform", desktopClientPlatform())
+	headers.Set("X-Client-Product", desktopClientProduct(p.realm))
+	mergeHeaders(headers, traceHeaders(false))
+	if deviceToken := ResolveDeviceTokenForAccount(p.accountsDir, p.realm, auth.UID, authDeviceToken(auth)); deviceToken != "" {
+		headers.Set("X-Device-Token", deviceToken)
+	}
 	if enterpriseID := strings.TrimSpace(auth.EnterpriseID); enterpriseID != "" {
 		headers.Set("X-Enterprise-Id", enterpriseID)
 	}
@@ -647,6 +697,8 @@ func (p *Provider) applyRefreshedToken(
 	}
 	a.Auth.LastAuthError = ""
 	a.Auth.LastAuthErrorAt = 0
+	a.Auth.UncertainRefreshDigest = ""
+	a.Auth.UncertainAccessRejected = false
 	a.tokenExpired = false
 	a.State.LastError = ""
 	a.State.LastErrorAt = time.Time{}
@@ -721,6 +773,8 @@ func (p *Provider) noteTokenTerminal(a *Account, snapshot tokenAccountSnapshot, 
 		a.Auth.LastAuthError = message
 		a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
 	}
+	a.Auth.UncertainRefreshDigest = ""
+	a.Auth.UncertainAccessRejected = false
 	if !a.State.ManualDisabled && !tokenAuthIsAPIKey(a.Auth) {
 		a.State.Disabled = true
 		a.State.Reason = message
@@ -753,9 +807,45 @@ func (p *Provider) recordAccountAuthError(a *Account, snapshot tokenAccountSnaps
 	now := p.tokenNowTime()
 	a.Auth.LastAuthError = message
 	a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	if a.Auth.UncertainRefreshDigest != "" &&
+		a.Auth.UncertainRefreshDigest == refreshTokenDigest(a.Auth.RefreshToken) {
+		a.Auth.UncertainAccessRejected = true
+		a.tokenExpired = true
+	}
 	a.mu.Unlock()
 	_ = p.persistRefreshedToken(a)
 	return true
+}
+
+// noteTokenUncertain records an ambiguous refresh exchange bound to the
+// refresh-token digest. The same one-time token must never be replayed; a
+// still-valid access token may keep serving until it expires or is rejected.
+func (p *Provider) noteTokenUncertain(a *Account, snapshot tokenAccountSnapshot, cause error) (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	a.mu.Lock()
+	if !tokenCredentialsCurrentLocked(a, snapshot) {
+		a.mu.Unlock()
+		return false, nil
+	}
+	message := "凭证刷新结果未知，已暂停重复提交，请重新授权"
+	now := p.tokenNowTime()
+	digest := refreshTokenDigest(a.Auth.RefreshToken)
+	if digest != "" {
+		a.Auth.UncertainRefreshDigest = digest
+	}
+	a.Auth.LastAuthError = message
+	a.Auth.LastAuthErrorAt = float64(now.UnixNano()) / float64(time.Second)
+	a.State.LastError = message
+	a.State.LastErrorAt = now
+	valid := tokenCredentialValid(a.Auth, a.tokenExpired, now) && !a.Auth.UncertainAccessRejected
+	a.mu.Unlock()
+	_ = p.persistRefreshedToken(a)
+	if valid {
+		return false, nil
+	}
+	return false, errors.New(message)
 }
 
 // noteTokenTransient records a network/upstream failure without replacing the

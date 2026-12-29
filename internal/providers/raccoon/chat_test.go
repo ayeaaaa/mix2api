@@ -40,6 +40,7 @@ type chatFake struct {
 	// statusByToken overrides the HTTP status per bearer token.
 	statusByToken map[string]int
 	errorMessage  string
+	errorCode     string
 
 	// embedded is emitted as the only SSE frame when non-empty.
 	embedded string
@@ -245,6 +246,7 @@ func (f *chatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 	sseBody := f.sseBody
 	truncateAfter := f.truncateAfter
 	errorMessage := f.errorMessage
+	errorCode := f.errorCode
 	started := f.chatStarted
 	block := f.blockAfterHeaders
 	hang := f.hang
@@ -261,7 +263,11 @@ func (f *chatFake) serveChat(w http.ResponseWriter, r *http.Request) {
 		if errorMessage == "" {
 			errorMessage = fmt.Sprintf("chat failed with HTTP %d", status)
 		}
-		writeCatalogJSON(w, status, map[string]any{"message": errorMessage})
+		payload := map[string]any{"message": errorMessage}
+		if errorCode != "" {
+			payload["code"] = errorCode
+		}
+		writeCatalogJSON(w, status, payload)
 		return
 	}
 

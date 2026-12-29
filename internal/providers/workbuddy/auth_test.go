@@ -482,25 +482,25 @@ func TestResolveDeviceTokenLiteralFileCacheAndLimit(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("tok-rotated"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	now = time.Unix(1299, 0)
+	now = time.Unix(1004, 0)
 	if got, _ := ResolveDeviceToken(dir); got != "tok-file" {
-		t.Fatalf("cache inside TTL = %q", got)
+		t.Fatalf("cache inside 5s TTL = %q", got)
 	}
-	now = time.Unix(1301, 0)
+	now = time.Unix(1006, 0)
 	if got, _ := ResolveDeviceToken(dir); got != "tok-rotated" {
-		t.Fatalf("cache after TTL = %q", got)
+		t.Fatalf("cache after 5s TTL = %q", got)
 	}
 
 	writeSettings(t, dir, map[string]any{
 		"upstream": map[string]any{"device_token": "tok-literal", "device_token_file": tokenFile},
 	})
 	resetDeviceTokenCache()
-	if got, _ := ResolveDeviceToken(dir); got != "tok-literal" {
-		t.Fatalf("literal should win over file: %q", got)
+	if got, _ := ResolveDeviceToken(dir); got != "tok-rotated" {
+		t.Fatalf("file should win over static literal: %q", got)
 	}
 
 	oversized := filepath.Join(dir, "oversized")
-	if err := os.WriteFile(oversized, []byte(strings.Repeat("x", 1025)), 0600); err != nil {
+	if err := os.WriteFile(oversized, []byte(strings.Repeat("x", maxDeviceToken+1)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	writeSettings(t, dir, map[string]any{
@@ -531,11 +531,7 @@ func writeSettings(t *testing.T, dir string, value map[string]any) {
 }
 
 func resetDeviceTokenCache() {
-	deviceTokenCache.mu.Lock()
-	deviceTokenCache.key = ""
-	deviceTokenCache.token = ""
-	deviceTokenCache.at = time.Time{}
-	deviceTokenCache.mu.Unlock()
+	ResetDeviceTokenCache()
 }
 
 func TestFetchProfileMockHTTP(t *testing.T) {

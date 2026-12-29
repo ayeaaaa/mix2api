@@ -790,12 +790,14 @@ func (p *Pool) NoteSuccess(a *Account) error {
 	defer p.stateMu.Unlock()
 
 	a.mu.Lock()
-	changed := a.State.ErrCount != 0 || a.State.CoolUntil != 0 || a.State.LastError != "" || a.authErrCount != 0
+	changed := a.State.ErrCount != 0 || a.State.CoolUntil != 0 || a.State.LastError != "" ||
+		a.authErrCount != 0 || a.State.CreditExhaustedStreak != 0
 	if changed {
 		a.State.ErrCount = 0
 		a.State.CoolUntil = 0
 		a.State.LastError = ""
 		a.authErrCount = 0
+		a.State.CreditExhaustedStreak = 0
 	}
 	a.mu.Unlock()
 	if !changed {
@@ -853,6 +855,7 @@ func (p *Pool) NoteError(a *Account, message string, soft, terminal bool) error 
 		a.mu.Lock()
 		redacted := truncateRunes(redactText(message, codeartsSecretValues(a.Auth)), maxStateNoteRunes)
 		a.State.LastError = redacted
+		a.State.CreditExhaustedStreak = 0
 		switch {
 		case terminal:
 			if !a.State.ManualDisabled {
@@ -949,6 +952,51 @@ func (p *Pool) NoteTimedCooldown(a *Account, message string, cooldown time.Durat
 	})
 }
 
+// NoteCreditExhausted applies upstream v2.9.4's per-account exponential credit
+// cooldown: base * 2^(streak-1), capped at max(base, 3600s), with the streak
+// capped at 6 and persisted so a restart cannot reset the backoff. It returns
+// the applied cooldown duration.
+func (p *Pool) NoteCreditExhausted(a *Account, message string) (time.Duration, error) {
+	if a == nil {
+		return 0, nil
+	}
+	if p == nil {
+		return 0, errors.New("codearts: pool is nil")
+	}
+	now := p.nowTime()
+	cooldowns := p.cooldownConfig()
+	base := time.Duration(cooldowns.credit * float64(time.Second))
+	var delay time.Duration
+	err := p.mutateState(func() {
+		a.mu.Lock()
+		redacted := truncateRunes(redactText(message, codeartsSecretValues(a.Auth)), maxStateNoteRunes)
+		a.State.LastError = redacted
+		if a.State.CreditExhaustedStreak < 6 {
+			a.State.CreditExhaustedStreak++
+		}
+		if base > 0 {
+			streak := a.State.CreditExhaustedStreak
+			if streak < 1 {
+				streak = 1
+			}
+			capDuration := base
+			if minimumCap := 3600 * time.Second; capDuration < minimumCap {
+				capDuration = minimumCap
+			}
+			delay = base * time.Duration(1<<uint(streak-1))
+			if delay > capDuration {
+				delay = capDuration
+			}
+			a.State.CoolUntil = unixSeconds(now.Add(delay))
+		} else {
+			a.State.CoolUntil = 0
+		}
+		a.State.ErrCount = 0
+		a.mu.Unlock()
+	})
+	return delay, err
+}
+
 // authBackoffCap bounds the exponential multiplier so the backoff stops
 // growing after a handful of consecutive auth failures.
 const authBackoffCap = 6
@@ -1026,6 +1074,7 @@ func (p *Pool) Enable(uid string) error {
 		account.State.LastError = ""
 		account.State.ErrCount = 0
 		account.State.CoolUntil = 0
+		account.State.CreditExhaustedStreak = 0
 		account.mu.Unlock()
 	})
 }
@@ -1040,6 +1089,7 @@ func (p *Pool) ClearCooldown(uid string) error {
 		account.mu.Lock()
 		account.State.CoolUntil = 0
 		account.State.ErrCount = 0
+		account.State.CreditExhaustedStreak = 0
 		account.mu.Unlock()
 	})
 }
@@ -1515,6 +1565,7 @@ func (p *Pool) reimportAccount(account *Account, path string, auth Auth) (*Accou
 		account.State.LastError = ""
 		account.State.ErrCount = 0
 		account.State.CoolUntil = 0
+		account.State.CreditExhaustedStreak = 0
 	}
 	account.mu.Unlock()
 	account.modelsMu.Unlock()

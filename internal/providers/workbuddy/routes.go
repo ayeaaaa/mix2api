@@ -653,6 +653,11 @@ func (p *Provider) Routes() []providers.Route {
 		{Method: http.MethodPost, Path: "/scheduler/trigger", Auth: panel, Handler: p.handleSchedulerTrigger},
 		{Method: http.MethodPost, Path: "/scheduler/toggle", Auth: panel, Handler: p.handleSchedulerToggle},
 		{Method: http.MethodPost, Path: "/settings/restriction/reset", Auth: panel, Handler: p.handleSettingsRestrictionReset},
+		{Method: http.MethodGet, Path: "/settings/device-token", Auth: panel, Handler: p.handleDeviceTokenGet},
+		{Method: http.MethodPut, Path: "/settings/device-token", Auth: panel, Handler: p.handleDeviceTokenPut},
+		{Method: http.MethodPost, Path: "/settings/device-token", Auth: panel, Handler: p.handleDeviceTokenPut},
+		{Method: http.MethodDelete, Path: "/settings/device-token", Auth: panel, Handler: p.handleDeviceTokenDelete},
+		{Method: http.MethodPost, Path: "/settings/device-token/reload", Auth: panel, Handler: p.handleDeviceTokenReload},
 	}
 }
 
@@ -3424,6 +3429,7 @@ func (p *Provider) settingsView() map[string]any {
 		"catalog_remote_enabled":         intlCfg.CatalogRemoteEnabled,
 		"identity_versions":              versions,
 		"identity":                       map[string]any{"private_data": intlCfg.PrivateData, "versions": versions},
+		"desktop_chat_compat":            intlCfg.DesktopChatCompat,
 		"account_max_concurrent":         intlCfg.AccountMaxConcurrent,
 		"realm_fallback_enabled":         intlCfg.RealmFallbackEnabled,
 		"realm_fallback_chain":           p.realmFallbackChainSetting(settings),
@@ -3434,7 +3440,9 @@ func (p *Provider) settingsView() map[string]any {
 			"body_timeout_by_effort":       cloneTimeoutMap(intlCfg.BodyTimeoutByEffort),
 			"body_timeout_by_model":        cloneTimeoutMap(intlCfg.BodyTimeoutByModel),
 			"body_timeout_by_model_effort": cloneTimeoutMap(intlCfg.BodyTimeoutByModelEffort),
+			"device_token_intl":            readUpstreamDeviceConfig(p.accountsDir).DeviceTokenIntl,
 		},
+		"device_token_status": DeviceTokenStatus(p.accountsDir, "", "", ""),
 	}
 	return view
 }
@@ -3534,7 +3542,7 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	for _, key := range []string{
 		"auto_switch_product", "auto_switch_products", "identity_versions",
 		"account_max_concurrent", "catalog_remote_enabled", "realm_fallback_enabled",
-		"realm_fallback_chain",
+		"realm_fallback_chain", "desktop_chat_compat",
 	} {
 		if value, present := payload[key]; present {
 			globalPatch[key] = value
@@ -3559,6 +3567,49 @@ func (p *Provider) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 			if value, exists := upstream[key]; exists {
 				globalPatch[key] = value
 			}
+		}
+		devicePatch := map[string]any{}
+		if value, exists := upstream["device_token"]; exists {
+			text, ok := value.(string)
+			if !ok {
+				writeWBAdminError(w, wbBadRequest("upstream.device_token must be a string"))
+				return
+			}
+			devicePatch["device_token"] = strings.TrimSpace(text)
+		}
+		if value, exists := upstream["device_token_file"]; exists {
+			text, ok := value.(string)
+			if !ok {
+				writeWBAdminError(w, wbBadRequest("upstream.device_token_file must be a string"))
+				return
+			}
+			devicePatch["device_token_file"] = strings.TrimSpace(text)
+		}
+		if value, exists := upstream["device_token_intl"]; exists {
+			enabled, ok := value.(bool)
+			if !ok {
+				writeWBAdminError(w, wbBadRequest("upstream.device_token_intl must be true or false"))
+				return
+			}
+			devicePatch["device_token_intl"] = enabled
+		}
+		if len(devicePatch) > 0 {
+			existing := map[string]any{}
+			if p.store != nil {
+				if settings, err := p.store.Load(); err == nil {
+					if rawUpstream, ok := settings["upstream"].(map[string]any); ok {
+						for key, value := range rawUpstream {
+							existing[key] = value
+						}
+					}
+				}
+			}
+			for key, value := range devicePatch {
+				existing[key] = value
+			}
+			patch["upstream"] = existing
+			ResetDeviceTokenCache()
+			recognized = true
 		}
 	}
 	if raw, present := payload["identity"]; present {

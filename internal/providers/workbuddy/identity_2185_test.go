@@ -43,7 +43,7 @@ func TestCLIRequestBodyExtraVars(t *testing.T) {
 	if !ok {
 		t.Fatalf("extra_vars = %#v", out["extra_vars"])
 	}
-	if extra["initiator"] != "user" || extra["interactionType"] != "prompt" {
+	if extra["initiator"] != "user" || extra["interactionType"] != "chat" {
 		t.Fatalf("extra_vars interaction = %#v", extra)
 	}
 	harness, _ := extra["harnessMetadata"].(string)
@@ -98,25 +98,33 @@ func TestCLIRequestBodyScheduledInteraction(t *testing.T) {
 		t.Fatalf("chatBodyForProduct: %v", err)
 	}
 	extra, _ := out["extra_vars"].(map[string]any)
-	if extra["initiator"] != "agent" || extra["interactionType"] != "schedule" {
+	if extra["initiator"] != "user" || extra["interactionType"] != "chat" {
 		t.Fatalf("scheduled interaction = %#v", extra)
 	}
 }
 
-func TestNonCLIRequestBodyLeavesExtraVarsAlone(t *testing.T) {
+func TestDesktop513BodyGainsExtrasVSCodeLeavesAlone(t *testing.T) {
 	body := map[string]any{
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 	}
-	for _, product := range []string{productDesktop, productVSCode} {
-		out, err := chatBodyForProduct(body, product, Versions{})
-		if err != nil {
-			t.Fatalf("chatBodyForProduct(%s): %v", product, err)
-		}
-		if _, exists := out["extra_vars"]; exists {
-			t.Fatalf("%s unexpectedly gained extra_vars: %#v", product, out["extra_vars"])
-		}
-		if _, exists := out["cache_retention"]; exists {
-			t.Fatalf("%s unexpectedly gained cache_retention", product)
-		}
+	desktop, err := chatBodyForProduct(body, productDesktop, Versions{})
+	if err != nil {
+		t.Fatalf("chatBodyForProduct(desktop): %v", err)
+	}
+	if _, exists := desktop["extra_vars"]; !exists {
+		t.Fatalf("desktop did not gain extra_vars: %#v", desktop)
+	}
+	if desktop["cache_retention"] != "long" {
+		t.Fatalf("desktop cache_retention = %#v", desktop["cache_retention"])
+	}
+	out, err := chatBodyForProduct(body, productVSCode, Versions{})
+	if err != nil {
+		t.Fatalf("chatBodyForProduct(vscode): %v", err)
+	}
+	if _, exists := out["extra_vars"]; exists {
+		t.Fatalf("vscode unexpectedly gained extra_vars: %#v", out["extra_vars"])
+	}
+	if _, exists := out["cache_retention"]; exists {
+		t.Fatalf("vscode unexpectedly gained cache_retention: %#v", out)
 	}
 }

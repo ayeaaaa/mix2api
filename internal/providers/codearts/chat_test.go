@@ -1603,8 +1603,8 @@ func TestChatEmbeddedNestedErrorMapping(t *testing.T) {
 			name:    "nested credit code",
 			frame:   `{"error":{"code":"credit_exhausted","message":"no balance"}}`,
 			kind:    KindCreditExhausted,
-			status:  http.StatusBadRequest,
-			errType: "invalid_request_error",
+			status:  http.StatusTooManyRequests,
+			errType: "rate_limit_error",
 		},
 		{
 			name:    "nested concurrency code",
@@ -1980,11 +1980,14 @@ func TestChatCreditFailoverMarksAccountAndSucceeds(t *testing.T) {
 	if fake.callCount() != 2 {
 		t.Fatalf("calls = %d, want failover", fake.callCount())
 	}
-	if !accounts["u1"].CreditExhausted() {
-		t.Fatal("credit-exhausted account was not parked")
+	if accounts["u1"].State.CoolUntil <= float64(time.Now().Unix()) {
+		t.Fatalf("credit-exhausted account was not cooled: %+v", accounts["u1"].State)
 	}
-	if accounts["u2"].CreditExhausted() {
-		t.Fatal("healthy account was parked")
+	if accounts["u1"].State.CreditExhaustedStreak != 1 {
+		t.Fatalf("credit streak = %d, want 1", accounts["u1"].State.CreditExhaustedStreak)
+	}
+	if accounts["u2"].CreditExhausted() || accounts["u2"].State.CoolUntil > float64(time.Now().Unix()) {
+		t.Fatalf("healthy account was cooled or parked: %+v", accounts["u2"].State)
 	}
 	if accounts["u2"].activeConcurrent != 0 || accounts["u1"].activeConcurrent != 0 {
 		t.Fatalf("slot leak after credit failover: u1=%d u2=%d", accounts["u1"].activeConcurrent, accounts["u2"].activeConcurrent)
@@ -2002,19 +2005,25 @@ func TestChatAllCreditsExhaustedReturnsReadable400(t *testing.T) {
 		"messages": t5Messages(t5UserMessage("hi")),
 	}, ""))
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusBadRequest {
-		t.Fatalf("error = %v, want 400", err)
+	if !errors.As(err, &apiErr) || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("error = %v, want 429", err)
 	}
 	const want = "所有可用的 CodeArts 账号积分已耗尽，请领取积分或升级套餐。"
 	if apiErr.SafeMessage() != want {
 		t.Fatalf("message = %q, want %q", apiErr.SafeMessage(), want)
 	}
+	if apiErr.RetryAfter <= 0 || apiErr.ResetAt.IsZero() {
+		t.Fatalf("retry metadata = %v/%v, want positive", apiErr.RetryAfter, apiErr.ResetAt)
+	}
 	if fake.callCount() != 2 {
 		t.Fatalf("calls = %d", fake.callCount())
 	}
 	for uid, account := range accounts {
-		if !account.CreditExhausted() {
-			t.Fatalf("%s was not marked credit exhausted", uid)
+		if account.State.CoolUntil <= float64(time.Now().Unix()) {
+			t.Fatalf("%s was not cooled after credit exhaustion", uid)
+		}
+		if account.State.CreditExhaustedStreak != 1 {
+			t.Fatalf("%s credit streak = %d, want 1", uid, account.State.CreditExhaustedStreak)
 		}
 		if account.activeConcurrent != 0 {
 			t.Fatalf("%s slot leak: %d", uid, account.activeConcurrent)
@@ -2263,11 +2272,14 @@ func TestChatAllKnownZeroCreditsReturnsReadable400(t *testing.T) {
 		"messages": t5Messages(t5UserMessage("hi")),
 	}, ""))
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.Kind != KindCreditExhausted || apiErr.HTTPStatus() != http.StatusBadRequest {
-		t.Fatalf("error = %v, want readable credit-exhausted 400", err)
+	if !errors.As(err, &apiErr) || apiErr.Kind != KindCreditExhausted || apiErr.HTTPStatus() != http.StatusTooManyRequests {
+		t.Fatalf("error = %v, want readable credit-exhausted 429", err)
 	}
 	if apiErr.SafeMessage() != allCreditsExhaustedMessage {
 		t.Fatalf("message = %q, want %q", apiErr.SafeMessage(), allCreditsExhaustedMessage)
+	}
+	if apiErr.RetryAfter <= 0 || apiErr.ResetAt.IsZero() {
+		t.Fatalf("retry metadata = %v/%v, want positive", apiErr.RetryAfter, apiErr.ResetAt)
 	}
 	if fake.callCount() != 0 {
 		t.Fatalf("upstream calls = %d, want 0", fake.callCount())
@@ -2596,7 +2608,7 @@ func TestChatEgressErrorsDoNotCool(t *testing.T) {
 }
 
 func TestChatCooldownConfigPaths(t *testing.T) {
-	t.Run("default credit exhausted still parks", func(t *testing.T) {
+	t.Run("default credit cooldown is exponential and recoverable", func(t *testing.T) {
 		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
 			if r.Header.Get("x-auth-token") == "cloud-token-u1" {
 				w.WriteHeader(http.StatusBadRequest)
@@ -2611,14 +2623,51 @@ func TestChatCooldownConfigPaths(t *testing.T) {
 			"messages": t5Messages(t5UserMessage("hi")),
 		}, ""))
 		if err != nil {
+			t.Fatalf("OpenChat: %v (u2 should serve after u1 cools)", err)
+		}
+		_ = t5CollectFrames(t, stream)
+		if accounts["u1"].State.CoolUntil <= float64(time.Now().Unix()) {
+			t.Fatalf("credit exhaustion did not cool: %+v", accounts["u1"].State)
+		}
+		if accounts["u1"].State.CreditExhaustedStreak != 1 {
+			t.Fatalf("credit streak = %d, want 1", accounts["u1"].State.CreditExhaustedStreak)
+		}
+		if !strings.Contains(accounts["u1"].State.LastError, "积分") {
+			t.Fatalf("u1 last_error = %q, want the credit marker", accounts["u1"].State.LastError)
+		}
+		if fake.callCount() != 2 {
+			t.Fatalf("calls = %d, want 2", fake.callCount())
+		}
+	})
+
+	t.Run("explicit zero credit cooldown still parks", func(t *testing.T) {
+		fake, _ := newT5Fake(t, func(w http.ResponseWriter, r *http.Request, call int) {
+			if r.Header.Get("x-auth-token") == "cloud-token-u1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error_msg":"积分已耗尽"}`)
+				return
+			}
+			t5WriteSuccess(w)
+		})
+		provider, accounts := newT5Provider(t, "u1", "u2")
+		cfg, err := SaveConfig(provider.store, map[string]any{"credit_cooldown_seconds": 0})
+		if err != nil {
+			t.Fatalf("SaveConfig: %v", err)
+		}
+		provider.pool.SetConfig(cfg)
+		stream, err := provider.OpenChat(context.Background(), t5Request(t, map[string]any{
+			"model":    "GLM-5.2",
+			"messages": t5Messages(t5UserMessage("hi")),
+		}, ""))
+		if err != nil {
 			t.Fatalf("OpenChat: %v (u2 should serve after u1 parks)", err)
 		}
 		_ = t5CollectFrames(t, stream)
 		if accounts["u1"].State.CoolUntil != 0 {
-			t.Fatalf("credit exhaustion cooled instead of parking: %+v", accounts["u1"].State)
+			t.Fatalf("explicit zero credit cooldown cooled instead of parking: %+v", accounts["u1"].State)
 		}
-		if !strings.Contains(accounts["u1"].State.LastError, "积分") {
-			t.Fatalf("u1 last_error = %q, want the credit park marker", accounts["u1"].State.LastError)
+		if !accounts["u1"].CreditExhausted() {
+			t.Fatal("explicit zero credit cooldown did not park the account")
 		}
 		if fake.callCount() != 2 {
 			t.Fatalf("calls = %d, want 2", fake.callCount())

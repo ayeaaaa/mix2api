@@ -381,11 +381,11 @@ func TestTokenEnsureTerminalFailures(t *testing.T) {
 			wantDisabled: true,
 		},
 		{
-			name:         "no-token",
+			name:         "no-token-uncertain",
 			status:       http.StatusOK,
 			body:         `{"code":0,"data":{}}`,
 			wantCalls:    1,
-			wantDisabled: true,
+			wantDisabled: false,
 		},
 		{
 			name:         "no-refresh-token",
@@ -629,7 +629,7 @@ func TestTokenEnsureProxyHeadersAndTimeout(t *testing.T) {
 			name:           "cn",
 			realm:          realmCN,
 			wantOrigin:     "https://www.codebuddy.cn",
-			wantSource:     "workbuddy",
+			wantSource:     "plugin",
 			wantLanguage:   "zh-CN",
 			wantDomain:     "custom.example",
 			wantPathSuffix: "/v2/plugin/auth/token/refresh",

@@ -80,6 +80,11 @@ const (
 	KindRateLimited
 	// KindUpstream means the upstream returned a 5xx response.
 	KindUpstream
+	// KindCreditExhausted means the account has no quota/credits left. It is
+	// account-scoped, not a request validation error, and cools for the credit
+	// window before another attempt. Keep 7 because chat.go defines
+	// KindUnavailable as 6.
+	KindCreditExhausted ErrorKind = 7
 )
 
 // APIError is a classified Raccoon HTTP failure. Message is always redacted:
@@ -92,6 +97,11 @@ type APIError struct {
 	// example the trusted-device 100002 "already bound" signal). It is never a
 	// credential.
 	Code string
+
+	// RetryAfter and ResetAt carry rate-limit metadata for the generic API's
+	// Retry-After and reset headers.
+	RetryAfter time.Duration
+	ResetAt    time.Time
 
 	// Egress marks a failure charged to the proxy egress rather than the
 	// account: a transport error or a 502/503/504.
@@ -129,6 +139,8 @@ func (e *APIError) HTTPStatus() int {
 		return http.StatusBadGateway
 	case KindRateLimited:
 		return http.StatusTooManyRequests
+	case KindCreditExhausted:
+		return http.StatusTooManyRequests
 	case KindUnavailable:
 		return http.StatusServiceUnavailable
 	case KindTransient:
@@ -158,10 +170,26 @@ func (e *APIError) SafeMessage() string {
 
 // ErrorType returns the OpenAI error type for the classified failure.
 func (e *APIError) ErrorType() string {
-	if e != nil && e.Kind == KindRateLimited {
+	if e != nil && (e.Kind == KindRateLimited || e.Kind == KindCreditExhausted) {
 		return "rate_limit_error"
 	}
 	return "invalid_request_error"
+}
+
+// RetryDelay implements providers.RetryMetadata.
+func (e *APIError) RetryDelay() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.RetryAfter
+}
+
+// RetryReset implements providers.RetryMetadata.
+func (e *APIError) RetryReset() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	return e.ResetAt
 }
 
 // GatewayHint returns v1's optional explanation for a classified upstream
@@ -171,6 +199,9 @@ func (e *APIError) ErrorType() string {
 func (e *APIError) GatewayHint() string {
 	if e == nil {
 		return ""
+	}
+	if e.Kind == KindCreditExhausted {
+		return "account credits exhausted at upstream; waiting for daily check-in to restore"
 	}
 	message := strings.ToLower(strings.TrimSpace(e.Message))
 	if e.Status == http.StatusPaymentRequired ||
@@ -376,24 +407,18 @@ func (c *HTTPClient) resolve(path string) string {
 }
 
 func newAPIError(status int, body []byte, redactValues ...string) *APIError {
-	kind := KindTransient
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		kind = KindAuth
-	case status == http.StatusBadRequest:
-		kind = KindBadRequest
-	case status == http.StatusNotFound:
-		kind = KindNotFound
-	case status == http.StatusTooManyRequests:
-		kind = KindRateLimited
-	case status >= 500:
-		kind = KindUpstream
+	message := errorMessage(body, redactValues...)
+	code := errorCode(body)
+	combined := strings.TrimSpace(code + " " + string(body) + " " + message)
+	if risk := riskControlCode(combined); risk != "" && (status == 0 || status == http.StatusForbidden || status == http.StatusTooManyRequests) {
+		code = risk
 	}
+	kind := classifyHTTPError(status, string(body), message, code)
 	return &APIError{
 		Kind:    kind,
 		Status:  status,
-		Message: errorMessage(body, redactValues...),
-		Code:    errorCode(body),
+		Message: message,
+		Code:    code,
 		Egress:  status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout,
 	}
 }
@@ -406,12 +431,24 @@ func errorCode(body []byte) string {
 	if err := json.Unmarshal(body, &payload); err != nil || payload == nil {
 		return ""
 	}
-	if data, ok := payload["data"].(map[string]any); ok {
-		if code := errorCodeValue(data); code != "" {
+	for _, container := range []map[string]any{
+		payload,
+		mapValue(payload["error"]),
+		mapValue(payload["data"]),
+	} {
+		if container == nil {
+			continue
+		}
+		if code := errorCodeValue(container); code != "" {
 			return code
 		}
 	}
-	return errorCodeValue(payload)
+	return ""
+}
+
+func mapValue(value any) map[string]any {
+	object, _ := value.(map[string]any)
+	return object
 }
 
 func errorCodeValue(payload map[string]any) string {

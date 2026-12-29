@@ -132,32 +132,32 @@ func TestIdentityDesktopUAVersions(t *testing.T) {
 	t.Setenv("WB_VSCODE_IDE_VERSION", "")
 	t.Setenv("WB_IDENTITY_NODE_VERSION", "")
 
-	if got, want := desktopUA("intl"), "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0"; got != want {
+	if got, want := desktopUA("intl"), "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0"; got != want {
 		t.Fatalf("desktopUA(intl) = %q, want %q", got, want)
 	}
-	if got, want := desktopUA("cn"), "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.176.0"; got != want {
+	if got, want := desktopUA("cn"), "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"; got != want {
 		t.Fatalf("desktopUA(cn) = %q, want %q", got, want)
 	}
-	if got := desktopVersion("intl"); got != "5.11.7" {
+	if got := desktopVersion("intl"); got != "5.13.4" {
 		t.Fatalf("desktopVersion(intl) = %q", got)
 	}
-	if got := desktopVersion("cn"); got != "5.8.3" {
+	if got := desktopVersion("cn"); got != "5.13.2" {
 		t.Fatalf("desktopVersion(cn) = %q", got)
 	}
-	if got := desktopVersion("nonsense"); got != "5.11.7" {
+	if got := desktopVersion("nonsense"); got != "5.13.4" {
 		t.Fatalf("desktopVersion(nonsense) = %q", got)
 	}
 
 	override := Versions{DesktopIntl: "9.9.9", DesktopCLI: "9.0.0"}
 	if got, want := desktopUAWithVersions("intl", override),
-		"WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/9.0.0"; got != want {
+		"WorkBuddy/9.9.9 WorkBuddy/9.9.9 CLI/9.0.0"; got != want {
 		t.Fatalf("desktopUAWithVersions() = %q, want %q", got, want)
 	}
 	if got := desktopVersionWithVersions("intl", override); got != "9.9.9" {
 		t.Fatalf("desktopVersionWithVersions() = %q", got)
 	}
 
-	if got, want := vscodeUA(), "VSCode/1.119.0 CodeBuddy/4.12.39997873"; got != want {
+	if got, want := vscodeUA(), "VSCode/1.151.1 CodeBuddy/5.1.46889733"; got != want {
 		t.Fatalf("vscodeUA() = %q, want %q", got, want)
 	}
 	if got, want := vscodeUAWithVersions(Versions{VSCodeIDE: "2.3.4", VSCodeProduct: "1.2.3"}),
@@ -165,15 +165,15 @@ func TestIdentityDesktopUAVersions(t *testing.T) {
 		t.Fatalf("vscodeUAWithVersions() = %q, want %q", got, want)
 	}
 	t.Setenv("WB_VSCODE_IDE_VERSION", "1.120.0")
-	if got, want := vscodeUA(), "VSCode/1.120.0 CodeBuddy/4.12.39997873"; got != want {
+	if got, want := vscodeUA(), "VSCode/1.120.0 CodeBuddy/5.1.46889733"; got != want {
 		t.Fatalf("env vscode UA = %q, want %q", got, want)
 	}
 	if got, want := vscodeUAWithVersions(Versions{VSCodeIDE: "2.3.4"}),
-		"VSCode/2.3.4 CodeBuddy/4.12.39997873"; got != want {
+		"VSCode/2.3.4 CodeBuddy/5.1.46889733"; got != want {
 		t.Fatalf("settings override did not beat env: %q", got)
 	}
 
-	if got, want := cliUA(), "CLI/2.185.0 CodeBuddy/2.185.0"; got != want {
+	if got, want := cliUA(), "CLI/2.192.0 CodeBuddy/2.192.0"; got != want {
 		t.Fatalf("cliUA() = %q, want %q", got, want)
 	}
 	if got, want := cliUAWithVersions(Versions{CLI: "9.8.7"}),
@@ -187,7 +187,7 @@ func TestIdentityDesktopClientHeaders(t *testing.T) {
 
 	intl := desktopClientHeaders("intl")
 	for name, want := range map[string]string{
-		"X-Client-Version":  "5.11.7",
+		"X-Client-Version":  "5.13.4",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "workbuddy-ai",
 	} {
@@ -198,7 +198,7 @@ func TestIdentityDesktopClientHeaders(t *testing.T) {
 
 	cn := desktopClientHeaders("cn")
 	for name, want := range map[string]string{
-		"X-Client-Version":  "5.8.3",
+		"X-Client-Version":  "5.13.2",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "WorkBuddy",
 	} {
@@ -215,8 +215,8 @@ func TestIdentityDesktopClientHeaders(t *testing.T) {
 	}
 
 	for osName, want := range map[string]string{
-		"MacOS":   "darwin",
-		"darwin":  "darwin",
+		"MacOS":   "macos",
+		"darwin":  "macos",
 		"Windows": "windows",
 		"win32":   "windows",
 		"FreeBSD": "freebsd",
@@ -316,12 +316,12 @@ func TestIdentityDesktopHeaders(t *testing.T) {
 		"X-Agent-Type":      "main",
 		"X-IDE-Name":        "WorkBuddy",
 		"X-IDE-Type":        "WorkBuddy",
-		"X-IDE-Version":     "5.11.7",
+		"X-IDE-Version":     "5.13.4",
 		"X-Private-Data":    "true",
 		"X-Product":         "SaaS",
 		"X-Domain":          "www.workbuddy.ai",
-		"User-Agent":        "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
-		"X-Client-Version":  "5.11.7",
+		"User-Agent":        "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0",
+		"X-Client-Version":  "5.13.4",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "workbuddy-ai",
 		"X-User-Id":         "uid-1",
@@ -364,9 +364,9 @@ func TestIdentityDesktopHeaders(t *testing.T) {
 	cn := buildIdentityHeaders(IdentityOptions{
 		Realm: "cn", Product: "workbuddy", UID: "uid-1", Token: "tok-1",
 	})
-	if cn.Get("X-IDE-Version") != "5.8.3" ||
-		cn.Get("User-Agent") != "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.176.0" ||
-		cn.Get("X-Client-Version") != "5.8.3" ||
+	if cn.Get("X-IDE-Version") != "5.13.2" ||
+		cn.Get("User-Agent") != "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0" ||
+		cn.Get("X-Client-Version") != "5.13.2" ||
 		cn.Get("X-Client-Product") != "WorkBuddy" ||
 		cn.Get("X-Domain") != "copilot.tencent.com" {
 		t.Fatalf("cn desktop identity = %#v", cn)
@@ -442,10 +442,10 @@ func TestIdentityCLIHeaders(t *testing.T) {
 		"X-Feature-Module":          "cli_local",
 		"X-IDE-Type":                "CLI",
 		"X-IDE-Name":                "CLI",
-		"X-IDE-Version":             "2.185.0",
+		"X-IDE-Version":             "2.192.0",
 		"X-Product":                 "SaaS",
 		"X-Domain":                  "copilot.tencent.com",
-		"User-Agent":                "CLI/2.185.0 CodeBuddy/2.185.0",
+		"User-Agent":                "CLI/2.192.0 CodeBuddy/2.192.0",
 		"X-Conversation-ID":         conversationIDFor("uid-1", "session-1"),
 		"X-Conversation-Request-ID": "turn-1",
 		"X-Root-Request-ID":         "turn-1",
@@ -478,7 +478,7 @@ func TestIdentityCLIHeaders(t *testing.T) {
 		"x-stainless-os":              "Linux",
 		"x-stainless-arch":            "x64",
 		"x-stainless-runtime":         "node",
-		"x-stainless-runtime-version": "v22.23.3",
+		"x-stainless-runtime-version": "v22.21.1",
 		"x-stainless-retry-count":     "0",
 		"x-stainless-timeout":         "1200",
 	} {
@@ -531,12 +531,12 @@ func TestIdentityVSCodeHeaders(t *testing.T) {
 		"X-Agent-Type":      "main",
 		"X-IDE-Type":        "VSCode",
 		"X-IDE-Name":        "VSCode",
-		"X-IDE-Version":     "1.119.0",
-		"X-Product-Version": "4.12.39997873",
+		"X-IDE-Version":     "1.151.1",
+		"X-Product-Version": "5.1.46889733",
 		"X-Env-ID":          "production",
 		"X-Product":         "SaaS",
 		"X-Domain":          "www.workbuddy.ai",
-		"User-Agent":        "VSCode/1.119.0 CodeBuddy/4.12.39997873",
+		"User-Agent":        "VSCode/1.151.1 CodeBuddy/5.1.46889733",
 		"X-Model-ID":        "deepseek-v4.1-flash",
 		"X-Private-Data":    "true",
 		"X-User-Id":         "uid-1",
@@ -631,15 +631,15 @@ func TestIdentityDeviceTokenRealmRules(t *testing.T) {
 		Realm: "intl", Product: "workbuddy", UID: "u", Token: "t",
 		DeviceToken: "device-1",
 	})
-	if got := intl.Get("X-Device-Token"); got != "" {
-		t.Fatalf("intl device token = %q, want omitted", got)
+	if got := intl.Get("X-Device-Token"); got != "device-1" {
+		t.Fatalf("intl builder device token = %q, want passed-through (resolver gates realm)", got)
 	}
 	cli := buildIdentityHeaders(IdentityOptions{
 		Realm: "cn", Product: "cli", UID: "u", Token: "t",
 		DeviceToken: "device-1",
 	})
-	if got := cli.Get("X-Device-Token"); got != "" {
-		t.Fatalf("CLI device token = %q, want omitted", got)
+	if got := cli.Get("X-Device-Token"); got != "device-1" {
+		t.Fatalf("CLI device token = %q, want device-1 (2.192.0+)", got)
 	}
 	vsc := buildIdentityHeaders(IdentityOptions{
 		Realm: "cn", Product: "vscode", UID: "u", Token: "t",
@@ -682,11 +682,8 @@ func TestIdentityHeadersKeepCredentialsScopedToCredentialHeaders(t *testing.T) {
 					}
 				}
 			}
-			if product != "cli" && h.Get("X-Device-Token") != deviceToken {
+			if h.Get("X-Device-Token") != deviceToken {
 				t.Fatalf("X-Device-Token = %q, want the device credential", h.Get("X-Device-Token"))
-			}
-			if product == "cli" && h.Get("X-Device-Token") != "" {
-				t.Fatal("CLI unexpectedly sent a device token")
 			}
 		})
 	}
@@ -773,7 +770,7 @@ func TestProviderNewRealmAndIdentityHelpers(t *testing.T) {
 	if p.ID() != "workbuddy-intl" || p.Realm() != "intl" {
 		t.Fatalf("provider identity = %q/%q", p.ID(), p.Realm())
 	}
-	if got, want := p.DesktopUA(), "WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/2.176.0"; got != want {
+	if got, want := p.DesktopUA(), "WorkBuddy/9.9.9 WorkBuddy/9.9.9 CLI/2.185.0"; got != want {
 		t.Fatalf("Provider.DesktopUA() = %q, want %q", got, want)
 	}
 	if got := p.DesktopVersion(); got != "9.9.9" {
@@ -883,7 +880,7 @@ func TestIdentityVersionSettingsRoundTrip(t *testing.T) {
 	if resolved.DesktopCN != "9.9.9" || resolved.Node != "v23.0.0" {
 		t.Fatalf("resolved versions = %#v", resolved)
 	}
-	if resolved.DesktopIntl != "5.11.7" || resolved.CLI != "2.185.0" {
+	if resolved.DesktopIntl != "5.13.4" || resolved.CLI != "2.192.0" {
 		t.Fatalf("defaults were not filled: %#v", resolved)
 	}
 	// The stored config must contain only overrides, not a frozen copy of every

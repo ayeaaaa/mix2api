@@ -712,7 +712,13 @@ func isConcurrencyEmbeddedCode(code string) bool {
 }
 
 func isCreditEmbeddedCode(code string) bool {
-	if code == "" || !strings.Contains(code, "credit") {
+	if code == "" {
+		return false
+	}
+	if code == "tm.00001050" {
+		return true
+	}
+	if !strings.Contains(code, "credit") {
 		return false
 	}
 	for _, marker := range []string{

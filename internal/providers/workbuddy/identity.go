@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -19,21 +20,21 @@ import (
 	"time"
 )
 
-// Verified default versions. These are the values pinned by v1's captures and
-// unpacked official packages; panel overrides change only the emitted strings.
-// The desktop pair follows the 5.11.7 international capture (bundled CLI
-// 2.176.0); CN keeps its 5.8.3 app version. The CLI/SDK/Node trio follows the
-// official CodeBuddy CLI 2.185.0 package (openai 7.39.0, bundled Node
-// v22.23.3); VSCode keeps its captured 4.12.39997873 values.
+// Verified default versions. These are the values pinned by official
+// captures and unpacked packages; panel overrides change only the emitted
+// strings. Desktop follows 5.13.4 intl / 5.13.2 CN with bundled CLI 2.185.0.
+// The CLI/SDK/Node trio follows official CodeBuddy CLI 2.192.0 (openai 7.39.0,
+// bundled Node v22.21.1); VSCode follows extension 5.1.46889733 on host
+// VSCode 1.151.1.
 const (
-	defaultDesktopVersionIntl = "5.11.7"
-	defaultDesktopVersionCN   = "5.8.3"
-	defaultDesktopCLI         = "2.176.0"
-	defaultVSCodeProduct      = "4.12.39997873"
-	defaultVSCodeIDE          = "1.119.0"
-	defaultCLI                = "2.185.0"
+	defaultDesktopVersionIntl = "5.13.4"
+	defaultDesktopVersionCN   = "5.13.2"
+	defaultDesktopCLI         = "2.185.0"
+	defaultVSCodeProduct      = "5.1.46889733"
+	defaultVSCodeIDE          = "1.151.1"
+	defaultCLI                = "2.192.0"
 	defaultSDK                = "7.39.0"
-	defaultNode               = "v22.23.3"
+	defaultNode               = "v22.21.1"
 
 	cnChatBaseDefault   = "https://copilot.tencent.com"
 	intlChatBaseDefault = "https://www.workbuddy.ai"
@@ -348,13 +349,11 @@ func desktopUA(realm string) string {
 func desktopUAWithVersions(realm string, versions Versions) string {
 	versions = versions.withDefaults()
 	appVersion := versions.DesktopIntl
-	product := "workbuddy-ai"
 	if realmOrDefault(realm) == realmCN {
 		appVersion = versions.DesktopCN
-		product = "WorkBuddy"
 	}
-	return fmt.Sprintf("WorkBuddy/%s %s/%s CLI/%s",
-		appVersion, product, appVersion, versions.DesktopCLI)
+	return fmt.Sprintf("WorkBuddy/%s WorkBuddy/%s CLI/%s",
+		appVersion, appVersion, versions.DesktopCLI)
 }
 
 // desktopClientProduct is the X-Client-Product value for a desktop identity.
@@ -373,7 +372,7 @@ func desktopClientPlatform() string {
 	name := strings.ToLower(strings.TrimSpace(identityOS()))
 	switch name {
 	case "macos", "darwin":
-		return "darwin"
+		return "macos"
 	case "windows", "win32":
 		return "windows"
 	case "":
@@ -683,6 +682,7 @@ type IdentityOptions struct {
 
 	DeviceToken      string
 	DeviceTokenError string
+	DesktopCompat    bool
 }
 
 // buildIdentityHeaders returns the v1-compatible outbound identity header set
@@ -806,11 +806,28 @@ func buildIdentityHeaders(options IdentityOptions) http.Header {
 			"X-Request-ID":              messageID,
 		})
 		mergeHeaders(headers, desktopClientHeadersWithVersions(realm, versions))
-		if desktopChatCompatEnabled() {
+		if options.DesktopCompat || desktopChatCompatEnabled() {
 			mergeHeaders(headers, traceHeaders(true))
 			sdkHeaders := cliStainlessHeaders(versions)
 			delete(sdkHeaders, "x-stainless-timeout")
 			setHeaders(headers, sdkHeaders)
+			setHeader(headers, "X-Agent-Runtime", "local-agent")
+			setHeader(headers, "X-Agent-Core", "agent-cli")
+			if strings.HasPrefix(options.Token, "ck_") || strings.HasPrefix(options.Token, "pt_") {
+				setHeader(headers, "X-Auth-Method", "api_key")
+			} else {
+				setHeader(headers, "X-Auth-Method", "bearer")
+				userinfo := map[string]string{"uin": uid, "token_source": "bearer"}
+				if options.EnterpriseID != "" {
+					userinfo["owner_uin"] = options.EnterpriseID
+				}
+				if raw, err := json.Marshal(userinfo); err == nil {
+					setHeader(headers, "X-Userinfo", base64.StdEncoding.EncodeToString(raw))
+				}
+			}
+			setHeader(headers, "X-Feature-Module", "chat")
+			setHeader(headers, "baggage", "buddyId=,buddyName=,codebuddy.session_id="+conversation+
+				",codebuddy.conversation_request_id="+conversationRequestID)
 		} else {
 			mergeHeaders(headers, traceHeaders(false))
 		}
@@ -841,9 +858,9 @@ func buildIdentityHeaders(options IdentityOptions) http.Header {
 		}
 	}
 
-	// v1 only sends the device token for CN desktop/VSCode identities. CLI has
-	// no device-token logic at all.
-	if isCN && product != productCLI && options.DeviceToken != "" {
+	// Upstream v2.9.4: since CodeBuddy CLI 2.192.0 the official CLI also sends
+	// X-Device-Token; all three products share the resolver and realm boundary.
+	if options.DeviceToken != "" {
 		setHeader(headers, "X-Device-Token", options.DeviceToken)
 	} else if product == productVSCode && options.EnterpriseID == "" && options.DeviceTokenError != "" {
 		setHeader(headers, "X-Device-Token-Error", options.DeviceTokenError)
