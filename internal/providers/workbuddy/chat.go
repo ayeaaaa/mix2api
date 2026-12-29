@@ -828,18 +828,6 @@ func (p *Provider) sendChatOnce(
 	if err != nil {
 		return nil, err
 	}
-	data, err := marshalCompactJSON(body)
-	if err != nil {
-		return nil, newAPIError(KindInvalid, http.StatusBadRequest, "chat request could not be encoded")
-	}
-	compressed := product == productCLI || product == productVSCode
-	if compressed {
-		data, err = gzipBody(data)
-		if err != nil {
-			return nil, newAPIError(KindInvalid, http.StatusBadRequest, "chat request could not be compressed")
-		}
-	}
-
 	conversationID := ""
 	if product == productVSCode {
 		conversationID = vscodeConversationID
@@ -848,7 +836,20 @@ func (p *Provider) sendChatOnce(
 	}
 	deviceToken, deviceTokenError := p.chatDeviceToken(auth, product)
 	headers := p.chatHeaders(auth, product, upstreamModel, conversationID, turnRequestID, deviceToken, deviceTokenError, cfg)
+	desktopCompat := product == productDesktop && (cfg.DesktopChatCompat || desktopChatCompatEnabled())
+	if desktopCompat {
+		body = injectConversationFields(body, headers.Get("X-Conversation-Request-ID"))
+	}
+	data, err := marshalCompactJSON(body)
+	if err != nil {
+		return nil, newAPIError(KindInvalid, http.StatusBadRequest, "chat request could not be encoded")
+	}
+	compressed := product == productCLI || product == productVSCode || desktopCompat
 	if compressed {
+		data, err = gzipBody(data)
+		if err != nil {
+			return nil, newAPIError(KindInvalid, http.StatusBadRequest, "chat request could not be compressed")
+		}
 		headers.Set("Content-Encoding", "gzip")
 	}
 
@@ -1035,7 +1036,7 @@ func (p *Provider) chatHeaders(
 	}
 
 	headers := http.Header{}
-	if product == productCLI || (product == productDesktop && desktopChatCompatEnabled()) {
+	if product == productCLI || (product == productDesktop && (cfg.DesktopChatCompat || desktopChatCompatEnabled())) {
 		headers.Set("Content-Type", "application/json")
 		headers.Set("Accept", "application/json")
 	} else {
@@ -1063,6 +1064,7 @@ func (p *Provider) chatHeaders(
 		TenantID:         auth.EnterpriseID,
 		DeviceToken:      deviceToken,
 		DeviceTokenError: deviceTokenError,
+		DesktopCompat:    cfg.DesktopChatCompat,
 	})
 	mergeHeaders(headers, identity)
 	// v1's urllib sends identity; keep Go's transport from silently negotiating
@@ -1077,12 +1079,9 @@ func (p *Provider) chatHeaders(
 }
 
 func (p *Provider) chatDeviceToken(auth Auth, product string) (string, string) {
-	if p == nil || product == productCLI {
-		return "", ""
-	}
 	token := ""
-	if p.realm == realmCN {
-		token, _ = ResolveDeviceToken(p.accountsDir)
+	if p != nil {
+		token = ResolveDeviceTokenForAccount(p.accountsDir, p.realm, auth.UID, authDeviceToken(auth))
 	}
 	if product == productVSCode && strings.TrimSpace(auth.EnterpriseID) == "" &&
 		strings.TrimSpace(token) == "" {
@@ -1170,8 +1169,9 @@ func (p *Provider) safeChatError(account *Account, bodyText string) string {
 	if account != nil {
 		account.mu.RLock()
 		secretsToRedact := accountSecretValuesLocked(account)
+		auth := account.Auth
 		account.mu.RUnlock()
-		if deviceToken, _ := ResolveDeviceToken(p.accountsDir); deviceToken != "" {
+		if deviceToken := ResolveDeviceTokenForAccount(p.accountsDir, p.realm, auth.UID, authDeviceToken(auth)); deviceToken != "" {
 			secretsToRedact = append(secretsToRedact, deviceToken)
 		}
 		message = redactAccountText(message, secretsToRedact)
@@ -1888,50 +1888,168 @@ func chatBodyForProduct(base map[string]any, product string, versions Versions) 
 	for key, value := range base {
 		body[key] = value
 	}
-	if normalizeProduct(product) == productCLI {
+	effective := versions.withDefaults()
+	switch normalizeProduct(product) {
+	case productCLI:
 		for _, key := range cliBodyDropFields {
 			delete(body, key)
 		}
 		body["cache_retention"] = cliCacheRetention
-		if err := injectCLIExtraVars(body, versions); err != nil {
-			return nil, err
-		}
+		injectClientExtras(body, effective.CLI)
+	case productDesktop:
+		injectClientExtras(body, effective.DesktopCLI)
 	}
 	return body, nil
 }
 
-// injectCLIExtraVars mirrors the extra_vars object the official CodeBuddy CLI
-// 2.185.0 adds to a product-gateway chat request. The client's explicit values
-// win; missing keys get the CLI's normal main-loop defaults.
-func injectCLIExtraVars(body map[string]any, versions Versions) error {
-	extra := map[string]any{}
-	if existing, ok := body["extra_vars"].(map[string]any); ok {
-		for key, value := range existing {
-			extra[key] = value
+// injectClientExtras aligns outbound desktop/CLI chat bodies with 5.13.x
+// captures. It fills only absent fields and never mutates caller values.
+func injectClientExtras(body map[string]any, cliVersion string) {
+	if body == nil {
+		return
+	}
+	if _, exists := body["cache_retention"]; !exists {
+		body["cache_retention"] = cliCacheRetention
+	}
+	if _, exists := body["reasoning_summary"]; !exists && reasoningRequested(body) {
+		body["reasoning_summary"] = "auto"
+	}
+	if _, exists := body["extra_vars"]; exists {
+		return
+	}
+	if strings.TrimSpace(cliVersion) == "" {
+		cliVersion = defaultDesktopCLI
+	}
+	harness, err := json.Marshal(map[string]any{
+		"schemaVersion":   1,
+		"harnessVersion":  cliVersion,
+		"stepIndex":       0,
+		"contextWindowId": uuid7(),
+		"agent":           map[string]any{"depth": 0},
+	})
+	if err != nil {
+		return
+	}
+	body["extra_vars"] = map[string]any{
+		"initiator":       messageInitiator(body),
+		"interactionType": "chat",
+		"harnessMetadata": string(harness),
+	}
+}
+
+func reasoningRequested(body map[string]any) bool {
+	if thinking, ok := body["thinking"].(map[string]any); ok {
+		switch strings.ToLower(strings.TrimSpace(chatText(thinking["type"]))) {
+		case "disabled":
+			return false
+		case "enabled":
+			return true
 		}
 	}
-	initiator, interactionType := cliTrailingInteraction(body)
-	if _, exists := extra["initiator"]; !exists {
-		extra["initiator"] = initiator
-	}
-	if _, exists := extra["interactionType"]; !exists {
-		extra["interactionType"] = interactionType
-	}
-	if _, exists := extra["harnessMetadata"]; !exists {
-		effective := versions.withDefaults()
-		harness, err := json.Marshal(map[string]any{
-			"schemaVersion":  1,
-			"harnessVersion": effective.CLI,
-			"stepIndex":      0,
-			"agent":          map[string]any{"depth": 0},
-		})
-		if err != nil {
-			return newAPIError(KindInvalid, http.StatusBadRequest, "chat metadata could not be encoded")
+	isActive := func(value any) bool {
+		text, ok := value.(string)
+		if !ok {
+			return false
 		}
-		extra["harnessMetadata"] = string(harness)
+		switch strings.ToLower(strings.TrimSpace(text)) {
+		case "", "none", "off", "disabled", "disable":
+			return false
+		default:
+			return true
+		}
 	}
-	body["extra_vars"] = extra
-	return nil
+	for _, key := range []string{"reasoning_effort", "reasoningEffort"} {
+		if isActive(body[key]) {
+			return true
+		}
+	}
+	if reasoning, ok := body["reasoning"].(map[string]any); ok && isActive(reasoning["effort"]) {
+		return true
+	}
+	return false
+}
+
+func messageInitiator(body map[string]any) string {
+	messages, _ := body["messages"].([]any)
+	for index := len(messages) - 1; index >= 0; index-- {
+		message, _ := messages[index].(map[string]any)
+		if message == nil {
+			continue
+		}
+		role := strings.ToLower(strings.TrimSpace(chatText(message["role"])))
+		if role == "system" {
+			continue
+		}
+		if role == "tool" || role == "assistant" {
+			return "agent"
+		}
+		if content, ok := message["content"].([]any); ok {
+			for _, part := range content {
+				if object, ok := part.(map[string]any); ok &&
+					strings.EqualFold(strings.TrimSpace(chatText(object["type"])), "tool_result") {
+					return "agent"
+				}
+			}
+		}
+		return "user"
+	}
+	return "user"
+}
+
+// injectConversationFields attaches this turn's request id to the last user
+// message for the desktop compat profile, without mutating caller values.
+func injectConversationFields(base map[string]any, requestID string) map[string]any {
+	requestID = strings.TrimSpace(requestID)
+	if base == nil || requestID == "" {
+		return base
+	}
+	messages, ok := base["messages"].([]any)
+	if !ok || len(messages) == 0 {
+		return base
+	}
+	index := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, _ := messages[i].(map[string]any)
+		if message == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(chatText(message["role"])), "user") {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return base
+	}
+	current, _ := messages[index].(map[string]any)
+	if current == nil {
+		return base
+	}
+	if existing, _ := current["conversationRequestId"].(string); strings.TrimSpace(existing) != "" {
+		return base
+	}
+	updated := make(map[string]any, len(current)+3)
+	for key, value := range current {
+		updated[key] = value
+	}
+	updated["conversationRequestId"] = requestID
+	updated["startsNewUserRequest"] = true
+	if strings.TrimSpace(chatText(updated["agent"])) == "" {
+		updated["agent"] = "cli"
+	}
+	newMessages := append([]any(nil), messages...)
+	newMessages[index] = updated
+	out := make(map[string]any, len(base))
+	for key, value := range base {
+		out[key] = value
+	}
+	out["messages"] = newMessages
+	return out
+}
+
+func chatText(value any) string {
+	text, _ := value.(string)
+	return text
 }
 
 // cliTrailingInteraction follows the CLI's initiator/interaction classifier for

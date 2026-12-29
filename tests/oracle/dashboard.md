@@ -16,7 +16,7 @@ asset.
 | v1 path | `app/dashboard.html` |
 | v2 path | `internal/web/dashboard.html` |
 | v1 SHA-256 | `70aa3ddf8c9a1164f140d64e785941d99a7754c3c44887b044a50127e0a96793` |
-| v2 SHA-256 | `eb82a4789b3a47310ca2c1e7899e127c93285c2a4e6c02d12064fe396aa56638` |
+| v2 SHA-256 | `b282f19f35130f439ebaa27cabbee711eaafa324e83bc82ee06a5a090587a9f8` |
 | v1 size | 1,284,387 bytes |
 | v2 size | 1,587,364 bytes |
 | Delta | top-bar total-quota columns (`tabIntlTotal` / `tabCnTotal`), Raccoon daily-activity settings/task controls plus media toggle and paste-import panel, Doubao Work provider controls, panel branding controls, the CodeArts international card/account/settings panel, the per-account reserved-credits override column, the usage-board realm filter (`全部/国际/国内/CodeArts/Raccoon`) backed by `/usage/board`, the cross-exit fallback chain control, the web-search backend selector, the model catalog per-model reasoning-effort selector with override, the check-in pacing settings card (`checkin_delay_min` / `checkin_delay_max` / `checkin_jitter_minutes`), the usage detail retention policy card (`recent_max_rows` / `retention_days` / `retention_max_rows` + manual prune) and recent-request limit hint, the realtime credit deduction toggle (`setRealtimeCreditDeduct` / `realtime_credit_deduct`), the built-in brand icon, the notification center settings section, the international daily check-in controls/card (`btnPageIntlCheckin` / `setIntlCheckin` / `cardIntlTodayCheckin`), the upstream body-timeout settings card (`setBodyTimeout` / `body_timeout_by_effort` / `body_timeout_by_model_effort`) and the `auto_retry` recent-request badge; otherwise identical to v1.6.5 |

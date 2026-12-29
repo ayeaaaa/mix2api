@@ -149,7 +149,10 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 	}
 	var lastErr error
 	serverRetries := 0
+	creditExhaustedHits := 0
+	const creditExhaustedProbeCap = 4
 
+attemptLoop:
 	for attempt := 0; attempt < attempts; attempt++ {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -276,17 +279,31 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 			// failure kinds update state before Release so cooling is visible
 			// before another request can acquire.
 			p.pool.Release(account)
+			var delay time.Duration
 			if cooldowns := p.pool.cooldownConfig(); cooldowns.credit > 0 {
-				// Operator opted into a recoverable timed cooldown instead of
-				// parking the account until the next credit refresh.
-				_ = p.pool.NoteTimedCooldown(account, attemptErr.Error(),
-					time.Duration(cooldowns.credit*float64(time.Second)))
+				// Upstream v2.9.4: per-account exponential credit backoff
+				// 600s -> 1200s -> 2400s -> 3600s, reset on success.
+				delay, _ = p.pool.NoteCreditExhausted(account, attemptErr.Error())
 			} else if markErr := account.MarkCreditExhausted(); markErr != nil {
 				// The account is still excluded for this request; the state
 				// write failure is not worth failing the failover over.
 				_ = markErr
 			}
 			exclude[uid] = true
+			creditExhaustedHits++
+			if delay > 0 {
+				now := p.nowTime()
+				lastErr = &APIError{
+					Kind:       KindCreditExhausted,
+					Status:     http.StatusTooManyRequests,
+					Message:    apiErr.SafeMessage(),
+					RetryAfter: delay,
+					ResetAt:    now.Add(delay),
+				}
+			}
+			if creditExhaustedHits >= creditExhaustedProbeCap {
+				break attemptLoop
+			}
 		case KindAuth:
 			if p.pool.authCooldownConfigured() {
 				// Operator opted into exponential backoff instead of the
@@ -322,22 +339,65 @@ func (p *Provider) OpenChat(ctx context.Context, req providers.ChatRequest) (pro
 	if lastErr != nil {
 		var apiErr *APIError
 		if errors.As(lastErr, &apiErr) && apiErr.Kind == KindCreditExhausted {
+			wait, reset := p.creditExhaustedRetryMetadata(p.nowTime())
 			return nil, &APIError{
-				Kind:    KindCreditExhausted,
-				Status:  http.StatusBadRequest,
-				Message: allCreditsExhaustedMessage,
+				Kind:       KindCreditExhausted,
+				Status:     http.StatusTooManyRequests,
+				Message:    allCreditsExhaustedMessage,
+				RetryAfter: wait,
+				ResetAt:    reset,
 			}
 		}
 		return nil, lastErr
 	}
 	if p.allKnownCreditsExhausted() {
+		wait, reset := p.creditExhaustedRetryMetadata(p.nowTime())
 		return nil, &APIError{
-			Kind:    KindCreditExhausted,
-			Status:  http.StatusBadRequest,
-			Message: allCreditsExhaustedMessage,
+			Kind:       KindCreditExhausted,
+			Status:     http.StatusTooManyRequests,
+			Message:    allCreditsExhaustedMessage,
+			RetryAfter: wait,
+			ResetAt:    reset,
 		}
 	}
 	return nil, p.noAccountError(build.Model)
+}
+
+// creditExhaustedRetryMetadata picks the earliest credit-cooldown recovery
+// across the pool. When every known-zero account was parked without a timed
+// cooldown, it falls back to the configured base credit window (600s default).
+func (p *Provider) creditExhaustedRetryMetadata(now time.Time) (time.Duration, time.Time) {
+	var earliest time.Time
+	if p != nil && p.pool != nil {
+		for _, account := range p.pool.Accounts() {
+			account.mu.Lock()
+			coolUntil := account.State.CoolUntil
+			creditCooling := coolUntil > float64(now.Unix()) &&
+				(account.State.CreditExhaustedStreak > 0 || isCreditExhaustedMessage(account.State.LastError))
+			account.mu.Unlock()
+			if !creditCooling {
+				continue
+			}
+			candidate := time.Unix(int64(coolUntil), 0)
+			if earliest.IsZero() || candidate.Before(earliest) {
+				earliest = candidate
+			}
+		}
+	}
+	if !earliest.IsZero() && earliest.After(now) {
+		return earliest.Sub(now), earliest
+	}
+	base := 600.0
+	if p != nil && p.pool != nil {
+		if configured := p.pool.cooldownConfig().credit; configured > 0 {
+			base = configured
+		}
+	}
+	wait := time.Duration(base * float64(time.Second))
+	if wait <= 0 {
+		wait = 600 * time.Second
+	}
+	return wait, now.Add(wait)
 }
 
 // openChatAccount performs one selected account's request. The caller owns the
@@ -778,7 +838,7 @@ func classifyChatHTTP(status int, raw []byte, auth Auth) *APIError {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return newChatError(KindAuth, status, message, auth)
-	case http.StatusBadRequest:
+	case http.StatusBadRequest, http.StatusPaymentRequired:
 		switch {
 		case isConcurrencyMessage(message):
 			return newChatError(KindConcurrency, status, message, auth)
@@ -788,6 +848,9 @@ func classifyChatHTTP(status int, raw []byte, auth Auth) *APIError {
 			return newChatError(KindBadRequest, status, message, auth)
 		}
 	case http.StatusTooManyRequests:
+		if isCreditExhaustedMessage(message) {
+			return newChatError(KindCreditExhausted, status, message, auth)
+		}
 		return newChatError(KindRateLimited, status, message, auth)
 	default:
 		if status >= 500 && status <= 599 {
@@ -845,7 +908,8 @@ func isConcurrencyMessage(message string) bool {
 func isCreditExhaustedMessage(message string) bool {
 	text := strings.ToLower(message)
 	for _, marker := range []string{
-		"积分已耗尽", "积分不足", "余额不足",
+		"积分已耗尽", "积分不足", "余额不足", "tm.00001050",
+		"credit_exhausted", "insufficient_quota",
 		"insufficient credit", "credit exhausted", "credits exhausted",
 		"no credit", "not enough credit",
 	} {

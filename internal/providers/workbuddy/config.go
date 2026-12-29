@@ -106,6 +106,7 @@ type Config struct {
 	AutoSwitchProducts []string `json:"auto_switch_products"`
 	IdentityVersions   Versions `json:"identity_versions"`
 	PrivateData        string   `json:"private_data"`
+	DesktopChatCompat  bool     `json:"desktop_chat_compat"`
 }
 
 // Versions returns the effective identity version set: stored overrides first,
@@ -391,6 +392,7 @@ func configValues(cfg Config) map[string]any {
 		"auto_switch_products":         cfg.AutoSwitchProducts,
 		"identity_versions":            versionsValues(cfg.IdentityVersions),
 		"private_data":                 cfg.PrivateData,
+		"desktop_chat_compat":          cfg.DesktopChatCompat,
 	}
 }
 
@@ -429,6 +431,7 @@ func normalizeConfig(raw map[string]any, realm string) Config {
 		cfg.IdentityVersions = versionsFromAny(value)
 	}
 	cfg.PrivateData = privateDataValue(raw["private_data"])
+	cfg.DesktopChatCompat = isTrue(raw["desktop_chat_compat"])
 	return cfg
 }
 

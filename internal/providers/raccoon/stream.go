@@ -586,17 +586,7 @@ func embeddedStreamError(data []byte, secrets []string) error {
 		}
 	}
 
-	normalized := strings.ToLower(strings.TrimSpace(catalogText(code)))
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return &APIError{Kind: KindAuth, Status: status, Message: message}
-	case status == http.StatusBadRequest || embeddedBadRequestCode(normalized):
-		return &APIError{Kind: KindBadRequest, Status: http.StatusBadRequest, Message: message}
-	case status == http.StatusTooManyRequests || normalized == "429":
-		return &APIError{Kind: KindRateLimited, Status: http.StatusTooManyRequests, Message: message}
-	default:
-		return &APIError{Kind: KindUpstream, Status: status, Message: message}
-	}
+	return classifyEmbeddedError(status, message, catalogText(code))
 }
 
 func embeddedBadRequestCode(code string) bool {

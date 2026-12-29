@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -25,15 +24,14 @@ import (
 )
 
 const (
-	sourceAPIKey   = "api-key"
-	sourceOAuth    = "oauth"
-	sourceImport   = "import"
-	sourceDesktop  = "desktop-app"
-	sourceCockpit  = "cockpit"
-	profilePath    = "/console/account"
-	loginPending   = 11217
-	maxAuthBody    = 1 << 20
-	maxDeviceToken = 1024
+	sourceAPIKey  = "api-key"
+	sourceOAuth   = "oauth"
+	sourceImport  = "import"
+	sourceDesktop = "desktop-app"
+	sourceCockpit = "cockpit"
+	profilePath   = "/console/account"
+	loginPending  = 11217
+	maxAuthBody   = 1 << 20
 )
 
 var unsafeAuthUID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
@@ -107,6 +105,11 @@ type Auth struct {
 	// (HTTP 401 or revoked refresh token) until a refresh or request succeeds.
 	LastAuthError   string  `json:"lastAuthError"`
 	LastAuthErrorAt float64 `json:"lastAuthErrorAt"`
+	// UncertainRefreshDigest binds a persisted "refresh result unknown" marker
+	// to the one-time refresh token digest. Replaying that token is blocked
+	// until a new credential (different digest) is imported.
+	UncertainRefreshDigest  string `json:"uncertainRefreshDigest,omitempty"`
+	UncertainAccessRejected bool   `json:"uncertainAccessRejected,omitempty"`
 
 	// ReserveCreditsOverride is the per-account low-credit reserve. nil means
 	// inherit the global/realm setting, 0 disables the reserve, and a positive
@@ -141,35 +144,37 @@ func (a *Auth) SetTasksEnabled(enabled bool) {
 }
 
 var knownAuthJSONKeys = map[string]struct{}{
-	"uid":                {},
-	"nickname":           {},
-	"domain":             {},
-	"realm":              {},
-	"platform":           {},
-	"product":            {},
-	"enterpriseId":       {},
-	"accessToken":        {},
-	"refreshToken":       {},
-	"expiresAt":          {},
-	"addedAt":            {},
-	"source":             {},
-	"apiKey":             {},
-	"proxySlot":          {},
-	"enabled":            {},
-	"tasksEnabled":       {},
-	"weight":             {},
-	"note":               {},
-	"group":              {},
-	"disabledModels":     {},
-	"tier":               {},
-	"lastCheckin":        {},
-	"lastDailyChat":      {},
-	"lastActivityReport": {},
-	"lastAuthError":      {},
-	"lastAuthErrorAt":    {},
-	"lastError":          {},
-	"lastErrorDetail":    {},
-	"cooldownUntil":      {},
+	"uid":                     {},
+	"nickname":                {},
+	"domain":                  {},
+	"realm":                   {},
+	"platform":                {},
+	"product":                 {},
+	"enterpriseId":            {},
+	"accessToken":             {},
+	"refreshToken":            {},
+	"expiresAt":               {},
+	"addedAt":                 {},
+	"source":                  {},
+	"apiKey":                  {},
+	"proxySlot":               {},
+	"enabled":                 {},
+	"tasksEnabled":            {},
+	"weight":                  {},
+	"note":                    {},
+	"group":                   {},
+	"disabledModels":          {},
+	"tier":                    {},
+	"lastCheckin":             {},
+	"lastDailyChat":           {},
+	"lastActivityReport":      {},
+	"lastAuthError":           {},
+	"lastAuthErrorAt":         {},
+	"uncertainRefreshDigest":  {},
+	"uncertainAccessRejected": {},
+	"lastError":               {},
+	"lastErrorDetail":         {},
+	"cooldownUntil":           {},
 
 	"reserveCreditsOverride": {},
 }
@@ -225,6 +230,18 @@ func (a Auth) MarshalJSON() ([]byte, error) {
 		{"lastActivityReport", a.LastActivityReport},
 		{"lastAuthError", a.LastAuthError},
 		{"lastAuthErrorAt", a.LastAuthErrorAt},
+	}
+	if a.UncertainRefreshDigest != "" {
+		fields = append(fields, struct {
+			name  string
+			value any
+		}{"uncertainRefreshDigest", a.UncertainRefreshDigest})
+	}
+	if a.UncertainAccessRejected {
+		fields = append(fields, struct {
+			name  string
+			value any
+		}{"uncertainAccessRejected", true})
 	}
 	for _, field := range fields {
 		if err := appendAuthJSONField(&buf, &first, field.name, field.value); err != nil {
@@ -307,25 +324,27 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 		nickname = ""
 	}
 	next := Auth{
-		UID:                strings.TrimSpace(decodeAuthString(raw["uid"])),
-		Nickname:           nickname,
-		AccessToken:        decodeAuthString(raw["accessToken"]),
-		RefreshToken:       decodeAuthString(raw["refreshToken"]),
-		Platform:           strings.TrimSpace(decodeAuthString(raw["platform"])),
-		EnterpriseID:       strings.TrimSpace(decodeAuthString(raw["enterpriseId"])),
-		Source:             strings.TrimSpace(decodeAuthString(raw["source"])),
-		Weight:             normalizeAuthWeight(raw["weight"]),
-		Note:               truncateRunes(strings.TrimSpace(decodeAuthString(raw["note"])), 200),
-		Group:              truncateRunes(strings.TrimSpace(decodeAuthString(raw["group"])), 64),
-		DisabledModels:     decodeDisabledModels(raw["disabledModels"]),
-		ProxySlot:          strings.TrimSpace(decodeAuthString(raw["proxySlot"])),
-		Product:            normalizeProduct(decodeAuthString(raw["product"])),
-		Tier:               copyRawJSON(raw["tier"]),
-		LastCheckin:        decodeAuthString(raw["lastCheckin"]),
-		LastDailyChat:      decodeAuthString(raw["lastDailyChat"]),
-		LastActivityReport: decodeAuthString(raw["lastActivityReport"]),
-		LastAuthError:      decodeAuthString(raw["lastAuthError"]),
-		LastAuthErrorAt:    decodeAuthEpochSeconds(raw["lastAuthErrorAt"]),
+		UID:                     strings.TrimSpace(decodeAuthString(raw["uid"])),
+		Nickname:                nickname,
+		AccessToken:             decodeAuthString(raw["accessToken"]),
+		RefreshToken:            decodeAuthString(raw["refreshToken"]),
+		Platform:                strings.TrimSpace(decodeAuthString(raw["platform"])),
+		EnterpriseID:            strings.TrimSpace(decodeAuthString(raw["enterpriseId"])),
+		Source:                  strings.TrimSpace(decodeAuthString(raw["source"])),
+		Weight:                  normalizeAuthWeight(raw["weight"]),
+		Note:                    truncateRunes(strings.TrimSpace(decodeAuthString(raw["note"])), 200),
+		Group:                   truncateRunes(strings.TrimSpace(decodeAuthString(raw["group"])), 64),
+		DisabledModels:          decodeDisabledModels(raw["disabledModels"]),
+		ProxySlot:               strings.TrimSpace(decodeAuthString(raw["proxySlot"])),
+		Product:                 normalizeProduct(decodeAuthString(raw["product"])),
+		Tier:                    copyRawJSON(raw["tier"]),
+		LastCheckin:             decodeAuthString(raw["lastCheckin"]),
+		LastDailyChat:           decodeAuthString(raw["lastDailyChat"]),
+		LastActivityReport:      decodeAuthString(raw["lastActivityReport"]),
+		LastAuthError:           decodeAuthString(raw["lastAuthError"]),
+		LastAuthErrorAt:         decodeAuthEpochSeconds(raw["lastAuthErrorAt"]),
+		UncertainRefreshDigest:  strings.TrimSpace(decodeAuthString(raw["uncertainRefreshDigest"])),
+		UncertainAccessRejected: decodeAuthBool(raw["uncertainAccessRejected"], false),
 	}
 	next.ReserveCreditsOverride = decodeReserveCreditsOverride(raw["reserveCreditsOverride"])
 	next.Enabled = true
@@ -1133,64 +1152,6 @@ func readSettingsRaw(dir string) map[string]any {
 		return map[string]any{}
 	}
 	return settings
-}
-
-type deviceTokenCacheEntry struct {
-	mu    sync.Mutex
-	key   string
-	token string
-	at    time.Time
-}
-
-var (
-	deviceTokenCache deviceTokenCacheEntry
-	deviceTokenClock = time.Now
-)
-
-const deviceTokenTTL = 5 * time.Minute
-
-// ResolveDeviceToken returns the settings-provided X-Device-Token source: a
-// literal value first, otherwise a desktop token file (max 1KB). Results are
-// cached for five minutes. Any read failure degrades to an empty token.
-func ResolveDeviceToken(dir string) (string, error) {
-	settings := readSettingsRaw(dir)
-	upstream, _ := settings["upstream"].(map[string]any)
-	literal, _ := upstream["device_token"].(string)
-	literal = strings.TrimSpace(literal)
-	path, _ := upstream["device_token_file"].(string)
-	path = strings.TrimSpace(path)
-	key := literal
-	if key == "" {
-		key = path
-	}
-	if key == "" {
-		return "", nil
-	}
-
-	now := deviceTokenClock()
-	deviceTokenCache.mu.Lock()
-	if deviceTokenCache.key == key && !deviceTokenCache.at.IsZero() &&
-		now.Sub(deviceTokenCache.at) < deviceTokenTTL {
-		token := deviceTokenCache.token
-		deviceTokenCache.mu.Unlock()
-		return token, nil
-	}
-	deviceTokenCache.mu.Unlock()
-
-	token := literal
-	if token == "" && path != "" {
-		if info, err := os.Stat(path); err == nil && info.Size() <= maxDeviceToken {
-			if data, err := os.ReadFile(path); err == nil {
-				token = strings.TrimSpace(string(data))
-			}
-		}
-	}
-	deviceTokenCache.mu.Lock()
-	deviceTokenCache.key = key
-	deviceTokenCache.token = token
-	deviceTokenCache.at = now
-	deviceTokenCache.mu.Unlock()
-	return token, nil
 }
 
 // HTTPDoer is the minimal HTTP client used by profile fetches. It exists so

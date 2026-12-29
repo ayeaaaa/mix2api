@@ -24,16 +24,17 @@ const maxStateNoteRunes = 200
 // numeric Unix seconds because that is the shape v1 reads with
 // float(entry.get("cool_until") or 0).
 type AccountState struct {
-	Name           string
-	ErrCount       int
-	CoolUntil      float64
-	Disabled       bool
-	ManualDisabled bool
-	Reason         string
-	LastError      string
-	Checkin        map[string]any
-	Note           string
-	TasksEnabled   bool
+	Name                  string
+	ErrCount              int
+	CoolUntil             float64
+	Disabled              bool
+	ManualDisabled        bool
+	Reason                string
+	LastError             string
+	Checkin               map[string]any
+	Note                  string
+	TasksEnabled          bool
+	CreditExhaustedStreak int
 
 	// Extra holds unknown per-account JSON fields so a later save preserves
 	// settings owned by newer v1/v2 code.
@@ -41,16 +42,17 @@ type AccountState struct {
 }
 
 var knownStateJSONKeys = map[string]struct{}{
-	"name":            {},
-	"err_count":       {},
-	"cool_until":      {},
-	"disabled":        {},
-	"manual_disabled": {},
-	"reason":          {},
-	"last_error":      {},
-	"checkin":         {},
-	"note":            {},
-	"tasks_enabled":   {},
+	"name":                    {},
+	"err_count":               {},
+	"cool_until":              {},
+	"disabled":                {},
+	"manual_disabled":         {},
+	"reason":                  {},
+	"last_error":              {},
+	"checkin":                 {},
+	"note":                    {},
+	"tasks_enabled":           {},
+	"credit_exhausted_streak": {},
 }
 
 // repairStateInvariants keeps manual_disabled and disabled consistent. A
@@ -90,6 +92,7 @@ func (s AccountState) MarshalJSON() ([]byte, error) {
 		{"checkin", s.Checkin},
 		{"note", truncateStateNote(s.Note)},
 		{"tasks_enabled", s.TasksEnabled},
+		{"credit_exhausted_streak", s.CreditExhaustedStreak},
 	}
 	for _, field := range fields {
 		if err := appendStateField(&buf, &first, field.name, field.value); err != nil {
@@ -183,6 +186,7 @@ func (s *AccountState) UnmarshalJSON(data []byte) error {
 	state.Note = truncateStateNote(decodeStringValue(raw["note"]))
 	state.Checkin = decodeCheckin(raw["checkin"])
 	state.TasksEnabled = decodeTasksEnabled(raw)
+	state.CreditExhaustedStreak = decodeStateInt(raw["credit_exhausted_streak"])
 
 	// v1 inferred manual disables before the flag existed through this exact
 	// reason string.

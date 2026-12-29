@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,8 @@ const (
 	defaultSoftCooldownMaxSec   = 600.0
 	minSoftCooldownMaxSeconds   = 0.0
 	maxSoftCooldownMaxSeconds   = 86400.0
+	defaultHourlyLimit          = 0
+	maxHourlyLimit              = 50
 
 	// defaultMinOutputTokens mirrors v1's min_output_tokens floor. It only
 	// raises an output-token value the client already sent; it never invents
@@ -60,6 +63,10 @@ type Config struct {
 	DailyActiveTime  string `json:"daily_active_time"`
 	// SoftCooldownMaxSeconds bounds the repeated-429 account backoff.
 	SoftCooldownMaxSeconds float64 `json:"soft_cooldown_max_seconds"`
+	// HourlyLimit is the rolling 1-hour successful-call budget per account.
+	// 0 disables the local guard. WB_RACCOON_HOURLY_LIMIT overrides it at
+	// load time, matching upstream v2.9.4.
+	HourlyLimit int `json:"hourly_limit"`
 
 	// protocolDefaults distinguishes a zero-value Config (tests/embedders)
 	// from a normalized settings document that explicitly set these fields.
@@ -108,6 +115,7 @@ func defaultConfig() Config {
 		DailyActiveModel:       "",
 		SoftCooldownMaxSeconds: defaultSoftCooldownMaxSec,
 		softCooldownMaxSet:     true,
+		HourlyLimit:            defaultHourlyLimit,
 	}
 }
 
@@ -115,6 +123,12 @@ func defaultConfig() Config {
 // defaults; malformed or non-finite values fall back to their defaults while
 // missing sections or unreadable files yield the full defaults.
 func LoadConfig(store *config.Store) Config {
+	cfg := loadConfig(store)
+	applyHourlyLimitEnv(&cfg)
+	return cfg
+}
+
+func loadConfig(store *config.Store) Config {
 	if store == nil {
 		return defaultConfig()
 	}
@@ -126,6 +140,21 @@ func LoadConfig(store *config.Store) Config {
 	return normalizeConfig(raw)
 }
 
+func applyHourlyLimitEnv(cfg *Config) {
+	if cfg == nil {
+		return
+	}
+	raw := strings.TrimSpace(os.Getenv("WB_RACCOON_HOURLY_LIMIT"))
+	if raw == "" {
+		return
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 0 || value > maxHourlyLimit {
+		return
+	}
+	cfg.HourlyLimit = value
+}
+
 // SaveConfig merges the recognized keys in patch under the "raccoon" key,
 // clamps the resulting values, and returns the stored configuration. Existing
 // unknown keys in the settings file and its "raccoon" section are preserved.
@@ -134,7 +163,7 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 		return Config{}, errors.New("raccoon: config store is nil")
 	}
 
-	current := LoadConfig(store)
+	current := loadConfig(store)
 	raw := configValues(current)
 	for key, value := range patch {
 		switch key {
@@ -142,7 +171,7 @@ func SaveConfig(store *config.Store, patch map[string]any) (Config, error) {
 			"models_ttl_seconds", "max_concurrent", "auto_claim_login",
 			"media_enabled", "min_output_tokens", "strip_temperature",
 			"daily_active", "daily_active_model", "daily_active_time",
-			"soft_cooldown_max_seconds":
+			"soft_cooldown_max_seconds", "hourly_limit":
 			raw[key] = value
 		}
 	}
@@ -169,6 +198,7 @@ func configValues(cfg Config) map[string]any {
 		"daily_active_model":        cfg.DailyActiveModel,
 		"daily_active_time":         cfg.DailyActiveTime,
 		"soft_cooldown_max_seconds": cfg.SoftCooldownMaxSeconds,
+		"hourly_limit":              cfg.HourlyLimit,
 	}
 }
 
@@ -208,6 +238,7 @@ func normalizeConfig(raw map[string]any) Config {
 		minSoftCooldownMaxSeconds, maxSoftCooldownMaxSeconds,
 	)
 	cfg.softCooldownMaxSet = true
+	cfg.HourlyLimit = boundedInt(raw["hourly_limit"], defaultHourlyLimit, 0, maxHourlyLimit)
 	return cfg
 }
 

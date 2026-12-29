@@ -6768,7 +6768,7 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div class="k">小浣熊</div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;min-height:38px">
           <input id="raccoonDailyActive" type="checkbox" style="width:16px;height:16px">
-          每日活跃（Web 触发）
+          每日积分探测（Web）
         </label>
         <div style="display:flex;align-items:center;gap:8px;margin:4px 0 10px;flex-wrap:wrap">
           <span style="font-size:11px;color:var(--dim)">每日活跃时间</span>
@@ -7703,6 +7703,11 @@ html[data-ui="next"] #pageAnalytics .pagehead .pagesub{display:block!important}
         <div>
           <div style="font-size:12px;color:var(--dim);margin-bottom:4px">单账号并发</div>
           <input id="raccoonMaxConcurrent" type="number" min="1" max="10" value="1"
+                 style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
+        </div>
+        <div>
+          <div style="font-size:12px;color:var(--dim);margin-bottom:4px">每小时调用预算（0=关闭）</div>
+          <input id="raccoonHourlyLimit" type="number" min="0" max="50" value="0"
                  style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--fg);font:inherit">
         </div>
         <div>
@@ -10965,8 +10970,8 @@ async function raccoonDailyActive(uid, btn){
     const r = await postJSON('/raccoon/accounts/daily-active',
                              {uid: uid, force: true});
     const one = (r && r.results && r.results[0]) || {};
-    const msg = one.message || (r && r.message) || '每日活跃已处理';
-    toast(msg, one.granted ? 'ok' : (one.ok ? 'warn' : 'bad'));
+    const msg = one.message || (r && r.message) || '每日积分探测完成';
+    toast(msg, (one.granted || one.status === 'already') ? 'ok' : (one.ok ? 'ok' : 'warn'));
     await loadRaccoonOverview(true);
   }catch(e){
     toast('触发每日活跃失败: ' + e.message, 'bad');
@@ -11040,18 +11045,27 @@ function raccoonDailyCell(a){
     return '<span style="color:var(--dim)">今日未触发</span>';
   }
   const points = Number(d.points) || 0;
+  const status = String(d.status || '');
   if(d.granted === true || (d.ok && points > 0)){
     return '<span class="badge ok mini">已到账 ' + escapeHtml(String(points)) + '</span>';
   }
-  const attempts = Number(d.attempts) || 0;
-  if(d.ok === true && attempts > 0){
-    return '<span class="badge warn mini">已触发 · 未到账</span>'
-      + '<div style="font-size:11px;color:var(--dim)">已触发 '
-      + escapeHtml(String(attempts)) + ' 次</div>';
+  if(status === 'already'){
+    return '<span class="badge ok mini">已领取</span>';
   }
+  if(status === 'claimable'){
+    return '<span class="badge warn mini">待领取</span>'
+      + '<div style="font-size:11px;color:var(--dim)">请在客户端完成验证</div>';
+  }
+  if(status === 'unbound'){
+    return '<span class="badge bad mini">未绑设备</span>';
+  }
+  if(status === 'ineligible'){
+    return '<span class="badge bad mini">无发放资格</span>';
+  }
+  const attempts = Number(d.attempts) || 0;
   if(d.ok === false && attempts > 0){
-    return '<span class="badge bad mini">触发失败</span>'
-      + '<div style="font-size:11px;color:var(--dim)">已尝试 '
+    return '<span class="badge warn mini">未到账</span>'
+      + '<div style="font-size:11px;color:var(--dim)">已探测 '
       + escapeHtml(String(attempts)) + ' 次</div>';
   }
   return '<span class="badge warn mini">未到账</span>';
@@ -11151,8 +11165,8 @@ function renderRaccoonTasks(r){
       + '<td style="font-size:12px">' + raccoonDailyCell(a)
       + (a.disabled ? '' : '<div style="margin-top:4px">'
         + '<button class="sec mini"'
-        + ' title="调用 Web 端设置请求触发每日活跃，不发对话、不消耗积分"'
-        + ' onclick="raccoonDailyActive(\'' + uidSafe + '\',this)">触发每日活跃</button></div>')
+        + ' title="读取客户端每日积分领取状态（只探测，不触发登录奖励）"'
+        + ' onclick="raccoonDailyActive(\'' + uidSafe + '\',this)">探测每日积分</button></div>')
       + '</td>'
       + '<td style="white-space:nowrap">' + actions.join(" ") + '</td></tr>';
   });
@@ -12472,6 +12486,8 @@ function renderRaccoonSettings(cfg){
   if(stream) stream.value = cfg.stream_timeout_seconds || 900;
   const conc = document.getElementById("raccoonMaxConcurrent");
   if(conc) conc.value = cfg.max_concurrent || 1;
+  const hourly = document.getElementById("raccoonHourlyLimit");
+  if(hourly) hourly.value = cfg.hourly_limit != null ? cfg.hourly_limit : 0;
   const state = document.getElementById("setRaccoonState");
   if(state){
     state.textContent = enabled ? "(已启用)" : "(未启用)";
@@ -12494,6 +12510,7 @@ async function saveRaccoonSettings(btn){
     timeout_seconds: parseFloat(val("raccoonTimeout")) || 60,
     stream_timeout_seconds: parseFloat(val("raccoonStreamTimeout")) || 900,
     max_concurrent: parseInt(val("raccoonMaxConcurrent"), 10) || 1,
+    hourly_limit: Math.max(0, Math.min(50, parseInt(val("raccoonHourlyLimit"), 10) || 0)),
   };
   if(btn) btn.disabled = true;
   try{

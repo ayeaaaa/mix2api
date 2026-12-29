@@ -859,8 +859,10 @@ func (p *Provider) Jobs() []scheduler.Job {
 		p.jobs = []*scheduledJob{
 			{provider: p, name: jobNameCheckin, kind: jobKindCheckin, realm: jobRealmCN},
 			{provider: p, name: jobNameIntlCheckin, kind: jobKindIntlCheckin, realm: jobRealmIntl},
-			{provider: p, name: jobNameDailyActivity, kind: jobKindDaily, realm: jobRealmIntl},
-			{provider: p, name: jobNameReportActivity, kind: jobKindReport, realm: jobRealmAll},
+			// Upstream v2.7.9 retired international daily activity (official
+			// rewards moved to intl check-in); only CN activity reporting stays
+			// on the scheduler.
+			{provider: p, name: jobNameReportActivity, kind: jobKindReport, realm: jobRealmCN},
 			{provider: p, name: jobNameGrowth, kind: jobKindGrowth, realm: jobRealmCN},
 			{provider: p, name: jobNameCatTravel, kind: jobKindCat, realm: jobRealmCN},
 			{provider: p, name: jobNameStreakBonus, kind: jobKindStreak, realm: jobRealmCN},
@@ -1013,28 +1015,18 @@ func (p *Provider) SchedulerStatus() map[string]any {
 	modeIntl := fmt.Sprintf("国际版每日签到 %s · 账号 Token 自动保活与凭证常驻 (每日 %s 集中巡检) + 模型额度窗口探针",
 		intlCheckinLabel, keepalive)
 
-	times := normalizeScheduleTimes(p.scheduleRaw("daily_chat"))
-	randomSlots := len(times) == 0
-	if len(times) == 0 {
-		for _, hour := range p.scheduleHours("checkin", defaultHours(9, 21)) {
-			times = append(times, fmt.Sprintf("%02d:00", hour))
-		}
-	}
-	nextSlot := ""
-	if daily := p.workbuddyJobByName(jobNameDailyActivity); daily != nil {
-		if candidate := daily.NextRun(now); !candidate.IsZero() {
-			nextSlot = candidate.Format("15:04")
-		}
-	}
-	budgetSeconds := int(p.tasksBudget.Seconds())
-	if budgetSeconds <= 0 {
-		budgetSeconds = int(tasksBudgetDefault.Seconds())
-	}
-	logs, doneSlots := p.schedulerActivitySnapshot(now, times)
+	// Upstream v2.7.9 retired international daily activity; the status payload
+	// stays present for API compatibility.
+	logs, _ := p.schedulerActivitySnapshot(now, nil)
 	dailyChat := map[string]any{
-		"times": times, "random": randomSlots, "done_slots": doneSlots,
-		"next_slot": nextSlot, "live": []any{},
-		"budget_s": budgetSeconds, "abandoned": 0,
+		"retired":    true,
+		"times":      []any{},
+		"random":     false,
+		"done_slots": []string{},
+		"next_slot":  "",
+		"live":       []any{},
+		"budget_s":   0,
+		"abandoned":  0,
 	}
 	return map[string]any{
 		"ok":            true,

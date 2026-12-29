@@ -553,11 +553,11 @@ func TestCatalogModelsLiveHeadersWireShapeAndTiers(t *testing.T) {
 	if got := header.Get("Referer"); got != "https://www.workbuddy.ai/" {
 		t.Fatalf("Referer = %q", got)
 	}
-	if got := header.Get("User-Agent"); !strings.Contains(got, "workbuddy-ai/5.11.7") {
+	if got := header.Get("User-Agent"); !strings.Contains(got, "WorkBuddy/5.13.4") {
 		t.Fatalf("User-Agent = %q", got)
 	}
 	for name, want := range map[string]string{
-		"X-Client-Version":  "5.11.7",
+		"X-Client-Version":  "5.13.4",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "workbuddy-ai",
 	} {
@@ -722,11 +722,11 @@ func TestCatalogAPIKeyHeadersProxyAndCNOrigin(t *testing.T) {
 	if got := call.Header.Get("Origin"); got != "https://www.codebuddy.cn" {
 		t.Fatalf("CN Origin = %q", got)
 	}
-	if got := call.Header.Get("User-Agent"); !strings.Contains(got, "WorkBuddy/5.8.3") {
+	if got := call.Header.Get("User-Agent"); !strings.Contains(got, "WorkBuddy/5.13.2") {
 		t.Fatalf("CN User-Agent = %q", got)
 	}
 	for name, want := range map[string]string{
-		"X-Client-Version":  "5.8.3",
+		"X-Client-Version":  "5.13.2",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "WorkBuddy",
 	} {

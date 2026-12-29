@@ -33,15 +33,18 @@ const (
 // or spends points. Chat and Model are retained only for wire compatibility
 // with older panels.
 type DailyActiveResult struct {
-	UID       string `json:"uid"`
-	OK        bool   `json:"ok"`
-	Skipped   bool   `json:"skipped,omitempty"`
-	Granted   bool   `json:"granted,omitempty"`
-	Points    int    `json:"points"`
-	Chat      bool   `json:"chat"`
-	Model     string `json:"model,omitempty"`
-	Refreshed bool   `json:"refreshed,omitempty"`
-	Message   string `json:"message,omitempty"`
+	UID         string         `json:"uid"`
+	OK          bool           `json:"ok"`
+	Skipped     bool           `json:"skipped,omitempty"`
+	Granted     bool           `json:"granted,omitempty"`
+	Points      int            `json:"points"`
+	Status      string         `json:"status,omitempty"`
+	DailyClaim  map[string]any `json:"daily_claim,omitempty"`
+	StatusError string         `json:"status_error,omitempty"`
+	Chat        bool           `json:"chat"`
+	Model       string         `json:"model,omitempty"`
+	Refreshed   bool           `json:"refreshed,omitempty"`
+	Message     string         `json:"message,omitempty"`
 }
 
 // DailyActiveSummary mirrors v1's aggregate response.
@@ -118,7 +121,7 @@ func (p *Pool) DailyActive(ctx context.Context, uid string, force bool) (DailyAc
 		}
 		summary.Results = append(summary.Results, result)
 	}
-	summary.Message = fmt.Sprintf("已处理 %d 个账号，到账 %d 个，共 %d 积分", summary.Checked, summary.Granted, summary.Points)
+	summary.Message = fmt.Sprintf("已探测 %d 个账号，到账 %d 个，共 %d 积分", summary.Checked, summary.Granted, summary.Points)
 	return summary, nil
 }
 
@@ -162,16 +165,29 @@ func (p *Pool) dailyActiveAccount(ctx context.Context, account *Account) DailyAc
 	if attempts < 0 {
 		attempts = 0
 	}
+	if stateDate == today && (state["status"] == "already" || pointsTruthy(state["granted"])) {
+		result.OK = true
+		result.Granted = pointsTruthy(state["granted"])
+		result.Points = intValue(state["points"])
+		result.Status = "already"
+		result.Message = pointsText(state["message"])
+		if result.Message == "" {
+			result.Message = "今日每日积分已领取（客户端状态确认）"
+		}
+		return result
+	}
 
 	landed, landedErr := p.DailyGrantToday(ctx, account)
 	if landedErr == nil && landed > 0 {
 		result.OK = true
 		result.Granted = true
 		result.Points = landed
-		result.Message = "今日每日活跃奖励已到账 " + fmt.Sprintf("%d", landed) + " 积分"
+		result.Status = "already"
+		result.Message = "今日每日积分已到账 " + fmt.Sprintf("%d", landed) + " 积分"
 		state["ok"] = true
 		state["granted"] = true
 		state["points"] = landed
+		state["status"] = result.Status
 		state["attempts"] = attempts
 		state["refreshed"] = false
 		state["checked_at"] = now.Format(time.RFC3339)
@@ -189,42 +205,73 @@ func (p *Pool) dailyActiveAccount(ctx context.Context, account *Account) DailyAc
 	state["attempts"] = attempts
 	state["last_attempt"] = now.Format(time.RFC3339)
 
-	refreshed, triggerErr := p.dailyActiveTrigger(ctx, account)
-	if triggerErr != nil {
+	// Upstream v2.9.4 (PR #180): daily points are probe-only. The GET below
+	// reads setting_info.daily_point_claim; it must never call the one-time
+	// desktop/mobile login reward endpoints or expect a synchronous grant.
+	payload, refreshed, probeErr := p.dailyActiveProbe(ctx, account)
+	result.Refreshed = refreshed
+	state["refreshed"] = refreshed
+	if probeErr != nil {
+		status, message := dailyActivePendingStatus(account, now)
 		result.OK = false
-		result.Message = "触发每日活跃失败：" + redactedPointsError(triggerErr, account, maxPointsErrorRunes)
+		result.Status = status
+		result.StatusError = redactedPointsError(probeErr, account, 200)
+		result.Message = message
 		state["ok"] = false
 		state["granted"] = false
-		state["refreshed"] = refreshed
 		state["points"] = 0
+		state["status"] = status
+		state["status_error"] = result.StatusError
 		state["checked_at"] = p.timeNow().Format(time.RFC3339)
 		state["message"] = result.Message
 		_ = p.saveDailyActive(account, state)
 		return result
 	}
 
-	result.Refreshed = refreshed
-	state["refreshed"] = refreshed
-	granted, verifyErr := p.pollDailyGrant(ctx, account)
-	result.OK = true
-	if verifyErr != nil {
-		result.Message = "已触发 web 每日活跃，但核对每日活跃奖励失败: " + verifyErr.Error()
-		state["ok"] = true
-		state["granted"] = false
-		state["points"] = 0
-	} else if granted <= 0 {
-		result.Message = "已触发 web 每日活跃，但今日每日活跃奖励尚未到账，稍后自动重试"
-		state["ok"] = true
-		state["granted"] = false
-		state["points"] = 0
-	} else {
-		result.Granted = true
-		result.Points = granted
-		result.Message = fmt.Sprintf("已触发 web 每日活跃，今日每日活跃奖励 %d 积分已到账", granted)
-		state["ok"] = true
-		state["granted"] = true
-		state["points"] = granted
+	claim := dailyActiveClaim(payload)
+	if claim != nil {
+		result.DailyClaim = cloneAnyMap(claim)
+		state["daily_claim"] = result.DailyClaim
+		switch strings.ToLower(strings.TrimSpace(pointsText(claim["status"]))) {
+		case "claimed":
+			result.OK = true
+			result.Status = "already"
+			result.Message = "今日每日积分已领取（客户端状态确认）"
+			state["ok"] = true
+			state["granted"] = false
+			state["points"] = 0
+			state["status"] = result.Status
+			state["checked_at"] = p.timeNow().Format(time.RFC3339)
+			state["message"] = result.Message
+			if err := p.saveDailyActive(account, state); err != nil && result.Message == "" {
+				result.Message = "保存状态失败: " + err.Error()
+			}
+			return result
+		case "claimable":
+			result.OK = false
+			result.Status = "claimable"
+			result.Message = "今日每日积分待领取，请在小浣熊客户端完成人机验证"
+			state["ok"] = false
+			state["granted"] = false
+			state["points"] = 0
+			state["status"] = result.Status
+			state["checked_at"] = p.timeNow().Format(time.RFC3339)
+			state["message"] = result.Message
+			if err := p.saveDailyActive(account, state); err != nil && result.Message == "" {
+				result.Message = "保存状态失败: " + err.Error()
+			}
+			return result
+		}
 	}
+
+	status, message := dailyActivePendingStatus(account, now)
+	result.OK = false
+	result.Status = status
+	result.Message = message
+	state["ok"] = false
+	state["granted"] = false
+	state["points"] = 0
+	state["status"] = status
 	state["checked_at"] = p.timeNow().Format(time.RFC3339)
 	state["message"] = result.Message
 	if err := p.saveDailyActive(account, state); err != nil && result.Message == "" {
@@ -233,36 +280,71 @@ func (p *Pool) dailyActiveAccount(ctx context.Context, account *Account) DailyAc
 	return result
 }
 
-// dailyActiveTrigger sends the web work settings request that causes the
-// upstream to book daily_grant. The request carries both Bearer auth and the
-// web cookies used by the browser session. It retries once after a forced
+func dailyActivePendingStatus(account *Account, now time.Time) (string, string) {
+	bound := ""
+	boundAt := ""
+	if account != nil {
+		account.mu.Lock()
+		bound = strings.TrimSpace(account.Auth.DeviceBound)
+		boundAt = strings.TrimSpace(account.Auth.DeviceBoundAt)
+		account.mu.Unlock()
+	}
+	if strings.EqualFold(bound, "unbound") {
+		return "unbound", "账号未绑定可信设备，请点「补绑设备」后再试"
+	}
+	if bound != "" && boundAt != "" {
+		if ts, ok := parsePointsTime(boundAt); ok && now.Sub(ts) < 72*time.Hour {
+			return "pending", "刚绑定可信设备，等待上游首次发放每日积分"
+		}
+	}
+	return "pending", "尚未探测到今日每日积分到账，请稍后刷新"
+}
+
+func dailyActiveClaim(payload map[string]any) map[string]any {
+	data := pointsData(payload)
+	if data == nil {
+		return nil
+	}
+	candidate, ok := data["daily_point_claim"].(map[string]any)
+	if !ok || !pointsTruthy(candidate["enabled"]) {
+		return nil
+	}
+	status := strings.ToLower(strings.TrimSpace(pointsText(candidate["status"])))
+	if status != "claimable" && status != "claimed" {
+		return nil
+	}
+	return candidate
+}
+
+// dailyActiveProbe reads the authenticated web setting_info endpoint and
+// returns the daily_point_claim probe state. It retries once after a forced
 // token refresh when the first request is rejected.
-func (p *Pool) dailyActiveTrigger(ctx context.Context, account *Account) (bool, error) {
+func (p *Pool) dailyActiveProbe(ctx context.Context, account *Account) (map[string]any, bool, error) {
 	client := p.HTTPClient()
 	if client == nil {
-		return false, errors.New("raccoon: points http client is not configured")
+		return nil, false, errors.New("raccoon: points http client is not configured")
 	}
 	tokens := p.TokenManager()
 	if err := ensurePointsToken(ctx, tokens, account); err != nil {
-		return false, err
+		return nil, false, err
 	}
 
 	payload, generation, err := p.requestDailyActiveSetting(ctx, account, client)
 	refreshed := false
 	if err != nil && IsAuthError(err) && tokens != nil {
 		if refreshErr := tokens.RefreshIfGeneration(ctx, account, generation); refreshErr != nil {
-			return false, refreshErr
+			return nil, false, refreshErr
 		}
 		refreshed = true
 		payload, _, err = p.requestDailyActiveSetting(ctx, account, client)
 	}
 	if err != nil {
-		return refreshed, err
+		return nil, refreshed, err
 	}
 	if !dailyActiveResponseOK(payload) {
-		return refreshed, errors.New("raccoon: daily-active settings request was rejected")
+		return nil, refreshed, errors.New("raccoon: daily-active settings request was rejected")
 	}
-	return refreshed, nil
+	return payload, refreshed, nil
 }
 
 func (p *Pool) requestDailyActiveSetting(

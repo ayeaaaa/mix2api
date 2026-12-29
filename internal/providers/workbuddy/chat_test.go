@@ -274,8 +274,8 @@ func TestChatIntlDesktopHeadersAndBody(t *testing.T) {
 	checks := map[string]string{
 		"Authorization":       "Bearer access-intl-1",
 		"X-Domain":            "www.workbuddy.ai",
-		"User-Agent":          "WorkBuddy/5.11.7 workbuddy-ai/5.11.7 CLI/2.176.0",
-		"X-Client-Version":    "5.11.7",
+		"User-Agent":          "WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0",
+		"X-Client-Version":    "5.13.4",
 		"X-Client-Platform":   "linux",
 		"X-Client-Product":    "workbuddy-ai",
 		"Origin":              "https://www.workbuddy.ai",
@@ -364,7 +364,7 @@ func TestChatClientHeadersStoredVersionOverride(t *testing.T) {
 	}
 	headers := calls[0].Header
 	for name, want := range map[string]string{
-		"User-Agent":        "WorkBuddy/9.9.9 workbuddy-ai/9.9.9 CLI/3.0.0",
+		"User-Agent":        "WorkBuddy/9.9.9 WorkBuddy/9.9.9 CLI/3.0.0",
 		"X-Client-Version":  "9.9.9",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "workbuddy-ai",
@@ -435,7 +435,7 @@ func TestChatCNHeadersDeviceTokenAPIKeyAndEnterprise(t *testing.T) {
 		t.Fatalf("Accept-Language = %q", got)
 	}
 	for name, want := range map[string]string{
-		"X-Client-Version":  "5.8.3",
+		"X-Client-Version":  "5.13.2",
 		"X-Client-Platform": "linux",
 		"X-Client-Product":  "WorkBuddy",
 	} {
@@ -546,7 +546,7 @@ func TestChatVSCodeHeadersGzipDeviceToken(t *testing.T) {
 		if got := headers.Get("X-Model-ID"); got != "deepseek-v4.1-flash" {
 			t.Fatalf("X-Model-ID = %q", got)
 		}
-		if got := headers.Get("X-Product-Version"); got != "4.12.39997873" {
+		if got := headers.Get("X-Product-Version"); got != "5.1.46889733" {
 			t.Fatalf("X-Product-Version = %q", got)
 		}
 		if got := headers.Get("X-CodeBuddy-Request"); got != "1" {

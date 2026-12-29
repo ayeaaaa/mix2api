@@ -149,7 +149,6 @@ func TestJobsRegistrationTwinOwnershipAndNames(t *testing.T) {
 	names := []string{
 		"workbuddy-checkin",
 		"workbuddy-intl-checkin",
-		"workbuddy-daily-activity",
 		"workbuddy-report-activity",
 		"workbuddy-growth",
 		"workbuddy-cat-travel",
@@ -326,7 +325,7 @@ func TestJobsKeepaliveCatalogNoCrashAndCtxCancel(t *testing.T) {
 	jobs := jobsByName(t, f.intl)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, name := range []string{"workbuddy-keepalive", "workbuddy-catalog-refresh", "workbuddy-daily-activity", "workbuddy-growth", "workbuddy-cat-travel", "workbuddy-streak-bonus"} {
+	for _, name := range []string{"workbuddy-keepalive", "workbuddy-catalog-refresh", "workbuddy-growth", "workbuddy-cat-travel", "workbuddy-streak-bonus"} {
 		result, err := jobs[name].RunForce(ctx)
 		if err == nil {
 			t.Fatalf("%s ignored a canceled context", name)
@@ -334,22 +333,6 @@ func TestJobsKeepaliveCatalogNoCrashAndCtxCancel(t *testing.T) {
 		if result.Name != name {
 			t.Fatalf("%s report name = %q", name, result.Name)
 		}
-	}
-}
-
-func TestJobsDailyActivityDisabledMasterSwitch(t *testing.T) {
-	f := newJobsFixture(t)
-	f.addTaskAccount(t, "cn-not-intl", true, true, false)
-	if _, err := f.store.Merge(map[string]any{"daily_activity": false}); err != nil {
-		t.Fatalf("save settings: %v", err)
-	}
-	job := jobsByName(t, f.intl)["workbuddy-daily-activity"]
-	report, err := job.RunForce(context.Background())
-	if err != nil {
-		t.Fatalf("daily job: %v", err)
-	}
-	if report.Ran || report.Checked != 0 {
-		t.Fatalf("daily job ignored the master switch: %+v", report)
 	}
 }
 
@@ -382,31 +365,19 @@ func TestJobsReportActivityCN(t *testing.T) {
 	}
 }
 
-func TestJobsReportActivityIntl(t *testing.T) {
+func TestJobsReportActivitySkipsIntl(t *testing.T) {
 	f := newJobsFixture(t)
 	f.addIntlTaskAccount(t, "intl-report", true, true)
-	f.fake.handler = func(_ *taskTestUpstream, r *http.Request, _ []byte) (int, any) {
-		switch r.URL.Path {
-		case "/v2/report":
-			return http.StatusOK, map[string]any{"code": 0, "msg": "ok"}
-		case tasksGrowthStreakPath, tasksGrowthV2StreakPath:
-			return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{
-				"streak": map[string]any{"days": 1},
-			}}
-		default:
-			return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{}}
-		}
-	}
 	job := jobsByName(t, f.intl)["workbuddy-report-activity"]
 	report, err := job.RunForce(context.Background())
 	if err != nil {
-		t.Fatalf("intl report job: %v", err)
+		t.Fatalf("report job: %v", err)
 	}
-	if report.Name != "workbuddy-report-activity" || report.Checked != 1 || report.Succeeded != 1 || report.Skipped != 0 || report.Failed != 0 {
-		t.Fatalf("intl report job result = %+v, want one successful intl report", report)
+	if report.Checked != 0 || report.Succeeded != 0 || report.Failed != 0 {
+		t.Fatalf("report job result = %+v, want intl skipped (CN-only scheduler)", report)
 	}
-	if got := f.fake.count(http.MethodPost, "/v2/report"); got != 1 {
-		t.Fatalf("intl activity report POSTs = %d, want 1", got)
+	if got := f.fake.count(http.MethodPost, "/v2/report"); got != 0 {
+		t.Fatalf("intl activity report POSTs = %d, want 0", got)
 	}
 }
 
@@ -522,36 +493,6 @@ func readActivityRowsForTest(t *testing.T, path string) []ActivityEvent {
 	return rows
 }
 
-func TestJobsDailyBusyAndRestrictedSkip(t *testing.T) {
-	f := newJobsFixture(t)
-	busyAccount := f.addIntlTaskAccount(t, "intl-daily-busy", true, true)
-	busyAccount.taskMu.Lock()
-	busyReport, err := jobsByName(t, f.intl)["workbuddy-daily-activity"].RunForce(context.Background())
-	busyAccount.taskMu.Unlock()
-	if err != nil {
-		t.Fatalf("busy daily job: %v", err)
-	}
-	if busyReport.Skipped != 1 || busyReport.Failed != 0 || busyReport.Succeeded != 0 {
-		t.Fatalf("busy daily accounting = %+v, want skipped", busyReport)
-	}
-
-	f2 := newJobsFixture(t)
-	f2.addIntlTaskAccount(t, "intl-daily-restricted", true, true)
-	f2.fake.handler = func(_ *taskTestUpstream, r *http.Request, _ []byte) (int, any) {
-		if r.URL.Path == chatPath {
-			return http.StatusForbidden, map[string]any{"code": 11140, "msg": "账号存在异常行为，已被限制使用"}
-		}
-		return http.StatusOK, map[string]any{"code": 0, "data": map[string]any{}}
-	}
-	report, err := jobsByName(t, f2.intl)["workbuddy-daily-activity"].RunForce(context.Background())
-	if err != nil {
-		t.Fatalf("restricted daily job: %v", err)
-	}
-	if report.Skipped != 1 || report.Failed != 0 || report.Succeeded != 0 {
-		t.Fatalf("restricted daily accounting = %+v, want skipped", report)
-	}
-}
-
 func TestJobsBusyReportCountsSkipped(t *testing.T) {
 	f := newJobsFixture(t)
 	account := f.addTaskAccount(t, "cn-busy-report", true, true, false)
@@ -619,13 +560,16 @@ func TestJobsRunLockAndSchedulerPayload(t *testing.T) {
 		t.Fatalf("scheduler quota scans = %#v", status["quota_scans"])
 	}
 	daily := status["daily_chat"].(map[string]any)
-	for _, key := range []string{"times", "random", "done_slots", "next_slot", "live", "budget_s", "abandoned"} {
+	for _, key := range []string{"retired", "times", "random", "done_slots", "next_slot", "live", "budget_s", "abandoned"} {
 		if _, exists := daily[key]; !exists {
 			t.Fatalf("daily_chat missing %q: %#v", key, daily)
 		}
 	}
-	if done := daily["done_slots"].([]string); len(done) != 1 || done[0] != "09:00" {
-		t.Fatalf("daily_chat done_slots = %#v", daily["done_slots"])
+	if daily["retired"] != true {
+		t.Fatalf("daily_chat retired = %#v, want true", daily["retired"])
+	}
+	if done := daily["done_slots"].([]string); len(done) != 0 {
+		t.Fatalf("daily_chat done_slots = %#v, want empty retired status", daily["done_slots"])
 	}
 	if logs := status["logs"].([]string); len(logs) != 1 || !strings.Contains(logs[0], "daily_chat") {
 		t.Fatalf("scheduler logs = %#v", logs)

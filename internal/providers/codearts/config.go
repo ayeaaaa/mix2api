@@ -82,6 +82,7 @@ func defaultConfig() Config {
 		SoftCooldownSeconds:     60,
 		ErrCooldownSeconds:      600,
 		ErrThreshold:            3,
+		CreditCooldownSeconds:   600,
 		AuthCooldownMaxSeconds:  1800,
 	}
 }
@@ -203,7 +204,7 @@ func normalizeConfig(raw map[string]any) Config {
 	cfg.SoftCooldownSeconds = boundedFloat(raw["soft_cooldown_seconds"], 60, 0, 3600)
 	cfg.ErrCooldownSeconds = boundedFloat(raw["err_cooldown_seconds"], 600, 0, 86400)
 	cfg.ErrThreshold = boundedInt(raw["err_threshold"], 3, 1, 100)
-	cfg.CreditCooldownSeconds = boundedFloat(raw["credit_cooldown_seconds"], 0, 0, 86400)
+	cfg.CreditCooldownSeconds = boundedFloat(raw["credit_cooldown_seconds"], 600, 0, 86400)
 	cfg.AuthCooldownSeconds = boundedFloat(raw["auth_cooldown_seconds"], 0, 0, 3600)
 	cfg.AuthCooldownMaxSeconds = boundedFloat(raw["auth_cooldown_max_seconds"], 1800, 0, 86400)
 	return cfg

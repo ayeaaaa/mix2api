@@ -141,6 +141,24 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 
 		account, pickErr := p.Pick(model, req.SessionKey, exclude, policy)
 		if pickErr != nil {
+			var hourlyErr *HourlyLimitError
+			if errors.As(pickErr, &hourlyErr) {
+				if lastErr == nil {
+					wait := hourlyErr.RetryAfter
+					if wait <= 0 {
+						wait = time.Second
+					}
+					now := p.timeNow()
+					return nil, &APIError{
+						Kind:       KindRateLimited,
+						Status:     http.StatusTooManyRequests,
+						Message:    "raccoon: hourly limit reached",
+						RetryAfter: wait,
+						ResetAt:    now.Add(wait),
+					}
+				}
+				break
+			}
 			// v1 waits briefly while the only candidates are at their
 			// concurrency limit, so a transient burst does not immediately
 			// become a 503.
@@ -210,7 +228,11 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 			exclude[uid] = true
 			lastErr = attemptErr
 		case KindRateLimited:
-			_ = p.NoteRateLimit(account, attemptErr.Error(), model)
+			message := attemptErr.Error()
+			if apiErr.Code != "" && !strings.Contains(message, apiErr.Code) {
+				message = strings.TrimSpace(message + " [" + apiErr.Code + "]")
+			}
+			_ = p.NoteRateLimit(account, message, model)
 			exclude[uid] = true
 			lastErr = attemptErr
 			rateRetries++
@@ -219,6 +241,14 @@ func (p *Pool) OpenChat(ctx context.Context, req providers.ChatRequest) (provide
 					return nil, sleepErr
 				}
 			}
+		case KindCreditExhausted:
+			message := attemptErr.Error()
+			if apiErr.Code != "" && !strings.Contains(message, apiErr.Code) {
+				message = strings.TrimSpace(message + " [" + apiErr.Code + "]")
+			}
+			_ = p.NoteCreditExhausted(account, message)
+			exclude[uid] = true
+			lastErr = attemptErr
 		case KindUpstream:
 			soft := apiErr.Status == 0 ||
 				apiErr.Status == http.StatusTooManyRequests ||

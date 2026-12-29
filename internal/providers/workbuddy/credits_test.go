@@ -533,7 +533,7 @@ func TestCreditsCNRefreshPersistsTierAndUsage(t *testing.T) {
 		if call.UserID != "cn-a" || call.ClientPlatform != "web" {
 			t.Fatalf("billing headers = %+v", call)
 		}
-		if call.ClientVersion != "5.8.3" || call.ClientProduct != "WorkBuddy" {
+		if call.ClientVersion != "5.13.2" || call.ClientProduct != "WorkBuddy" {
 			t.Fatalf("CN X-Client headers = %q/%q", call.ClientVersion, call.ClientProduct)
 		}
 		if call.DeviceToken != "device-secret-value" {
@@ -831,7 +831,7 @@ func TestCreditsEnterpriseAPIKeyAndIntlFixtures(t *testing.T) {
 		if calls[0].DeviceToken != "" {
 			t.Fatalf("intl request carried X-Device-Token: %q", calls[0].DeviceToken)
 		}
-		if calls[0].ClientVersion != "5.11.7" || calls[0].ClientProduct != "workbuddy-ai" ||
+		if calls[0].ClientVersion != "5.13.4" || calls[0].ClientProduct != "workbuddy-ai" ||
 			calls[0].ClientPlatform != "web" {
 			t.Fatalf("intl X-Client headers = %q/%q/%q",
 				calls[0].ClientVersion, calls[0].ClientProduct, calls[0].ClientPlatform)

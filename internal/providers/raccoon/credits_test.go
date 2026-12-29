@@ -95,9 +95,10 @@ type pointsFake struct {
 	grantPoints      int
 	mobileGrantPoint int
 
-	balance       map[string]any
-	billsByCursor map[string]map[string]any
-	billQueries   []url.Values
+	balance         map[string]any
+	billsByCursor   map[string]map[string]any
+	billQueries     []url.Values
+	dailyPointClaim map[string]any
 
 	tasks map[string]any
 
@@ -319,6 +320,7 @@ func (f *pointsFake) serveDailyActiveSetting(w http.ResponseWriter, r *http.Requ
 	grant := f.dailyGrantOnSetting
 	reject := f.settingRejectFirst
 	f.settingRejectFirst = false
+	claim := f.dailyPointClaim
 	f.mu.Unlock()
 
 	if reject || !authorized {
@@ -334,9 +336,13 @@ func (f *pointsFake) serveDailyActiveSetting(w http.ResponseWriter, r *http.Requ
 		f.addDailyGrantBillLocked()
 		f.mu.Unlock()
 	}
+	data := map[string]any{"available_points": 1234, "point_grant_popups": []any{}}
+	if claim != nil {
+		data["daily_point_claim"] = claim
+	}
 	writeCatalogJSON(w, http.StatusOK, map[string]any{
 		"code": 0, "message": "success",
-		"data": map[string]any{"available_points": 1234, "point_grant_popups": []any{}},
+		"data": data,
 	})
 }
 

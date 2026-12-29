@@ -1262,13 +1262,10 @@ func (p *Provider) creditHeaders(state creditAccountState) http.Header {
 		headers.Set("X-Machine-ID", creditDerivedID(state.uid, "machine"))
 		headers.Set("X-Session-ID", creditDerivedID(state.uid, "session"))
 	}
-	// v1's billing headers carry the configured device token for desktop
-	// identities. Keep it CN-only here for the same #448 reason as chat: the
-	// intl client does not have this header and it links accounts to one device.
-	if p.realm == realmCN && state.product != productCLI {
-		if token, err := ResolveDeviceToken(p.accountsDir); err == nil && token != "" {
-			headers.Set("X-Device-Token", token)
-		}
+	// Upstream v2.9.4: X-Device-Token is CN-default and intl opt-in via
+	// upstream.device_token_intl; CLI 2.192.0+ shares the same resolver.
+	if token := ResolveDeviceTokenForAccount(p.accountsDir, p.realm, state.uid, ""); token != "" {
+		headers.Set("X-Device-Token", token)
 	}
 	if state.enterpriseID != "" {
 		headers.Set("X-Enterprise-Id", state.enterpriseID)

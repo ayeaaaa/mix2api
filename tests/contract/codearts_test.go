@@ -632,11 +632,13 @@ func TestCodeArtsCreditExhaustedFailoverAndAllAccounts(t *testing.T) {
 		if got := fixture.fake.chatCount(fixture.accounts[1].Token); got != 1 {
 			t.Fatalf("healthy account chat calls = %d, want 1", got)
 		}
-		if account := fixture.provider.Pool().Get(fixture.accounts[0].UID); account == nil || !account.CreditExhausted() {
-			t.Fatalf("credit-exhausted account was not parked")
+		if account := fixture.provider.Pool().Get(fixture.accounts[0].UID); account == nil ||
+			account.State.CoolUntil <= float64(time.Now().Unix()) || account.State.CreditExhaustedStreak != 1 {
+			t.Fatalf("credit-exhausted account was not cooled: %+v", account)
 		}
-		if account := fixture.provider.Pool().Get(fixture.accounts[1].UID); account == nil || account.CreditExhausted() {
-			t.Fatalf("healthy account was parked")
+		if account := fixture.provider.Pool().Get(fixture.accounts[1].UID); account == nil ||
+			account.CreditExhausted() || account.State.CoolUntil > float64(time.Now().Unix()) {
+			t.Fatalf("healthy account was cooled or parked: %+v", account)
 		}
 		fixture.assertNoSecrets(t, "credit failover", rec.Body.Bytes())
 	})
@@ -652,19 +654,23 @@ func TestCodeArtsCreditExhaustedFailoverAndAllAccounts(t *testing.T) {
 			"messages": []any{map[string]any{"role": "user", "content": "hello"}},
 			"stream":   false,
 		})
-		codeartsRequireStatus(t, "all credits exhausted", rec, http.StatusBadRequest)
+		codeartsRequireStatus(t, "all credits exhausted", rec, http.StatusTooManyRequests)
 		failure := codeartsErrorEnvelope(t, "all credits exhausted", rec)
 		if failure["message"] != "所有可用的 CodeArts 账号积分已耗尽，请领取积分或升级套餐。" ||
-			failure["type"] != "invalid_request_error" ||
-			codeartsNumber(failure["code"]) != "400" {
+			failure["type"] != "rate_limit_error" ||
+			codeartsNumber(failure["code"]) != "429" ||
+			codeartsNumber(failure["retry_after"]) == "0" ||
+			codeartsNumber(failure["reset_at"]) == "0" {
 			t.Fatalf("all credits error = %#v", failure)
 		}
 		for _, account := range fixture.accounts {
 			if got := fixture.fake.chatCount(account.Token); got != 1 {
 				t.Fatalf("%s chat calls = %d, want 1", account.UID, got)
 			}
-			if poolAccount := fixture.provider.Pool().Get(account.UID); poolAccount == nil || !poolAccount.CreditExhausted() {
-				t.Fatalf("%s was not marked credit exhausted", account.UID)
+			if poolAccount := fixture.provider.Pool().Get(account.UID); poolAccount == nil ||
+				poolAccount.State.CoolUntil <= float64(time.Now().Unix()) ||
+				poolAccount.State.CreditExhaustedStreak != 1 {
+				t.Fatalf("%s was not cooled after credit exhaustion: %+v", account.UID, poolAccount)
 			}
 		}
 		fixture.assertNoSecrets(t, "all credits exhausted", rec.Body.Bytes())
