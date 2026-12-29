@@ -3,6 +3,123 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.18.0] - 2026-12-29
+
+### 中文
+
+#### 新增
+
+- CodeArts 短有效期 refresh token 保活：`Keepalive` 解析 refresh token JWT 的
+  `exp`（60 分钟提前量），同时检查 access token 的 30 分钟提前量；到期前强制
+  刷新并保留原有校验与单飞行为，避免 refresh token 早于 access token 过期。
+- Raccoon 风控与额度：`200108`/`200109` 等风控业务码按账号级冷却 12/4 小时；
+  积分/额度耗尽冷却 12 小时；业务码分类覆盖 402、14018、1000007、内容审核、
+  会话失效、限流等；新增 `hourly_limit`（默认 0，最大 50，支持
+  `WB_RACCOON_HOURLY_LIMIT`）滚动 1 小时预算并在耗尽时返回 429 与
+  `Retry-After`/`reset_at`；面板支持配置。
+- Raccoon 每日积分改为只探测 `setting_info.daily_point_claim`（`claimed` /
+  `claimable` / `pending` / `unbound`），不再调用 desktop/mobile 登录奖励
+  接口；面板文案和状态展示同步更新。
+- WorkBuddy 调度：下线 `workbuddy-daily-activity` 定时任务，活跃上报仅保留 CN；
+  `/scheduler` 的 `daily_chat` 标记为 retired；手动 `/accounts/daily-chat*`
+  接口保留兼容。
+- WorkBuddy 5.13.x 身份与设备 token：桌面端默认国际版 5.13.4 / 国内版 5.13.2，
+  CLI 2.192.0、VSCode 5.1.46889733、Node v22.21.1；更新 UA/平台标识、兼容
+  请求头与 body 扩展字段；设备 token 支持五层解析、5 秒缓存、128 KiB 上限、
+  `.wb-device-tokens.state` 推送状态文件及 `/settings/device-token` 管理接口，
+  国际版默认关闭并可通过 `device_token_intl` 开启。
+- WorkBuddy refresh 安全：持久化 `uncertainRefreshDigest` /
+  `uncertainAccessRejected`，刷新结果不确定时阻止重放一次性 refresh token；
+  access token 仍有效时可继续服务，失效或被拒后要求重新授权。
+- CodeArts 积分耗尽：默认 600 秒起指数退避（600→1200→2400→3600 秒），显式
+  配置 0 时保持停用；单次请求最多探测 4 个积分耗尽账号；全池耗尽统一返回
+  429 并携带 `Retry-After`/`reset_at`。
+- 按账号隔离 HTTP transport：`transport.Client` 新增按 UID + 规范化代理的
+  256 槽 LRU transport 池（每账号 16/6 空闲连接上限），传输失败仅丢弃受影响
+  账号的空闲连接，覆盖 WorkBuddy、CodeArts 与 Raccoon 的请求路径。
+- WorkBuddy / CodeArts `11133` 历史工具调用与 schema 加固：丢弃参数 JSON
+  被截断的历史 `tool_calls` 及配对 `tool` 结果（保留 legacy `function_call`），
+  将 `\uXXXX`/代理对转换为 RE2 `\x{...}` 并移除 RE2 不支持的 pattern。
+- WorkBuddy 429/14018（及 402）余额保护：付费模型停放到下一个 04:00 CST，
+  免费模型保持可用；积分刷新转正后提前解除停放。国际版 14017 自动执行海外
+  区域登记与一次性试用领取，10 分钟冷却、成功重试一次，CN 不触发。
+- Raccoon thinking 元数据：解析目录 `params.raccoon_thinking`，输出
+  `reasoning_efforts` / `reasoning_can_disable` / `reasoning_default_effort`，
+  并将 `reasoning_effort` / `reasoning` / `thinking` / 显式
+  `raccoon_thinking_level` 映射到上游 `raccoon_thinking_level`（存在
+  `level_4`+`level_5` 时 `high` 映射到 `level_4`，`max` 映射到 `level_5`；
+  不可关闭模型回退到最低档位）。
+
+#### 修复
+
+- 修复 `desktop_chat_compat` 设置未写入配置和平台设置 contributor 白名单的问题。
+- WorkBuddy 14018/402 的 04:00 CST reset 元数据改用 provider 时钟，避免依赖
+  真实系统时间。
+- 修复 CodeArts 短有效期 refresh token 早于 access token 过期导致保活失败。
+
+### English
+
+#### Added
+
+- CodeArts short-lived refresh-token keepalive: `Keepalive` parses the refresh
+  token JWT `exp` (60-minute skew) alongside the 30-minute access-token skew;
+  it force-refreshes before expiry while preserving validation and single-flight
+  behavior, so refresh tokens do not expire before the access token.
+- Raccoon risk and quota handling: `200108`/`200109` and related risk codes cool
+  the account for 12/4 hours; quota/credit exhaustion cools for 12 hours;
+  business-code classification covers 402, 14018, 1000007, content moderation,
+  dead sessions, and rate limits; adds `hourly_limit` (default 0, max 50,
+  `WB_RACCOON_HOURLY_LIMIT`) with a rolling one-hour budget and 429
+  `Retry-After`/`reset_at`; panel configuration added.
+- Raccoon daily points are now probe-only via `setting_info.daily_point_claim`
+  (`claimed` / `claimable` / `pending` / `unbound`), with no desktop/mobile
+  login-grant calls; panel wording and status display updated.
+- WorkBuddy scheduler: retire `workbuddy-daily-activity`, restrict activity
+  reporting to CN, and mark `/scheduler` `daily_chat` retired; manual
+  `/accounts/daily-chat*` endpoints remain for compatibility.
+- WorkBuddy 5.13.x identity and device tokens: desktop defaults are 5.13.4 intl
+  / 5.13.2 CN, CLI 2.192.0, VSCode 5.1.46889733, Node v22.21.1; UA/platform
+  values, compat headers, and body extras updated; device tokens support a
+  five-layer resolver, 5-second cache, 128 KiB cap, `.wb-device-tokens.state`
+  push state file, and `/settings/device-token` management routes, with intl
+  disabled by default and enabled via `device_token_intl`.
+- WorkBuddy refresh safety: persist `uncertainRefreshDigest` /
+  `uncertainAccessRejected` to prevent replaying a one-time refresh token after
+  an ambiguous refresh result; a still-valid access token may continue serving,
+  while an expired or rejected token requires re-authorization.
+- CodeArts credit exhaustion: default 600s exponential backoff
+  (600→1200→2400→3600s), explicit 0 keeps parking; at most 4 exhausted accounts
+  are probed per request; all-pool exhaustion returns 429 with `Retry-After` /
+  `reset_at`.
+- Per-account HTTP transport isolation: `transport.Client` adds a 256-slot LRU
+  transport pool keyed by UID and normalized proxy (16/6 idle limits per
+  account); transport failures drop only the affected account's idle
+  connections across WorkBuddy, CodeArts, and Raccoon request paths.
+- WorkBuddy / CodeArts `11133` historical tool-call and schema hardening: drop
+  historical `tool_calls` with truncated JSON arguments and their paired `tool`
+  results (preserving legacy `function_call`), translate `\uXXXX`/surrogate
+  pairs to RE2 `\x{...}`, and remove patterns RE2 cannot compile.
+- WorkBuddy 429/14018 (and 402) balance protection: park paid models until the
+  next 04:00 CST while keeping free models serviceable; a positive credit
+  refresh lifts the park early. Intl 14017 performs overseas region
+  registration and one-time trial claim with a 10-minute cooldown and one retry;
+  CN never triggers it.
+- Raccoon thinking metadata: parse catalog `params.raccoon_thinking`, expose
+  `reasoning_efforts` / `reasoning_can_disable` / `reasoning_default_effort`,
+  and map `reasoning_effort` / `reasoning` / `thinking` / explicit
+  `raccoon_thinking_level` to upstream `raccoon_thinking_level` (`high` maps to
+  `level_4` when both `level_4` and `level_5` exist, `max` to `level_5`;
+  non-disableable models fall back to their lowest level).
+
+#### Fixed
+
+- Persist `desktop_chat_compat` through `SaveConfig` and the platform settings
+  contributor whitelist.
+- Use the provider clock for WorkBuddy 14018/402 04:00 CST reset metadata
+  instead of wall-clock time.
+- Keep CodeArts keepalive rotating short-lived refresh tokens before they expire
+  ahead of the access token.
+
 ## [2.17.1] - 2026-12-26
 
 ### 中文
