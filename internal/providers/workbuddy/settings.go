@@ -69,7 +69,7 @@ func (p *Provider) hasWorkBuddySettingsPatch(patch map[string]any) bool {
 		"daily_chat_web_random_prompt", "daily_chat_web_prompts",
 		"auto_switch_product", "auto_switch_products", "identity_versions",
 		"account_max_concurrent", "catalog_remote_enabled", "realm_fallback_enabled",
-		"realm_fallback_chain", "upstream",
+		"realm_fallback_chain", "desktop_chat_compat", "upstream",
 		"identity", "timeout_seconds", "stream_timeout_seconds",
 		"body_timeout_seconds", "body_timeout_by_effort",
 		"body_timeout_by_model", "body_timeout_by_model_effort",

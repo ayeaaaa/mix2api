@@ -11,7 +11,32 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/config"
 )
+
+func TestDesktopChatCompatConfigPersistsThroughSettings(t *testing.T) {
+	store := config.New(filepath.Join(t.TempDir(), "settings.json"))
+	provider, err := New(realmIntl, store)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := provider.SaveSettings(context.Background(), map[string]any{"desktop_chat_compat": true}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	for _, realm := range []string{realmIntl, realmCN} {
+		if cfg := LoadConfig(store, realm); !cfg.DesktopChatCompat {
+			t.Fatalf("%s desktop_chat_compat was not persisted", realm)
+		}
+	}
+	view, err := provider.SettingsView(context.Background())
+	if err != nil {
+		t.Fatalf("SettingsView: %v", err)
+	}
+	if view["desktop_chat_compat"] != true {
+		t.Fatalf("settings view desktop_chat_compat = %#v, want true", view["desktop_chat_compat"])
+	}
+}
 
 func TestJobsRetireIntlDailyActivityAndLimitReportToCN(t *testing.T) {
 	f := newJobsFixture(t)

@@ -349,7 +349,7 @@ func SaveConfig(store *config.Store, realm string, patch map[string]any) (Config
 			"models_ttl_seconds", "max_concurrent", "account_max_concurrent",
 			"auto_switch_product", "catalog_remote_enabled", "realm_fallback_enabled",
 			"realm_fallback_chain", "restricted_403_rotate_max", "auto_switch_products",
-			"identity_versions", "private_data":
+			"identity_versions", "private_data", "desktop_chat_compat":
 			raw[key] = value
 		}
 	}
