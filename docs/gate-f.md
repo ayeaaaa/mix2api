@@ -566,3 +566,18 @@ CodeArts refresh sweep was run because it requires a valid refresh token.
 Local `58788` remains on `v2.17.0` (healthy, 51 accounts) and no deployment was
 performed. Published as `v2.17.1` at `9cc0adf`; evidence:
 `docs/smoke/2026-12-26-release-2.17.1.md`. No Windows SCM gate change.
+
+**v2.18.0 addendum:** merges PR #93 (CodeArts short refresh-token keepalive),
+PR #94 (first-priority upstream v2.9.4: Raccoon risk/quota/hourly-limit and
+probe-only daily points, WorkBuddy scheduler retirement, 5.13.x identity,
+five-layer device tokens, uncertain-refresh replay protection, CodeArts credit
+backoff), and PR #95 (per-account transport isolation, `11133` tool/schema
+cleanup, WorkBuddy 14018/402 parking and intl 14017 trial activation, Raccoon
+thinking-level metadata), plus `desktop_chat_compat` persistence and provider
+clock fixes. `make check`, `make race`, and targeted tests pass; release
+workflow verify/container/publish passed with 14 assets and bilingual `[2.18.0]`
+notes. Published binary `/health`/settings/free-model chat smoke passed against
+the real upstream; no live smoke for risk/quota/14017/14018 paths. Local
+`58788` remains on `v2.17.1` (healthy, 51 accounts) and no deployment was
+performed. Published as `v2.18.0` at `ac1e048`; evidence:
+`docs/smoke/2026-12-29-release-2.18.0.md`. No Windows SCM gate change.
