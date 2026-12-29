@@ -11,6 +11,29 @@ import (
 	"time"
 )
 
+func TestSameRateLimitErrorMatchesCopiedBestRate(t *testing.T) {
+	apiErr := &APIError{
+		Kind:         KindRateLimited,
+		Status:       429,
+		UpstreamCode: "14017",
+		Message:      "trial not activated",
+		RetryAfter:   time.Minute,
+		ResetAt:      time.Unix(2000, 0),
+	}
+	best := shorterRateError(nil, apiErr)
+	if best == apiErr {
+		t.Fatal("shorterRateError no longer copies the candidate; update the stale-rate clear path")
+	}
+	if !sameRateLimitError(best, apiErr) {
+		t.Fatal("copied bestRate was not recognized as the same rate error")
+	}
+	other := *apiErr
+	other.UpstreamCode = "6004"
+	if sameRateLimitError(best, &other) {
+		t.Fatal("different rate errors compared equal")
+	}
+}
+
 func TestPushedDeviceTokenWritesMergeFreshDiskState(t *testing.T) {
 	oldClock := deviceTokenClock
 	now := time.Unix(6000, 0)

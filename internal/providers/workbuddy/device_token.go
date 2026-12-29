@@ -193,6 +193,21 @@ func readDeviceTokenSource(path, uid string) (token string, isDir bool) {
 	return "", true
 }
 
+func clonePushedDeviceTokenState(state pushedDeviceTokenState) pushedDeviceTokenState {
+	out := pushedDeviceTokenState{}
+	if state.Global != nil {
+		global := *state.Global
+		out.Global = &global
+	}
+	if len(state.Accounts) > 0 {
+		out.Accounts = make(map[string]pushedDeviceTokenEntry, len(state.Accounts))
+		for uid, entry := range state.Accounts {
+			out.Accounts[uid] = entry
+		}
+	}
+	return out
+}
+
 func prunePushedDeviceTokens(raw pushedDeviceTokenState, now float64) pushedDeviceTokenState {
 	out := pushedDeviceTokenState{}
 	if raw.Global != nil {
@@ -343,7 +358,7 @@ func SetPushedDeviceToken(dir, token, uid string, ttlSeconds int) error {
 	}
 	// Writes must merge against the on-disk state, not the 5s read cache, so a
 	// feeder/process updating .wb-device-tokens.state cannot be clobbered.
-	state := loadPushedDeviceTokens(dir, false)
+	state := clonePushedDeviceTokenState(loadPushedDeviceTokens(dir, false))
 	if cleanUID != "" {
 		if _, exists := state.Accounts[cleanUID]; !exists && len(state.Accounts) >= maxPushedDeviceAccounts {
 			return fmt.Errorf("too many pushed accounts (max %d)", maxPushedDeviceAccounts)
@@ -360,7 +375,7 @@ func SetPushedDeviceToken(dir, token, uid string, ttlSeconds int) error {
 
 // ClearPushedDeviceToken clears the global, one UID, or every pushed token.
 func ClearPushedDeviceToken(dir, uid string, clearAll bool) error {
-	state := loadPushedDeviceTokens(dir, false)
+	state := clonePushedDeviceTokenState(loadPushedDeviceTokens(dir, false))
 	if clearAll {
 		state = pushedDeviceTokenState{}
 	} else if strings.TrimSpace(uid) != "" {

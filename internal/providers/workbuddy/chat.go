@@ -465,7 +465,7 @@ func (p *Provider) openChatDepth(
 				if apiErr.UpstreamCode == "14017" && p.realm == realmIntl && !trialAttempted[currentUID] {
 					trialAttempted[currentUID] = true
 					if result, trialErr := p.activateIntlTrial(ctx, account, false); trialErr == nil && result.Activated {
-						if bestRate == apiErr {
+						if sameRateLimitError(bestRate, apiErr) {
 							bestRate = nil
 						}
 						delete(exclude, currentUID)
@@ -643,6 +643,21 @@ func shorterRateError(current, candidate *APIError) *APIError {
 		return &copied
 	}
 	return current
+}
+
+// sameRateLimitError compares the rate-limit fields that shorterRateError
+// copies, so callers can clear a stale bestRate without relying on pointer
+// identity.
+func sameRateLimitError(a, b *APIError) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Kind == b.Kind &&
+		a.Status == b.Status &&
+		a.UpstreamCode == b.UpstreamCode &&
+		a.Message == b.Message &&
+		a.RetryAfter == b.RetryAfter &&
+		a.ResetAt.Equal(b.ResetAt)
 }
 
 func isLocalNetworkError(err error) bool {
