@@ -465,6 +465,9 @@ func (p *Provider) openChatDepth(
 				if apiErr.UpstreamCode == "14017" && p.realm == realmIntl && !trialAttempted[currentUID] {
 					trialAttempted[currentUID] = true
 					if result, trialErr := p.activateIntlTrial(ctx, account, false); trialErr == nil && result.Activated {
+						if bestRate == apiErr {
+							bestRate = nil
+						}
 						delete(exclude, currentUID)
 						continue
 					}
@@ -836,19 +839,33 @@ func (p *Provider) sendChatOnce(
 	if promptCacheKeyEnabled() {
 		body = injectChatPromptCacheKey(body, auth.UID, req.SessionKey)
 	}
-	body, err := chatBodyForProduct(body, product, cfg.Versions())
-	if err != nil {
-		return nil, err
-	}
 	conversationID := ""
 	if product == productVSCode {
-		conversationID = vscodeConversationID
+		conversationID = strings.TrimSpace(vscodeConversationID)
+		if conversationID == "" {
+			conversationID = newMessageID()
+		}
 	} else if strings.TrimSpace(req.SessionKey) != "" {
 		conversationID = conversationIDFor(auth.UID, req.SessionKey)
 	}
+	if conversationID == "" {
+		if product == productVSCode {
+			conversationID = newMessageID()
+		} else {
+			conversationID = newConversationID()
+		}
+	}
+	seed := conversationID
+	if strings.TrimSpace(seed) == "" {
+		seed = turnRequestID
+	}
+	body, err := chatBodyForProduct(body, product, cfg.Versions(), seed)
+	if err != nil {
+		return nil, err
+	}
 	deviceToken, deviceTokenError := p.chatDeviceToken(auth, product)
 	headers := p.chatHeaders(auth, product, upstreamModel, conversationID, turnRequestID, deviceToken, deviceTokenError, cfg)
-	desktopCompat := product == productDesktop && (cfg.DesktopChatCompat || desktopChatCompatEnabled())
+	desktopCompat := product == productDesktop && desktopChatCompatEffective(cfg.DesktopChatCompat)
 	if desktopCompat {
 		body = injectConversationFields(body, headers.Get("X-Conversation-Request-ID"))
 	}
@@ -1085,7 +1102,7 @@ func (p *Provider) chatHeaders(
 	}
 
 	headers := http.Header{}
-	if product == productCLI || (product == productDesktop && (cfg.DesktopChatCompat || desktopChatCompatEnabled())) {
+	if product == productCLI || (product == productDesktop && desktopChatCompatEffective(cfg.DesktopChatCompat)) {
 		headers.Set("Content-Type", "application/json")
 		headers.Set("Accept", "application/json")
 	} else {
@@ -1937,7 +1954,7 @@ func injectChatPromptCacheKey(base map[string]any, uid, sessionKey string) map[s
 	return out
 }
 
-func chatBodyForProduct(base map[string]any, product string, versions Versions) (map[string]any, error) {
+func chatBodyForProduct(base map[string]any, product string, versions Versions, seeds ...string) (map[string]any, error) {
 	if base == nil {
 		return nil, newAPIError(KindInvalid, http.StatusBadRequest, "invalid chat body")
 	}
@@ -1946,22 +1963,26 @@ func chatBodyForProduct(base map[string]any, product string, versions Versions) 
 		body[key] = value
 	}
 	effective := versions.withDefaults()
+	seed := ""
+	if len(seeds) > 0 {
+		seed = seeds[0]
+	}
 	switch normalizeProduct(product) {
 	case productCLI:
 		for _, key := range cliBodyDropFields {
 			delete(body, key)
 		}
 		body["cache_retention"] = cliCacheRetention
-		injectClientExtras(body, effective.CLI)
+		injectClientExtras(body, effective.CLI, seed)
 	case productDesktop:
-		injectClientExtras(body, effective.DesktopCLI)
+		injectClientExtras(body, effective.DesktopCLI, seed)
 	}
 	return body, nil
 }
 
 // injectClientExtras aligns outbound desktop/CLI chat bodies with 5.13.x
 // captures. It fills only absent fields and never mutates caller values.
-func injectClientExtras(body map[string]any, cliVersion string) {
+func injectClientExtras(body map[string]any, cliVersion, seed string) {
 	if body == nil {
 		return
 	}
@@ -1981,7 +2002,7 @@ func injectClientExtras(body map[string]any, cliVersion string) {
 		"schemaVersion":   1,
 		"harnessVersion":  cliVersion,
 		"stepIndex":       0,
-		"contextWindowId": uuid7(),
+		"contextWindowId": contextWindowIDForSeed(seed),
 		"agent":           map[string]any{"depth": 0},
 	})
 	if err != nil {

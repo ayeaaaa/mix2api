@@ -224,19 +224,25 @@ func prunePushedDeviceTokens(raw pushedDeviceTokenState, now float64) pushedDevi
 }
 
 func readPushedDeviceTokens(dir string) pushedDeviceTokenState {
+	return loadPushedDeviceTokens(dir, true)
+}
+
+func loadPushedDeviceTokens(dir string, useCache bool) pushedDeviceTokenState {
 	if strings.TrimSpace(dir) == "" {
 		return pushedDeviceTokenState{}
 	}
 	key := filepath.Clean(dir)
 	now := deviceTokenClock()
 	nowUnix := float64(now.UnixNano()) / 1e9
-	deviceTokenCacheMu.Lock()
-	if entry, ok := deviceTokenPushes[key]; ok && now.Sub(entry.at) < deviceTokenTTL {
-		state := entry.state
+	if useCache {
+		deviceTokenCacheMu.Lock()
+		if entry, ok := deviceTokenPushes[key]; ok && now.Sub(entry.at) < deviceTokenTTL {
+			state := entry.state
+			deviceTokenCacheMu.Unlock()
+			return prunePushedDeviceTokens(state, nowUnix)
+		}
 		deviceTokenCacheMu.Unlock()
-		return prunePushedDeviceTokens(state, nowUnix)
 	}
-	deviceTokenCacheMu.Unlock()
 
 	var raw pushedDeviceTokenState
 	pushPath := filepath.Join(dir, deviceTokenPushFile)
@@ -335,7 +341,9 @@ func SetPushedDeviceToken(dir, token, uid string, ttlSeconds int) error {
 	if ttlSeconds > 0 {
 		entry.ExpiresAt = entry.UpdatedAt + float64(ttlSeconds)
 	}
-	state := readPushedDeviceTokens(dir)
+	// Writes must merge against the on-disk state, not the 5s read cache, so a
+	// feeder/process updating .wb-device-tokens.state cannot be clobbered.
+	state := loadPushedDeviceTokens(dir, false)
 	if cleanUID != "" {
 		if _, exists := state.Accounts[cleanUID]; !exists && len(state.Accounts) >= maxPushedDeviceAccounts {
 			return fmt.Errorf("too many pushed accounts (max %d)", maxPushedDeviceAccounts)
@@ -352,7 +360,7 @@ func SetPushedDeviceToken(dir, token, uid string, ttlSeconds int) error {
 
 // ClearPushedDeviceToken clears the global, one UID, or every pushed token.
 func ClearPushedDeviceToken(dir, uid string, clearAll bool) error {
-	state := readPushedDeviceTokens(dir)
+	state := loadPushedDeviceTokens(dir, false)
 	if clearAll {
 		state = pushedDeviceTokenState{}
 	} else if strings.TrimSpace(uid) != "" {

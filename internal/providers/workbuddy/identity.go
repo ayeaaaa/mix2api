@@ -502,8 +502,53 @@ func identityArch() string {
 	}
 }
 
+var contextWindowStartMs = time.Now().UnixMilli()
+
+// contextWindowIDForSeed mirrors upstream's process-start + conversation-seed
+// UUIDv7-shaped contextWindowId. The same conversation produces the same id
+// across turns and retries, while a different conversation seed differs.
+func contextWindowIDForSeed(seed string) string {
+	seed = strings.TrimSpace(seed)
+	if seed == "" {
+		seed = "default"
+	}
+	ts := uint64(contextWindowStartMs) & ((uint64(1) << 48) - 1)
+	sum := sha256.Sum256([]byte(seed))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[0] = byte(ts >> 40)
+	b[1] = byte(ts >> 32)
+	b[2] = byte(ts >> 24)
+	b[3] = byte(ts >> 16)
+	b[4] = byte(ts >> 8)
+	b[5] = byte(ts)
+	b[6] = (b[6] & 0x0F) | 0x70
+	b[8] = (b[8] & 0x3F) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func desktopChatCompatEnv() (bool, bool) {
+	raw, ok := os.LookupEnv("WB_DESKTOP_CHAT_COMPAT")
+	if !ok {
+		return false, false
+	}
+	return strings.TrimSpace(raw) == "1", true
+}
+
 func desktopChatCompatEnabled() bool {
-	return strings.TrimSpace(os.Getenv("WB_DESKTOP_CHAT_COMPAT")) == "1"
+	enabled, _ := desktopChatCompatEnv()
+	return enabled
+}
+
+// desktopChatCompatEffective applies the environment override before the
+// persisted setting: when WB_DESKTOP_CHAT_COMPAT is set, only the literal
+// value "1" enables the profile and any other value disables it.
+func desktopChatCompatEffective(configValue bool) bool {
+	if enabled, set := desktopChatCompatEnv(); set {
+		return enabled
+	}
+	return configValue
 }
 
 // cliStainlessHeaders mirrors the official OpenAI Node SDK 7.39.0 fingerprint
@@ -806,7 +851,7 @@ func buildIdentityHeaders(options IdentityOptions) http.Header {
 			"X-Request-ID":              messageID,
 		})
 		mergeHeaders(headers, desktopClientHeadersWithVersions(realm, versions))
-		if options.DesktopCompat || desktopChatCompatEnabled() {
+		if desktopChatCompatEffective(options.DesktopCompat) {
 			mergeHeaders(headers, traceHeaders(true))
 			sdkHeaders := cliStainlessHeaders(versions)
 			delete(sdkHeaders, "x-stainless-timeout")

@@ -282,6 +282,8 @@ func rawRealmSettings(settings map[string]any, realm string) map[string]any {
 	inherit("auto_switch_products", value, exists)
 	value, exists = settings["catalog_remote_enabled"]
 	inherit("catalog_remote_enabled", value, exists)
+	value, exists = settings["desktop_chat_compat"]
+	inherit("desktop_chat_compat", value, exists)
 	value, exists = settings["realm_fallback_enabled"]
 	inherit("realm_fallback_enabled", value, exists)
 	value, exists = settings["realm_fallback_chain"]

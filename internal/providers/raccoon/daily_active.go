@@ -306,7 +306,7 @@ func dailyActiveClaim(payload map[string]any) map[string]any {
 		return nil
 	}
 	candidate, ok := data["daily_point_claim"].(map[string]any)
-	if !ok || !pointsTruthy(candidate["enabled"]) {
+	if !ok || candidate["enabled"] != true {
 		return nil
 	}
 	status := strings.ToLower(strings.TrimSpace(pointsText(candidate["status"])))

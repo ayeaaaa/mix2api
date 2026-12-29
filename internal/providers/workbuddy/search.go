@@ -135,7 +135,8 @@ func (p *Provider) OpenAgenticSearch(ctx context.Context, req providers.AgenticS
 		})
 		// Match chat's desktop/VSCode browser headers. CLI identities do not
 		// send X-Requested-With.
-		if product != productCLI && !(product == productDesktop && desktopChatCompatEnabled()) {
+		desktopCompat := product == productDesktop && desktopChatCompatEffective(p.Config().DesktopChatCompat)
+		if product != productCLI && !desktopCompat {
 			origin := oauthOriginForRealm(p.realm)
 			language := "en-US"
 			if p.realm == realmCN {

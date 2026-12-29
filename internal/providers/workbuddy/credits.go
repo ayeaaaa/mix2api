@@ -511,6 +511,9 @@ func (a *Account) modelIsFreeLocked(model string) bool {
 	if a.FreeModels[model] {
 		return true
 	}
+	if lower := strings.ToLower(model); lower != model && a.FreeModels[lower] {
+		return true
+	}
 	// Hand-built accounts without an ApplyLimits projection still get the
 	// static catalogue's answer; a loaded pool always carries an explicit set.
 	if a.FreeModels == nil {
