@@ -998,7 +998,7 @@ func (p *Provider) sendChatOnce(
 			apiErr.UpstreamCode = "14018"
 		}
 		if apiErr.UpstreamCode == "14018" {
-			now := time.Now()
+			now := p.chatNowTime()
 			until := nextCSTReset(now)
 			apiErr.ModelScoped = false
 			apiErr.QuotaCapped = true
@@ -1018,8 +1018,15 @@ func (p *Provider) sendChatOnce(
 	}
 }
 
+func (p *Provider) chatNowTime() time.Time {
+	if p != nil && p.pool != nil {
+		return p.pool.nowTime()
+	}
+	return time.Now()
+}
+
 func (p *Provider) chatRateLimitError(bodyText, retryAfterHeader, safeMessage string) *APIError {
-	now := time.Now()
+	now := p.chatNowTime()
 	code := chatBodyBusinessCode(bodyText)
 	if code == "14018" {
 		until := nextCSTReset(now)
