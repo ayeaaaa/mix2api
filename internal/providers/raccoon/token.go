@@ -456,7 +456,7 @@ func (m *TokenManager) requestRefresh(ctx context.Context, a *Account, oldAuth A
 	}
 
 	payload, err := m.http.DoJSON(
-		ctx, http.MethodPost, RefreshPath, headers, body, proxyURL,
+		accountContext(ctx, a), http.MethodPost, RefreshPath, headers, body, proxyURL,
 		accessToken, refreshToken,
 	)
 	if err != nil {

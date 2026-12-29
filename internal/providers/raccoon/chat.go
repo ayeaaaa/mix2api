@@ -42,25 +42,28 @@ const KindUnavailable ErrorKind = 6
 // else (client metadata, legacy functions, stream_options, n, logit_bias, ...)
 // is dropped before the body reaches upstream.
 var chatAllowedFields = map[string]struct{}{
-	"model":                 {},
-	"messages":              {},
-	"tools":                 {},
-	"tool_choice":           {},
-	"parallel_tool_calls":   {},
-	"temperature":           {},
-	"top_p":                 {},
-	"stream":                {},
-	"stop":                  {},
-	"max_tokens":            {},
-	"max_completion_tokens": {},
-	"presence_penalty":      {},
-	"frequency_penalty":     {},
-	"user":                  {},
-	"seed":                  {},
-	"response_format":       {},
-	"reasoning_effort":      {},
-	"thinking":              {},
-	"enable_thinking":       {},
+	"model":                  {},
+	"messages":               {},
+	"tools":                  {},
+	"tool_choice":            {},
+	"parallel_tool_calls":    {},
+	"temperature":            {},
+	"top_p":                  {},
+	"stream":                 {},
+	"stop":                   {},
+	"max_tokens":             {},
+	"max_completion_tokens":  {},
+	"presence_penalty":       {},
+	"frequency_penalty":      {},
+	"user":                   {},
+	"seed":                   {},
+	"response_format":        {},
+	"reasoning_effort":       {},
+	"reasoningEffort":        {},
+	"reasoning":              {},
+	"raccoon_thinking_level": {},
+	"thinking":               {},
+	"enable_thinking":        {},
 }
 
 // OpenChat picks an account, ensures its token, POSTs the v1 allowlisted chat
@@ -333,6 +336,7 @@ func (p *Pool) openChatAccount(
 	}
 	upstream := cloneRawBody(body)
 	p.applyProtocolTransforms(account, model, upstream, cfg)
+	p.applyRaccoonThinkingLevel(account, model, upstream)
 	if err := p.clampOutputTokens(account, model, upstream, int64(cfg.effectiveMinOutputTokens())); err != nil {
 		return nil, err
 	}
@@ -501,6 +505,8 @@ func (p *Pool) sendChatRequest(
 ) (*chatStream, error) {
 	timeout := chatStreamTimeout(cfg)
 	streamCtx, cancel := context.WithCancel(ctx)
+	uid, _ := account.currentUID()
+	streamCtx = transport.WithAccountUID(streamCtx, uid)
 	startedAt := p.timeNow()
 
 	request, err := http.NewRequestWithContext(
@@ -551,6 +557,9 @@ func (p *Pool) sendChatRequest(
 
 	if err != nil {
 		cancel()
+		if client.client != nil {
+			client.client.DropAccountIdle(uid)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

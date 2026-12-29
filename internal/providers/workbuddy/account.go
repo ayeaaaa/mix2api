@@ -253,6 +253,9 @@ type Account struct {
 	// while manual account disable remains the only persisted control state.
 	modelCoolUntil   map[string]time.Time
 	modelCoolStarted map[string]time.Time
+	// balanceUntil parks paid models after upstream 429/14018 (or 402) until
+	// the next 04:00 CST reset, while 0.00x free models stay serviceable.
+	balanceUntil time.Time
 
 	// taskMu serializes one account's scheduled/manual task operations
 	// (check-in, daily activity, growth, Buddy/cat/streak). It is acquired

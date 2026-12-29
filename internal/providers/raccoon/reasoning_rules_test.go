@@ -75,8 +75,11 @@ func TestRaccoonChatReasoningRulesHonorExplicitAndOverride(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
 		}
-		if body["reasoning_effort"] != "low" {
-			t.Fatalf("reasoning_effort = %#v, want low", body["reasoning_effort"])
+		if body["raccoon_thinking_level"] != "level_1" {
+			t.Fatalf("raccoon_thinking_level = %#v, want level_1", body["raccoon_thinking_level"])
+		}
+		if _, exists := body["reasoning_effort"]; exists {
+			t.Fatalf("reasoning_effort leaked: %#v", body)
 		}
 	})
 
@@ -91,10 +94,10 @@ func TestRaccoonChatReasoningRulesHonorExplicitAndOverride(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
 		}
-		if body["reasoning_effort"] != "high" {
-			t.Fatalf("reasoning_effort = %#v, want high", body["reasoning_effort"])
+		if body["raccoon_thinking_level"] != "level_5" {
+			t.Fatalf("raccoon_thinking_level = %#v, want level_5", body["raccoon_thinking_level"])
 		}
-		for _, key := range []string{"thinking", "enable_thinking"} {
+		for _, key := range []string{"reasoning_effort", "thinking", "enable_thinking"} {
 			if _, exists := body[key]; exists {
 				t.Fatalf("override left %q in body: %#v", key, body)
 			}
@@ -113,15 +116,15 @@ func TestRaccoonChatReasoningRuleNoneFallbackAndDisable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
 		}
-		if body["reasoning_effort"] != "low" {
-			t.Fatalf("reasoning_effort = %#v, want low", body["reasoning_effort"])
+		if body["raccoon_thinking_level"] != "level_1" {
+			t.Fatalf("raccoon_thinking_level = %#v, want level_1", body["raccoon_thinking_level"])
 		}
 		if _, exists := body["thinking"]; exists {
 			t.Fatalf("disabled thinking leaked: %#v", body["thinking"])
 		}
 	})
 
-	t.Run("disableable model keeps none and disabled thinking", func(t *testing.T) {
+	t.Run("disableable model maps none to off", func(t *testing.T) {
 		const model = "sn-deepseek-v4-1-flash-1017"
 		body, err := openRaccoonRuleBody(t, raccoonRulePayload(model, nil), map[string]any{
 			model: map[string]any{"effort": "none"},
@@ -129,12 +132,11 @@ func TestRaccoonChatReasoningRuleNoneFallbackAndDisable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
 		}
-		if body["reasoning_effort"] != "none" {
-			t.Fatalf("reasoning_effort = %#v, want none", body["reasoning_effort"])
+		if body["raccoon_thinking_level"] != "off" {
+			t.Fatalf("raccoon_thinking_level = %#v, want off", body["raccoon_thinking_level"])
 		}
-		thinking, _ := body["thinking"].(map[string]any)
-		if thinking["type"] != "disabled" {
-			t.Fatalf("thinking = %#v, want disabled", body["thinking"])
+		if _, exists := body["thinking"]; exists {
+			t.Fatalf("thinking reached upstream: %#v", body)
 		}
 	})
 }
@@ -170,8 +172,11 @@ func TestRaccoonChatReasoningRuleExplicitMarkerAndInternalKeysStripped(t *testin
 		if err != nil {
 			t.Fatalf("OpenChat: %v", err)
 		}
-		if body["reasoning_effort"] != "high" {
-			t.Fatalf("reasoning_effort = %#v, want high", body["reasoning_effort"])
+		if body["raccoon_thinking_level"] != "level_5" {
+			t.Fatalf("raccoon_thinking_level = %#v, want level_5", body["raccoon_thinking_level"])
+		}
+		if _, exists := body["reasoning_effort"]; exists {
+			t.Fatalf("reasoning_effort leaked: %#v", body)
 		}
 		for key := range body {
 			if strings.HasPrefix(key, "_") {

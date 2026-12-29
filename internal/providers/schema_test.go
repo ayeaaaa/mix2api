@@ -37,3 +37,33 @@ func TestHardenSchemaKeywords(t *testing.T) {
 		t.Fatalf("not idempotent: %#v", schema)
 	}
 }
+
+func TestHardenSchemaPattern(t *testing.T) {
+	cases := []struct {
+		name    string
+		pattern any
+		want    string
+		keep    bool
+	}{
+		{"unicode escape", `\u4e2d\u6587`, `\x{4E2D}\x{6587}`, true},
+		{"surrogate pair", `\uD83D\uDE00`, `\x{1F600}`, true},
+		{"escaped backslash", `\\u4e2d`, `\\u4e2d`, true},
+		{"quoted literal", `\Qfoo\E`, `\Qfoo\E`, true},
+		{"lookahead dropped", `(?=abc)`, "", false},
+		{"backreference dropped", `(a)\1`, "", false},
+		{"non-string coerced", 42, "42", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := map[string]any{"pattern": tc.pattern}
+			HardenSchemaKeywords(schema)
+			got, ok := schema["pattern"]
+			if ok != tc.keep {
+				t.Fatalf("pattern present = %v, want %v (%#v)", ok, tc.keep, got)
+			}
+			if tc.keep && got != tc.want {
+				t.Fatalf("pattern = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -1206,6 +1206,9 @@ func FetchProfileWithProxy(ctx context.Context, client ContextHTTPDoer, origin s
 	if client == nil {
 		return errors.New("workbuddy: profile HTTP client is nil")
 	}
+	if auth != nil {
+		ctx = transport.WithAccountUID(ctx, auth.UID)
+	}
 	return fetchProfile(ctx, origin, auth, func(ctx context.Context, req *http.Request) (*http.Response, error) {
 		return client.Do(ctx, req, proxyURL)
 	})

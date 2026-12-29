@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,41 @@ import (
 
 	"github.com/ayeaaaa/mix2api-v2/internal/core/transport/utlsbridge"
 )
+
+const (
+	accountTransportPoolMax    = 256
+	accountMaxIdleConns        = 16
+	accountMaxIdleConnsPerHost = 6
+)
+
+type accountUIDContextKey struct{}
+
+// WithAccountUID attaches the upstream account UID to ctx so Client.Do selects
+// a per-account keep-alive transport instead of sharing one proxy transport
+// across credentials.
+func WithAccountUID(ctx context.Context, uid string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accountUIDContextKey{}, uid)
+}
+
+func accountUIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	uid, _ := ctx.Value(accountUIDContextKey{}).(string)
+	return strings.TrimSpace(uid)
+}
+
+// AccountUID returns the account UID attached to ctx, or "" when none is set.
+func AccountUID(ctx context.Context) string {
+	return accountUIDFromContext(ctx)
+}
 
 // Slot is one configured proxy slot from the legacy settings file.
 type Slot struct {
@@ -219,6 +255,16 @@ type Client struct {
 
 	mu         sync.Mutex
 	transports map[string]*http.Transport
+
+	accountMu      sync.Mutex
+	accountEntries map[string]*list.Element
+	accountOrder   *list.List
+}
+
+type accountTransportEntry struct {
+	uid string
+	key string
+	tr  *http.Transport
 }
 
 // NewClient returns a Client with the given options.
@@ -234,6 +280,8 @@ func NewClient(opts ClientOptions) *Client {
 		utlsBridge:      bridge,
 		utlsErr:         bridgeErr,
 		transports:      make(map[string]*http.Transport),
+		accountEntries:  make(map[string]*list.Element),
+		accountOrder:    list.New(),
 	}
 }
 
@@ -250,7 +298,7 @@ func (c *Client) Do(ctx context.Context, req *http.Request, proxyURL string) (*h
 		return nil, c.utlsErr
 	}
 
-	tr, err := c.transportFor(proxyURL)
+	tr, err := c.transportForRequest(ctx, proxyURL)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +320,122 @@ func (c *Client) Close() {
 	c.mu.Unlock()
 
 	for _, tr := range transports {
+		tr.CloseIdleConnections()
+	}
+
+	c.accountMu.Lock()
+	accountEntries := c.accountEntries
+	c.accountEntries = make(map[string]*list.Element)
+	c.accountOrder = list.New()
+	c.accountMu.Unlock()
+	for _, elem := range accountEntries {
+		if entry, ok := elem.Value.(*accountTransportEntry); ok && entry.tr != nil {
+			entry.tr.CloseIdleConnections()
+		}
+	}
+}
+
+// transportForRequest returns a per-account transport when the context carries
+// an account UID, otherwise the shared per-proxy transport.
+func (c *Client) transportForRequest(ctx context.Context, proxyURL string) (*http.Transport, error) {
+	if uid := accountUIDFromContext(ctx); uid != "" {
+		return c.accountTransportFor(uid, proxyURL)
+	}
+	return c.transportFor(proxyURL)
+}
+
+func (c *Client) accountTransportFor(uid, proxyURL string) (*http.Transport, error) {
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return c.transportFor(proxyURL)
+	}
+	proxyKey := normalizeProxyURL(proxyURL)
+	key := uid + "\x00" + proxyKey
+	c.accountMu.Lock()
+	if c.accountEntries != nil {
+		if elem, ok := c.accountEntries[key]; ok {
+			c.accountOrder.MoveToFront(elem)
+			tr := elem.Value.(*accountTransportEntry).tr
+			c.accountMu.Unlock()
+			return tr, nil
+		}
+	}
+	c.accountMu.Unlock()
+
+	base, err := c.transportFor(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	tr := base.Clone()
+	tr.MaxIdleConns = accountMaxIdleConns
+	tr.MaxIdleConnsPerHost = accountMaxIdleConnsPerHost
+
+	var evicted []*http.Transport
+	c.accountMu.Lock()
+	if c.accountEntries == nil {
+		c.accountEntries = make(map[string]*list.Element)
+	}
+	if c.accountOrder == nil {
+		c.accountOrder = list.New()
+	}
+	if elem, ok := c.accountEntries[key]; ok {
+		c.accountOrder.MoveToFront(elem)
+		existing := elem.Value.(*accountTransportEntry).tr
+		c.accountMu.Unlock()
+		tr.CloseIdleConnections()
+		return existing, nil
+	}
+	entry := &accountTransportEntry{uid: uid, key: key, tr: tr}
+	elem := c.accountOrder.PushFront(entry)
+	c.accountEntries[key] = elem
+	for c.accountOrder.Len() > accountTransportPoolMax {
+		back := c.accountOrder.Back()
+		if back == nil {
+			break
+		}
+		old, _ := back.Value.(*accountTransportEntry)
+		c.accountOrder.Remove(back)
+		if old != nil {
+			delete(c.accountEntries, old.key)
+			if old.tr != nil {
+				evicted = append(evicted, old.tr)
+			}
+		}
+	}
+	c.accountMu.Unlock()
+	for _, old := range evicted {
+		old.CloseIdleConnections()
+	}
+	return tr, nil
+}
+
+// DropAccountIdle closes and removes every cached idle transport for uid,
+// leaving other accounts' warm connections untouched.
+func (c *Client) DropAccountIdle(uid string) {
+	if c == nil {
+		return
+	}
+	uid = strings.TrimSpace(uid)
+	if uid == "" {
+		return
+	}
+	prefix := uid + "\x00"
+	var dropped []*http.Transport
+	c.accountMu.Lock()
+	for key, elem := range c.accountEntries {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if c.accountOrder != nil {
+			c.accountOrder.Remove(elem)
+		}
+		delete(c.accountEntries, key)
+		if entry, ok := elem.Value.(*accountTransportEntry); ok && entry.tr != nil {
+			dropped = append(dropped, entry.tr)
+		}
+	}
+	c.accountMu.Unlock()
+	for _, tr := range dropped {
 		tr.CloseIdleConnections()
 	}
 }

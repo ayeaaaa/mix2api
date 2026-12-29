@@ -622,7 +622,7 @@ func (p *Provider) bindTrustedDevice(ctx context.Context, account *Account) (str
 		return "", errors.New("raccoon: cannot build device bind request")
 	}
 	payload, err := client.DoJSON(
-		ctx, http.MethodPost, DeviceBindPath, headers, body, account.ProxyURL(), token,
+		accountContext(ctx, account), http.MethodPost, DeviceBindPath, headers, body, account.ProxyURL(), token,
 	)
 	if err != nil {
 		if deviceAlreadyBound(err) {

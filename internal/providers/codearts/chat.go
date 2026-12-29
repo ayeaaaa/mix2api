@@ -618,6 +618,8 @@ func (p *Provider) sendChatAttempt(
 	streamTimeout time.Duration,
 ) (providers.ChatStream, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
+	uid, _ := account.currentUID()
+	streamCtx = transport.WithAccountUID(streamCtx, uid)
 	request, err := p.newChatRequest(streamCtx, account, model, chatID, raw, messages)
 	if err != nil {
 		cancel()
@@ -629,6 +631,9 @@ func (p *Provider) sendChatAttempt(
 	response, err := p.transport.Do(streamCtx, request, account.ProxyURL())
 	if err != nil {
 		cancel()
+		if p.transport != nil {
+			p.transport.DropAccountIdle(uid)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -1025,6 +1030,7 @@ func buildChatBodyWithOptions(req providers.ChatRequest, mapReasoningEffort bool
 			Message: "messages is empty"}
 	}
 	messages := normalizeChatMessages(rawMessages)
+	messages = dropTruncatedToolCalls(messages)
 	messages = mergeAdjacentToolCalls(messages)
 	messages = repackToolResultBlocks(messages)
 	messages = cleanupOrphanToolCalls(messages)
@@ -1480,6 +1486,78 @@ func repackToolResultBlocks(messages []any) []any {
 		return messages
 	}
 	return out
+}
+
+// dropTruncatedToolCalls removes historical tool calls whose non-empty string
+// arguments are not valid JSON, together with their paired tool results and an
+// assistant message that becomes empty. Legacy function_call continuations are
+// left untouched. This prevents upstream 400 / 11133 on half-written history.
+func dropTruncatedToolCalls(messages []any) []any {
+	if len(messages) == 0 {
+		return messages
+	}
+	droppedIDs := map[string]bool{}
+	out := make([]any, 0, len(messages))
+	for _, value := range messages {
+		message, ok := value.(map[string]any)
+		if !ok || message == nil {
+			out = append(out, value)
+			continue
+		}
+		if message["role"] == "assistant" {
+			if calls, ok := message["tool_calls"].([]any); ok && len(calls) > 0 {
+				kept := make([]any, 0, len(calls))
+				for _, raw := range calls {
+					call, _ := raw.(map[string]any)
+					function, _ := call["function"].(map[string]any)
+					args, isString := function["arguments"].(string)
+					if isString {
+						trimmed := strings.TrimSpace(args)
+						if trimmed != "" && !json.Valid([]byte(trimmed)) {
+							if id, _ := call["id"].(string); strings.TrimSpace(id) != "" {
+								droppedIDs[id] = true
+							}
+							continue
+						}
+					}
+					kept = append(kept, raw)
+				}
+				if len(kept) == 0 {
+					delete(message, "tool_calls")
+					if chatEmptyContent(message["content"]) && !chatMessageHasReasoning(message) {
+						continue
+					}
+				} else if len(kept) != len(calls) {
+					message["tool_calls"] = kept
+				}
+			}
+		}
+		out = append(out, message)
+	}
+	if len(droppedIDs) == 0 {
+		return out
+	}
+	filtered := out[:0]
+	for _, value := range out {
+		message, ok := value.(map[string]any)
+		if ok && message != nil && message["role"] == "tool" {
+			if id, _ := message["tool_call_id"].(string); droppedIDs[id] {
+				continue
+			}
+		}
+		filtered = append(filtered, value)
+	}
+	return filtered
+}
+
+func chatMessageHasReasoning(message map[string]any) bool {
+	if text, ok := message["reasoning_content"].(string); ok && text != "" {
+		return true
+	}
+	if text, ok := message["reasoning"].(string); ok && text != "" {
+		return true
+	}
+	return false
 }
 
 // cleanupOrphanToolCalls drops unanswered calls and unmatched tool results.

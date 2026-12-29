@@ -615,11 +615,19 @@ func TestChatForcesStreamAndAllowlist(t *testing.T) {
 	for _, key := range []string{
 		"top_p", "stop", "max_tokens", "max_completion_tokens",
 		"presence_penalty", "frequency_penalty", "user", "seed",
-		"response_format", "reasoning_effort", "thinking", "enable_thinking",
+		"response_format", "raccoon_thinking_level", "enable_thinking",
 		"tool_choice", "parallel_tool_calls",
 	} {
 		if _, ok := body[key]; !ok {
 			t.Fatalf("allowed field %q was dropped: %#v", key, body)
+		}
+	}
+	if body["raccoon_thinking_level"] != "level_5" {
+		t.Fatalf("raccoon_thinking_level = %#v, want level_5", body["raccoon_thinking_level"])
+	}
+	for _, key := range []string{"reasoning_effort", "thinking"} {
+		if _, ok := body[key]; ok {
+			t.Fatalf("mapped field %q reached upstream: %#v", key, body)
 		}
 	}
 	if _, ok := body["temperature"]; ok {
@@ -2606,8 +2614,8 @@ func TestChatReasoningEffortMapDisabled(t *testing.T) {
 		disable bool
 		want    string
 	}{
-		{"default maps unsupported", false, "none"},
-		{"off passes through", true, "ultra"},
+		{"default maps unsupported", false, "off"},
+		{"off passes through", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := newChatPool(t, Config{Enabled: true, MaxConcurrent: 1}, "u-effort")
@@ -2635,8 +2643,12 @@ func TestChatReasoningEffortMapDisabled(t *testing.T) {
 			if len(bodies) != 1 {
 				t.Fatalf("calls = %d", len(bodies))
 			}
-			if got, _ := bodies[0]["reasoning_effort"].(string); got != tc.want {
-				t.Fatalf("reasoning_effort = %q, want %q", got, tc.want)
+			got, _ := bodies[0]["raccoon_thinking_level"].(string)
+			if got != tc.want {
+				t.Fatalf("raccoon_thinking_level = %q, want %q", got, tc.want)
+			}
+			if _, exists := bodies[0]["reasoning_effort"]; exists {
+				t.Fatalf("reasoning_effort reached upstream: %#v", bodies[0])
 			}
 		})
 	}

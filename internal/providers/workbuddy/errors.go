@@ -77,6 +77,10 @@ type APIError struct {
 	// for the opt-in model fallback chain.
 	QuotaCapped bool
 
+	// UpstreamCode carries the raw upstream business code (for example 14017,
+	// 14018, 6004) without changing the client-facing wire code.
+	UpstreamCode string
+
 	// RetryAfter and ResetAt are set for rate limits when the upstream names a
 	// recovery clock. They are advisory and not part of providers.HTTPError.
 	RetryAfter time.Duration

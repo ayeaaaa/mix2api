@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ayeaaaa/mix2api-v2/internal/core/transport"
 )
 
 const (
@@ -474,7 +476,7 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 		return false, errors.New("workbuddy: token refresh endpoint is unavailable")
 	}
 
-	requestCtx := nonNilContext(ctx)
+	requestCtx := transport.WithAccountUID(nonNilContext(ctx), auth.UID)
 	if budget := p.tokenRefreshBudget(); budget > 0 {
 		var cancel context.CancelFunc
 		requestCtx, cancel = context.WithTimeout(requestCtx, budget)
@@ -491,6 +493,7 @@ func (p *Provider) refreshToken(ctx context.Context, a *Account, mode tokenRefre
 
 	response, err := p.transport.Do(requestCtx, request, strings.TrimSpace(auth.ProxyURL))
 	if err != nil {
+		p.transport.DropAccountIdle(auth.UID)
 		if isRefreshRevokedError(err.Error()) {
 			message := tokenTerminalMessage(auth.UID,
 				"token refresh rejected (refresh token revoked / invalid_grant); sign in again")

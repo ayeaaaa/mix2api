@@ -130,6 +130,113 @@ var raccoonReasoningEfforts = map[string][]string{
 	"sn-deepseek-v4-1-flash-1017": {"none", "low", "medium", "high", "xhigh", "max"},
 }
 
+// raccoonLevelToEffort maps upstream params.raccoon_thinking display levels to
+// the standard effort names advertised in /v1/models.
+var raccoonLevelToEffort = map[string]string{
+	"level_1": "low",
+	"level_2": "low",
+	"level_3": "medium",
+	"level_4": "high",
+	"level_5": "max",
+}
+
+// raccoonEffortToLevel maps standard reasoning_effort / thinking values to the
+// private raccoon_thinking_level field.
+var raccoonEffortToLevel = map[string]string{
+	"off": "off", "none": "off", "disabled": "off", "false": "off",
+	"minimal": "level_1", "low": "level_1", "level_1": "level_1",
+	"level_2": "level_2",
+	"medium":  "level_3", "med": "level_3", "normal": "level_3", "auto": "level_3", "level_3": "level_3",
+	"level_4": "level_4",
+	"high":    "level_5", "max": "level_5", "xhigh": "level_5", "very_high": "level_5", "level_5": "level_5",
+}
+
+// raccoonNoDisableModels is the fallback set of models whose thinking cannot be
+// disabled when the live catalog has no reasoning metadata.
+var raccoonNoDisableModels = map[string]bool{
+	"raccoon-090dd3":   true,
+	"raccoon-19b265":   true,
+	"raccoon-405a1c":   true,
+	"sn-minimax-m4":    true,
+	"sn-glm-5-4":       true,
+	"sn-kimi-k3-1-pro": true,
+	"sn-glm-5-3-flash": true,
+}
+
+type raccoonThinkingMeta struct {
+	Supported     bool
+	CanDisable    bool
+	DefaultLevel  string
+	DefaultEffort string
+	Efforts       []string
+	RawLevels     []string
+}
+
+// parseRaccoonThinking reads params.raccoon_thinking from a catalog model.
+func parseRaccoonThinking(params map[string]any) *raccoonThinkingMeta {
+	if params == nil {
+		return nil
+	}
+	rt, ok := params["raccoon_thinking"].(map[string]any)
+	if !ok || rt == nil {
+		return nil
+	}
+	if supported, exists := rt["supported"]; exists {
+		if flag, ok := supported.(bool); ok && !flag {
+			return nil
+		}
+	}
+	displayLevels, _ := rt["display_levels"].([]any)
+	if supported, _ := rt["supported"].(bool); !supported && len(displayLevels) == 0 {
+		return nil
+	}
+	meta := &raccoonThinkingMeta{Supported: true, CanDisable: true}
+	if value, exists := rt["can_disable"]; exists {
+		if flag, ok := value.(bool); ok {
+			meta.CanDisable = flag
+		}
+	}
+	meta.DefaultLevel = strings.ToLower(strings.TrimSpace(catalogText(rt["default_level"])))
+	seenEffort := map[string]bool{}
+	seenRaw := map[string]bool{}
+	for _, raw := range displayLevels {
+		value := raw
+		if item, ok := raw.(map[string]any); ok {
+			value = item["value"]
+		}
+		level := strings.ToLower(strings.TrimSpace(catalogText(value)))
+		if level != "" && !seenRaw[level] {
+			seenRaw[level] = true
+			meta.RawLevels = append(meta.RawLevels, level)
+		}
+		if effort := raccoonLevelToEffort[level]; effort != "" && !seenEffort[effort] {
+			seenEffort[effort] = true
+			meta.Efforts = append(meta.Efforts, effort)
+		}
+	}
+	if len(meta.Efforts) == 0 {
+		meta.Efforts = []string{"low", "medium", "max"}
+	}
+	if meta.DefaultLevel != "" && meta.DefaultLevel != "off" && meta.DefaultLevel != "none" {
+		meta.DefaultEffort = raccoonLevelToEffort[meta.DefaultLevel]
+	}
+	return meta
+}
+
+func lowestRaccoonThinkingLevel(rawLevels []string) string {
+	for _, level := range rawLevels {
+		if level == "" {
+			continue
+		}
+		switch level {
+		case "off", "none", "disabled", "false":
+			continue
+		}
+		return level
+	}
+	return "level_1"
+}
+
 var seedModelsByID = func() map[string]seedModelDefinition {
 	byID := make(map[string]seedModelDefinition, len(seedModelDefinitions))
 	for _, definition := range seedModelDefinitions {
@@ -346,7 +453,7 @@ func (p *Pool) requestCatalog(
 
 	headers := catalogHeaders(snapshot.Auth)
 	payload, err := client.DoJSON(
-		ctx, http.MethodGet, CatalogPath, headers, nil, p.ProxyURL(account),
+		accountContext(ctx, account), http.MethodGet, CatalogPath, headers, nil, p.ProxyURL(account),
 		authSecretValues(snapshot.Auth)...,
 	)
 	if err != nil {
@@ -459,6 +566,26 @@ func (u *catalogUnion) merge(item providers.Model) {
 	}
 	current["vision"] = catalogBool(current["vision"]) || catalogBool(item["vision"])
 	current["reasoning"] = catalogBool(current["reasoning"]) || catalogBool(item["reasoning"])
+	if len(catalogStringList(current["reasoning_efforts"])) == 0 {
+		if efforts := catalogStringList(item["reasoning_efforts"]); len(efforts) > 0 {
+			current["reasoning_efforts"] = efforts
+		}
+	}
+	if _, exists := current["reasoning_can_disable"]; !exists {
+		if value, ok := item["reasoning_can_disable"]; ok {
+			current["reasoning_can_disable"] = value
+		}
+	}
+	if len(catalogStringList(current["reasoning_raw_levels"])) == 0 {
+		if levels := catalogStringList(item["reasoning_raw_levels"]); len(levels) > 0 {
+			current["reasoning_raw_levels"] = levels
+		}
+	}
+	if strings.TrimSpace(catalogText(current["reasoning_default_effort"])) == "" {
+		if value := strings.TrimSpace(catalogText(item["reasoning_default_effort"])); value != "" {
+			current["reasoning_default_effort"] = value
+		}
+	}
 
 	tags := catalogTagList(current["tags"])
 	seen := make(map[string]bool, len(tags))
@@ -636,6 +763,19 @@ func normalizeCatalog(payload map[string]any) (normalizedCatalog, error) {
 				}
 
 				models = append(models, catalogCoreEntry(id, display, contextWindow, maxTokens, tags))
+				if thinking := parseRaccoonThinking(params); thinking != nil {
+					entry := models[len(models)-1]
+					entry["reasoning"] = true
+					entry["reasoning_efforts"] = append([]string(nil), thinking.Efforts...)
+					entry["reasoning_can_disable"] = thinking.CanDisable
+					if len(thinking.RawLevels) > 0 {
+						entry["reasoning_raw_levels"] = append([]string(nil), thinking.RawLevels...)
+					}
+					if thinking.DefaultEffort != "" {
+						entry["reasoning_default_effort"] = thinking.DefaultEffort
+					}
+					models[len(models)-1] = entry
+				}
 			}
 		}
 	}
@@ -775,16 +915,72 @@ func wireCatalogModels(models []providers.Model, created int64) []providers.Mode
 		id, _ := item["id"].(string)
 		name, _ := item["name"].(string)
 		tags := catalogTagList(item["tags"])
-		entries = append(entries, catalogModelEntry(
+		entry := catalogModelEntry(
 			id,
 			name,
 			catalogInt(item["context_window"]),
 			catalogInt(item["max_tokens"]),
 			tags,
 			created,
-		))
+		)
+		efforts := catalogStringList(item["reasoning_efforts"])
+		if len(efforts) > 0 {
+			entry["reasoning_efforts"] = efforts
+			markCatalogReasoning(entry)
+		}
+		if value, ok := item["reasoning_can_disable"]; ok {
+			entry["reasoning_can_disable"] = catalogBool(value)
+			markCatalogReasoning(entry)
+		}
+		if value := strings.TrimSpace(catalogText(item["reasoning_default_effort"])); value != "" {
+			entry["reasoning_default_effort"] = value
+			markCatalogReasoning(entry)
+		}
+		if catalogBool(item["reasoning"]) {
+			markCatalogReasoning(entry)
+		}
+		entries = append(entries, entry)
 	}
 	return entries
+}
+
+func markCatalogReasoning(entry providers.Model) {
+	entry["supports_reasoning"] = true
+	if caps, ok := entry["capabilities"].(map[string]any); ok {
+		caps["reasoning"] = true
+	}
+	if abilities, ok := entry["abilities"].(map[string]any); ok {
+		abilities["reasoning"] = true
+	}
+}
+
+// catalogStringList copies a string slice field without splitting it on
+// whitespace (unlike tags).
+func catalogStringList(value any) []string {
+	out := make([]string, 0)
+	switch typed := value.(type) {
+	case []string:
+		out = append(out, typed...)
+	case []any:
+		for _, item := range typed {
+			out = append(out, catalogText(item))
+		}
+	case string:
+		if typed != "" {
+			out = append(out, typed)
+		}
+	}
+	cleaned := make([]string, 0, len(out))
+	seen := map[string]bool{}
+	for _, item := range out {
+		text := strings.TrimSpace(item)
+		if text == "" || seen[text] {
+			continue
+		}
+		seen[text] = true
+		cleaned = append(cleaned, text)
+	}
+	return cleaned
 }
 
 func containsCatalogTag(tags []string, want string) bool {
