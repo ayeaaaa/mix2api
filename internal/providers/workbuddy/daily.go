@@ -201,7 +201,11 @@ func (p *Provider) runDailyChatDesktop(ctx context.Context, account *Account, au
 	upstreamModel := p.resolveIntlModelAlias(model)
 	body["model"] = upstreamModel
 	product := normalizeProduct(auth.Product)
-	body, err := chatBodyForProduct(body, product, p.Config().Versions())
+	conversationID := newConversationID()
+	if product == productVSCode {
+		conversationID = newMessageID()
+	}
+	body, err := chatBodyForProduct(body, product, p.Config().Versions(), conversationID)
 	if err != nil {
 		return false, err
 	}
@@ -219,7 +223,7 @@ func (p *Provider) runDailyChatDesktop(ctx context.Context, account *Account, au
 		}
 	}
 	deviceToken, deviceTokenError := p.chatDeviceToken(auth, product)
-	headers := p.chatHeaders(auth, product, upstreamModel, "", "", deviceToken, deviceTokenError, p.Config())
+	headers := p.chatHeaders(auth, product, upstreamModel, conversationID, "", deviceToken, deviceTokenError, p.Config())
 	if compressed {
 		headers.Set("Content-Encoding", "gzip")
 	}

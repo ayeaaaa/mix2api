@@ -221,6 +221,9 @@ func (p *Provider) intlRegisterJSON(
 	}
 	response, err := p.transport.Do(reqCtx, request, proxy)
 	if err != nil {
+		if uid := transport.AccountUID(reqCtx); uid != "" && p.transport != nil {
+			p.transport.DropAccountIdle(uid)
+		}
 		return 0, nil, errors.New("trial activation request failed")
 	}
 	defer response.Body.Close()

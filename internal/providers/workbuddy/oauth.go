@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,14 +39,15 @@ type oauthDoer interface {
 }
 
 type oauthSession struct {
-	State     string
-	AuthURL   string
-	Platform  string
-	Realm     string
-	ProxySlot string
-	ProxyURL  string
-	AutoSlot  bool
-	CreatedAt time.Time
+	State       string
+	AuthURL     string
+	Platform    string
+	Realm       string
+	ProxySlot   string
+	ProxyURL    string
+	DeviceToken string
+	AutoSlot    bool
+	CreatedAt   time.Time
 }
 
 // OAuthStart is the panel-facing browser-login start response. It carries no
@@ -148,6 +150,35 @@ func oauthOriginForRealm(realm string) string {
 	return "https://www.workbuddy.ai"
 }
 
+// loginDeviceToken resolves X-Device-Token for the OAuth login endpoints.
+// The login flow has no account UID yet, so per-UID pushes do not apply; the
+// realm gate, global push, file/default, and static layers do. The two login
+// env overrides mirror upstream and take precedence inside the realm gate.
+func (p *Provider) loginDeviceToken() string {
+	if p == nil {
+		return ""
+	}
+	cfg := readUpstreamDeviceConfig(p.accountsDir)
+	if !deviceTokenAllowedForRealm(cfg, p.realm) {
+		return ""
+	}
+	if raw := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN")); raw != "" {
+		if token, err := cleanDeviceToken(raw); err == nil {
+			return token
+		}
+	}
+	if path := strings.TrimSpace(os.Getenv("CODEBUDDY_LOGIN_DEVICE_TOKEN_FILE")); path != "" {
+		if token := readDeviceTokenFile(path); token != "" {
+			return token
+		}
+	}
+	if strings.TrimSpace(p.accountsDir) == "" {
+		return ""
+	}
+	token, _ := resolveDeviceTokenWithSource(p.accountsDir, p.realm, "", "")
+	return token
+}
+
 func (p *Provider) oauthHeaders() http.Header {
 	origin := oauthOriginForRealm(p.realm)
 	headers := http.Header{}
@@ -188,7 +219,12 @@ func (p *Provider) BeginOAuth(ctx context.Context, platform, proxySlot string) (
 	query := url.Values{}
 	query.Set("platform", platform)
 	endpoint := base + oauthStatePath + "?" + query.Encode()
-	status, payload, err := p.oauthJSON(ctx, client, http.MethodPost, endpoint, proxyURL, []byte("{}"), p.oauthStartBudget())
+	loginDeviceToken := p.loginDeviceToken()
+	headers := p.oauthHeaders()
+	if loginDeviceToken != "" {
+		headers.Set("X-Device-Token", loginDeviceToken)
+	}
+	status, payload, err := p.oauthJSONWithHeaders(ctx, client, http.MethodPost, endpoint, proxyURL, []byte("{}"), headers, p.oauthStartBudget())
 	if err != nil {
 		return OAuthStart{}, err
 	}
@@ -226,14 +262,15 @@ func (p *Provider) BeginOAuth(ctx context.Context, platform, proxySlot string) (
 		delete(p.oauthSessions, oldest)
 	}
 	p.oauthSessions[state] = &oauthSession{
-		State:     state,
-		AuthURL:   authURL,
-		Platform:  platform,
-		Realm:     p.realm,
-		ProxySlot: slot,
-		ProxyURL:  proxyURL,
-		AutoSlot:  strings.TrimSpace(proxySlot) == loginSlotAuto,
-		CreatedAt: now,
+		State:       state,
+		AuthURL:     authURL,
+		Platform:    platform,
+		Realm:       p.realm,
+		ProxySlot:   slot,
+		ProxyURL:    proxyURL,
+		DeviceToken: loginDeviceToken,
+		AutoSlot:    strings.TrimSpace(proxySlot) == loginSlotAuto,
+		CreatedAt:   now,
 	}
 	p.oauthMu.Unlock()
 
@@ -288,7 +325,15 @@ func (p *Provider) PollOAuth(ctx context.Context, state string) (OAuthPoll, erro
 	query := url.Values{}
 	query.Set("state", state)
 	endpoint := p.oauthBase() + oauthTokenPath + "?" + query.Encode()
-	status, payload, err := p.oauthJSON(ctx, client, http.MethodGet, endpoint, snapshot.ProxyURL, nil, p.oauthTokenBudget())
+	loginDeviceToken := strings.TrimSpace(snapshot.DeviceToken)
+	if loginDeviceToken == "" {
+		loginDeviceToken = p.loginDeviceToken()
+	}
+	headers := p.oauthHeaders()
+	if loginDeviceToken != "" {
+		headers.Set("X-Device-Token", loginDeviceToken)
+	}
+	status, payload, err := p.oauthJSONWithHeaders(ctx, client, http.MethodGet, endpoint, snapshot.ProxyURL, nil, headers, p.oauthTokenBudget())
 	if err != nil {
 		return OAuthPoll{
 			OK: true, Status: "pending", State: state, AuthURL: snapshot.AuthURL,
@@ -374,6 +419,11 @@ func (p *Provider) PollOAuth(ctx context.Context, state string) (OAuthPoll, erro
 		TasksEnabled: true,
 		ProxySlot:    snapshot.ProxySlot,
 		Source:       sourceOAuth,
+	}
+	if loginDeviceToken != "" {
+		if raw, err := json.Marshal(loginDeviceToken); err == nil {
+			next.Extra = map[string]json.RawMessage{"deviceToken": raw}
+		}
 	}
 	if existing, ok := findAccount(p.AccountsDir(), uid); ok {
 		if snapshot.AutoSlot && existing.ProxySlot != "" {
