@@ -581,3 +581,16 @@ the real upstream; no live smoke for risk/quota/14017/14018 paths. Local
 `58788` remains on `v2.17.1` (healthy, 51 accounts) and no deployment was
 performed. Published as `v2.18.0` at `ac1e048`; evidence:
 `docs/smoke/2026-12-29-release-2.18.0.md`. No Windows SCM gate change.
+
+**v2.18.1 addendum:** merges PR #96 audit fixes (device-token writes merge fresh
+disk state and clone cache state before mutation, stable conversation-seeded
+`contextWindowId`, `WB_DESKTOP_CHAT_COMPAT` env precedence and top-level
+fallback, OAuth login device-token injection/persistence, strict Raccoon
+`daily_point_claim.enabled`, 14017 cleanup and free-model case-insensitivity)
+plus the follow-up fixes for clearing copied stale rate errors after 14017
+activation. `make check`, `make race`, targeted `-race` tests, and published
+binary `/health` + free-model chat smoke passed; release workflow
+verify/container/publish passed with 14 assets and bilingual `[2.18.1]` notes.
+Local `58788` remains on `v2.17.1` (healthy, 51 accounts) and no deployment was
+performed. Published as `v2.18.1` at `ac52fc5`; evidence:
+`docs/smoke/2026-12-30-release-2.18.1.md`. No Windows SCM gate change.
