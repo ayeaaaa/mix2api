@@ -3,6 +3,58 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## [2.18.1] - 2026-12-30
+
+### 中文
+
+#### 修复
+
+- 设备 token 推送写入：`SetPushedDeviceToken` / `ClearPushedDeviceToken` 改为
+  基于磁盘最新 `.wb-device-tokens.state` 合并，避免 5 秒缓存覆盖外部 feeder
+  更新；写入前克隆缓存状态，避免并发读取的数据竞争。
+- 稳定 `harnessMetadata.contextWindowId`：改为由会话 seed（进程启动时间 +
+  SHA-256）确定性生成 UUIDv7 形状，同一会话跨轮次/重试保持一致，不同会话不同；
+  覆盖 chat、daily chat、CLI 与桌面 profile。
+- `WB_DESKTOP_CHAT_COMPAT` 优先级：环境变量覆盖持久化设置（仅 `1` 启用，
+  其他值包括 `0` 关闭）；持久化 `desktop_chat_compat` 支持旧顶层配置回退；
+  Agentic Search 的浏览器兼容头也遵循持久化 compat 设置。
+- OAuth 登录设备 token：`auth/state` 与 `auth/token` 请求按 realm gate +
+  登录环境变量/文件/全局解析发送 `X-Device-Token`，保存在登录会话并持久化到
+  账号 `deviceToken`；profile 请求不携带该头。
+- Raccoon 每日积分探测：`daily_point_claim.enabled` 必须为严格布尔 `true`，
+  不再接受字符串 `"true"`。
+- 加固：14017 试用激活成功后清理旧 rate error（按字段比较副本指针），激活请求
+  失败时清理受影响账号空闲连接；WorkBuddy 免费模型匹配改为大小写不敏感。
+
+### English
+
+#### Fixed
+
+- Device-token push writes: `SetPushedDeviceToken` / `ClearPushedDeviceToken`
+  now merge against the fresh on-disk `.wb-device-tokens.state` instead of the
+  5-second read cache, so external feeder updates are not clobbered; cached
+  state is cloned before mutation to avoid data races with concurrent readers.
+- Stable `harnessMetadata.contextWindowId`: now derived deterministically from
+  the conversation seed (process-start time + SHA-256) in UUIDv7 shape, so the
+  same conversation stays stable across turns/retries while different
+  conversations differ; wired through chat, daily chat, CLI, and desktop
+  profiles.
+- `WB_DESKTOP_CHAT_COMPAT` precedence: the environment variable now overrides
+  the persisted setting (`1` enables; any other value including `0` disables);
+  persisted `desktop_chat_compat` also falls back from the legacy top-level
+  settings key; Agentic Search browser headers honor the persisted compat
+  setting.
+- OAuth login device token: `auth/state` and `auth/token` requests send
+  `X-Device-Token` resolved through the realm gate plus login env/file/global
+  layers, store it on the login session, and persist it into the account's
+  `deviceToken`; the profile request omits the header.
+- Raccoon daily points probe: `daily_point_claim.enabled` must be the strict
+  boolean `true`; the string `"true"` is no longer accepted.
+- Hardening: clear the stale rate error after successful 14017 trial
+  activation (compare copied error fields instead of pointer identity), drop
+  the affected account's idle connections on activation request failures, and
+  match WorkBuddy free models case-insensitively.
+
 ## [2.18.0] - 2026-12-29
 
 ### 中文
